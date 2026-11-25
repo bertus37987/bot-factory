@@ -1,7 +1,8 @@
-import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
+import { buildSafeSpawnCommand } from "./winSpawn";
 import type {
   AgentRuntime,
   AutonomyLevel,
@@ -94,31 +95,24 @@ export function buildMinimalCliEnv(opts?: {
     if (val !== undefined) out[key] = val;
   }
 
-  if (opts?.apiKeyEnv && opts.apiKeyEnv !== "BOT_FACTORY_TOKEN") {
+  if (opts?.apiKeyEnv && opts.apiKeyEnv.toUpperCase() !== "BOT_FACTORY_TOKEN") {
     const val = opts.secrets?.[opts.apiKeyEnv] ?? process.env[opts.apiKeyEnv];
     if (val !== undefined) out[opts.apiKeyEnv] = val;
   }
 
   if (opts?.providerEnv) {
     for (const [k, v] of Object.entries(opts.providerEnv)) {
-      if (k === "BOT_FACTORY_TOKEN") continue;
+      if (k.toUpperCase() === "BOT_FACTORY_TOKEN") continue;
       out[k] = v;
     }
   }
 
-  delete out.BOT_FACTORY_TOKEN;
-  return out;
-}
-
-function buildSpawnCommand(command: string, args: string[]): { argv: string[]; usesCmdShell: boolean } {
-  if (process.platform === "win32") {
-    const resolved = Bun.which(command);
-    if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
-      const sanitizedArgs = args.map((a) => a.replace(/\r?\n/g, " "));
-      return { argv: ["cmd.exe", "/c", resolved, ...sanitizedArgs], usesCmdShell: true };
+  for (const k of Object.keys(out)) {
+    if (k.toUpperCase() === "BOT_FACTORY_TOKEN") {
+      delete out[k];
     }
   }
-  return { argv: [command, ...args], usesCmdShell: false };
+  return out;
 }
 
 function commandExists(command: string): boolean {
@@ -241,6 +235,24 @@ export class CliStreamRuntime implements AgentRuntime {
       this.secrets = { ...(secretsOrScrubber as Record<string, string>) };
       this.scrubber = scrubberOrOpts as SecretScrubber;
       this.opts = opts;
+    }
+    this.sweepStaleMcpConfigs();
+  }
+
+  private sweepStaleMcpConfigs(): void {
+    const mcpDir = join(this.logsDir, "mcp-configs");
+    if (!existsSync(mcpDir)) return;
+    try {
+      for (const entry of readdirSync(mcpDir)) {
+        if (!entry.endsWith(".json")) continue;
+        try {
+          rmSync(join(mcpDir, entry), { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -450,7 +462,11 @@ export class CliStreamRuntime implements AgentRuntime {
         args.push("-c", `mcp_servers.${keySafe}.command=${formatTomlString(srv.command)}`);
         args.push("-c", `mcp_servers.${keySafe}.args=[${srv.args.map(formatTomlString).join(", ")}]`);
         if (srv.env && Object.keys(srv.env).length > 0) {
-          args.push("-c", `mcp_servers.${keySafe}.env=${formatTomlInlineTable(srv.env)}`);
+          // Pass secret values via child env + env_vars forwarding instead of plaintext CLI argv.
+          args.push(
+            "-c",
+            `mcp_servers.${keySafe}.env_vars=[${Object.keys(srv.env).map(formatTomlString).join(", ")}]`,
+          );
         }
       }
     }
@@ -470,17 +486,21 @@ export class CliStreamRuntime implements AgentRuntime {
     isResume = false,
   ): void {
     const cliArgs = this.buildClaudeArgs(state, reasoningEffort, autonomyLevel, isResume);
-    const { argv } = buildSpawnCommand(state.command, cliArgs);
+    const spawnCmd = buildSafeSpawnCommand(state.command, cliArgs);
     const logFile = join(this.logsDir, `${state.spec.agentId}-cli-stderr.log`);
     mkdirSync(dirname(logFile), { recursive: true });
 
-    const proc = Bun.spawn(argv, {
+    const spawnOpts: Record<string, unknown> = {
       cwd: state.spec.cwd,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
       env: state.env,
-    });
+    };
+    if (spawnCmd.windowsVerbatimArguments) {
+      spawnOpts.windowsVerbatimArguments = true;
+    }
+    const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
 
     state.proc = proc;
     state.stderrStarted = true;
@@ -616,17 +636,31 @@ export class CliStreamRuntime implements AgentRuntime {
           input.autonomyLevel ?? state.spec.autonomyLevel,
           tempImagePath,
         );
-        const { argv } = buildSpawnCommand(state.command, cliArgs);
+        const spawnCmd = buildSafeSpawnCommand(state.command, cliArgs);
         const logFile = join(this.logsDir, `${state.spec.agentId}-cli-stderr.log`);
         mkdirSync(dirname(logFile), { recursive: true });
 
-        const proc = Bun.spawn(argv, {
+        const codexEnv: Record<string, string> = { ...state.env };
+        if (state.spec.mcpServers) {
+          for (const srv of state.spec.mcpServers) {
+            if (srv.env) {
+              for (const [k, v] of Object.entries(srv.env)) {
+                codexEnv[k] = v;
+              }
+            }
+          }
+        }
+        const spawnOpts: Record<string, unknown> = {
           cwd: state.spec.cwd,
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
-          env: state.env,
-        });
+          env: codexEnv,
+        };
+        if (spawnCmd.windowsVerbatimArguments) {
+          spawnOpts.windowsVerbatimArguments = true;
+        }
+        const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
         state.proc = proc;
         handle.pid = proc.pid ?? null;
 

@@ -139,7 +139,7 @@ function expandUserPath(inputPath: string): string {
   return inputPath;
 }
 
-function validateExternalRepoPath(externalRepoPath: string, projectsDir: string): string {
+export function validateExternalRepoPath(externalRepoPath: string, projectsDir: string): string {
   const trimmed = externalRepoPath.trim();
   if (!trimmed || trimmed.includes("\0") || trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
     throw new Error("invalid_external_repo_path: unsafe_path");
@@ -170,15 +170,19 @@ function validateExternalRepoPath(externalRepoPath: string, projectsDir: string)
     join(home, ".kube"),
   ];
   for (const forbidden of forbiddenRoots) {
-    if (isPathStrictlyWithinRoot(forbidden, realRepo).ok) {
+    if (isPathStrictlyWithinRoot(forbidden, realRepo).ok || isPathStrictlyWithinRoot(realRepo, forbidden).ok) {
       throw new Error("invalid_external_repo_path: forbidden_system_or_secret_dir");
     }
-    if (existsSync(forbidden) && isPathStrictlyWithinRoot(realpathSync(forbidden), realRepo).ok) {
-      throw new Error("invalid_external_repo_path: forbidden_system_or_secret_dir");
+    if (existsSync(forbidden)) {
+      const realForbidden = realpathSync(forbidden);
+      if (isPathStrictlyWithinRoot(realForbidden, realRepo).ok || isPathStrictlyWithinRoot(realRepo, realForbidden).ok) {
+        throw new Error("invalid_external_repo_path: forbidden_system_or_secret_dir");
+      }
     }
   }
 
-  const segments = realRepo.split(/[\\/]+/).filter(Boolean);
+  const withoutDriveRoot = process.platform === "win32" ? realRepo.replace(/^[A-Za-z]:[\\/]?/, "") : realRepo;
+  const segments = withoutDriveRoot.split(/[\\/]+/).filter(Boolean);
   if (segments.some((seg) => isSensitiveRepoBasename(seg) || seg.toLowerCase() === ".gnupg")) {
     throw new Error("invalid_external_repo_path: sensitive_segment_blocked");
   }
@@ -1415,7 +1419,11 @@ const UNTRACKED_PATCH_MAX_BYTES = 64 * 1024;
 const UNTRACKED_PATCH_MAX_LINES = 120;
 
 function isSensitiveRepoBasename(name: string): boolean {
-  const lower = name.toLowerCase().trim();
+  // Strip NTFS alternate data stream suffixes & trailing Win32 dots/spaces before matching
+  const stripped = name.split(":")[0] ?? name;
+  const lower = stripped.toLowerCase().trim().replace(/[. ]+$/g, "");
+  if (name.includes(":")) return true;
+  if (process.platform === "win32" && /~\d+(?:\.|$)/.test(stripped)) return true;
   return (
     lower === ".daemon-token" ||
     lower === ".ssh" ||
@@ -1511,11 +1519,15 @@ export function readSafeRepoFile(
   ) {
     throw new Error("path_traversal_blocked");
   }
+  if (isSensitiveRepoRelPath(relPath)) {
+    throw new Error("sensitive_path_blocked");
+  }
   const check = isPathStrictlyWithinRoot(targetRoot, relPath);
   if (!check.ok) {
     throw new Error("path_traversal_blocked");
   }
-  const posixRel = relative(resolve(targetRoot), check.absTarget).split(sep).join("/");
+  const realRoot = existsSync(targetRoot) ? realpathSync(resolve(targetRoot)) : resolve(targetRoot);
+  const posixRel = relative(realRoot, check.absTarget).split(sep).join("/");
   if (posixRel && isSensitiveRepoRelPath(posixRel)) {
     throw new Error("sensitive_path_blocked");
   }

@@ -105,7 +105,12 @@ export function SettingsView({
   const [crossFamilyVerification, setCrossFamilyVerification] = useState(true);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSecretInputs({});
+      setCustomSecretKey("");
+      setCustomSecretValue("");
+      return;
+    }
     setErrorMsg(null);
     setStatusMsg(null);
     void onRefresh().catch((err) => {

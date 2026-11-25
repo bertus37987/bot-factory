@@ -232,7 +232,7 @@ export function startBotFactoryDaemon(overrides?: {
   port?: number;
 }): BotFactoryApp {
   const runtimeCfg = loadHubConfig(overrides);
-  const scrubber = new SecretScrubber(runtimeCfg.secrets);
+  const scrubber = new SecretScrubber(runtimeCfg.secrets, [runtimeCfg.sessionToken]);
   const db = new StateDatabase(runtimeCfg.dbPath);
   const recovery = db.recoverAfterRestart();
 
@@ -266,6 +266,7 @@ export function startBotFactoryDaemon(overrides?: {
 
   const { port, url } = server.start();
   engine.setBoundPort(port);
+  nativeRuntime.setBlockedSelfPort(port);
   core.startOutboxWorker(200);
   memory.startDecaySweeper();
 

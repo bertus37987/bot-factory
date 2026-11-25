@@ -1394,36 +1394,94 @@ export class StateDatabase {
     };
   }
 
-  public searchMessages(query: string, limit = 10): Array<{ id: string; agentId: string; content: string; createdAt: number }> {
+  public searchMessages(
+    query: string,
+    limit = 10,
+    opts?: { projectId?: string | null },
+  ): Array<{ id: string; agentId: string; content: string; createdAt: number }> {
     const q = query.trim();
     if (!q) return [];
+    const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
+    const hasProjectFilter = opts !== undefined && "projectId" in opts;
+    const projectId = opts?.projectId;
+
     if (!this.ftsStale) {
-      try {
-        const ftsQuery = q.replace(/["'*]/g, " ").trim();
-        if (ftsQuery) {
-          const rows = this.db
-            .query(
-              `SELECT m.id, m.agent_id, m.content, m.created_at
-               FROM messages_fts f
-               JOIN messages m ON m.rowid = f.rowid
-               WHERE messages_fts MATCH ?
-               ORDER BY bm25(messages_fts) LIMIT ?`,
-            )
-            .all(ftsQuery, limit) as Array<Record<string, unknown>>;
-          return rows.map((r) => ({
-            id: String(r.id),
-            agentId: String(r.agent_id),
-            content: String(r.content),
-            createdAt: Number(r.created_at),
-          }));
+      for (const ftsQuery of this.buildFtsMatchQueries(q)) {
+        try {
+          let rows: Array<Record<string, unknown>>;
+          if (hasProjectFilter && projectId === null) {
+            rows = this.db
+              .query(
+                `SELECT m.id, m.agent_id, m.content, m.created_at
+                 FROM messages_fts f
+                 JOIN messages m ON m.rowid = f.rowid
+                 JOIN agents a ON a.id = m.agent_id
+                 WHERE a.project_id IS NULL AND messages_fts MATCH ?
+                 ORDER BY bm25(messages_fts) LIMIT ?`,
+              )
+              .all(ftsQuery, safeLimit) as Array<Record<string, unknown>>;
+          } else if (hasProjectFilter && typeof projectId === "string") {
+            rows = this.db
+              .query(
+                `SELECT m.id, m.agent_id, m.content, m.created_at
+                 FROM messages_fts f
+                 JOIN messages m ON m.rowid = f.rowid
+                 JOIN agents a ON a.id = m.agent_id
+                 WHERE a.project_id = ? AND messages_fts MATCH ?
+                 ORDER BY bm25(messages_fts) LIMIT ?`,
+              )
+              .all(projectId, ftsQuery, safeLimit) as Array<Record<string, unknown>>;
+          } else {
+            rows = this.db
+              .query(
+                `SELECT m.id, m.agent_id, m.content, m.created_at
+                 FROM messages_fts f
+                 JOIN messages m ON m.rowid = f.rowid
+                 WHERE messages_fts MATCH ?
+                 ORDER BY bm25(messages_fts) LIMIT ?`,
+              )
+              .all(ftsQuery, safeLimit) as Array<Record<string, unknown>>;
+          }
+          if (rows.length > 0) {
+            return rows.map((r) => ({
+              id: String(r.id),
+              agentId: String(r.agent_id),
+              content: String(r.content),
+              createdAt: Number(r.created_at),
+            }));
+          }
+        } catch {
+          // Fall through to next query / LIKE fallback without mutating live index
         }
-      } catch {
-        // Fall through to LIKE fallback without mutating live index
       }
     }
-    const rows = this.db
-      .query("SELECT id, agent_id, content, created_at FROM messages WHERE content LIKE ? ORDER BY created_at DESC LIMIT ?")
-      .all(`%${q}%`, limit) as Array<Record<string, unknown>>;
+
+    let rows: Array<Record<string, unknown>>;
+    if (hasProjectFilter && projectId === null) {
+      rows = this.db
+        .query(
+          `SELECT m.id, m.agent_id, m.content, m.created_at
+           FROM messages m
+           JOIN agents a ON a.id = m.agent_id
+           WHERE a.project_id IS NULL AND m.content LIKE ?
+           ORDER BY m.created_at DESC LIMIT ?`,
+        )
+        .all(`%${q}%`, safeLimit) as Array<Record<string, unknown>>;
+    } else if (hasProjectFilter && typeof projectId === "string") {
+      rows = this.db
+        .query(
+          `SELECT m.id, m.agent_id, m.content, m.created_at
+           FROM messages m
+           JOIN agents a ON a.id = m.agent_id
+           WHERE a.project_id = ? AND m.content LIKE ?
+           ORDER BY m.created_at DESC LIMIT ?`,
+        )
+        .all(projectId, `%${q}%`, safeLimit) as Array<Record<string, unknown>>;
+    } else {
+      rows = this.db
+        .query("SELECT id, agent_id, content, created_at FROM messages WHERE content LIKE ? ORDER BY created_at DESC LIMIT ?")
+        .all(`%${q}%`, safeLimit) as Array<Record<string, unknown>>;
+    }
     return rows.map((r) => ({
       id: String(r.id),
       agentId: String(r.agent_id),

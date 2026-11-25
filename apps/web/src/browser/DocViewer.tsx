@@ -224,6 +224,7 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
 function sanitizeHref(raw: string): string | null {
   const v = raw.trim();
   if (!v) return null;
+  if (v.startsWith("//") || v.startsWith("/\\")) return null;
   if (v.startsWith("#") || v.startsWith("/") || v.startsWith("./") || v.startsWith("../")) {
     return v;
   }

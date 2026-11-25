@@ -428,10 +428,11 @@ export function loadHubConfig(overrides?: {
 
   const secrets: Record<string, string> = {};
   for (const [k, v] of Object.entries(fileSecrets)) {
+    if (k.toUpperCase() === "BOT_FACTORY_TOKEN") continue;
     secrets[k] = v;
   }
   for (const provider of Object.values(resolved.config.providers)) {
-    if (provider.apiKeyEnv && !secrets[provider.apiKeyEnv]) {
+    if (provider.apiKeyEnv && provider.apiKeyEnv.toUpperCase() !== "BOT_FACTORY_TOKEN" && !secrets[provider.apiKeyEnv]) {
       const envVal = process.env[provider.apiKeyEnv];
       if (envVal) secrets[provider.apiKeyEnv] = envVal;
     }
@@ -445,10 +446,9 @@ export function loadHubConfig(overrides?: {
     }
     if (!sessionToken) {
       sessionToken = `bf_${crypto.randomUUID().replace(/-/g, "")}`;
-      writeFileSync(tokenFile, sessionToken, { encoding: "utf8", mode: 0o600 });
+      atomicWriteFile(tokenFile, sessionToken, 0o600);
     }
   }
-  secrets.BOT_FACTORY_TOKEN = sessionToken;
 
   return {
     config: resolved.config,
@@ -470,13 +470,16 @@ export function loadHubConfig(overrides?: {
 
 export class SecretScrubber {
   private values: string[] = [];
+  private readonly pinned: string[];
 
-  constructor(secrets: Record<string, string>) {
+  constructor(secrets: Record<string, string>, pinnedSecrets: string[] = []) {
+    this.pinned = pinnedSecrets.filter((v) => v && v.length >= 8);
     this.updateSecrets(secrets);
   }
 
   public updateSecrets(secrets: Record<string, string>): void {
-    this.values = Object.values(secrets)
+    const merged = new Set<string>([...this.pinned, ...Object.values(secrets)]);
+    this.values = [...merged]
       .filter((v) => v && v.length >= 8)
       .sort((a, b) => b.length - a.length);
   }
@@ -489,8 +492,21 @@ export class SecretScrubber {
         out = out.split(secret).join("[REDACTED_SECRET]");
       }
     }
-    out = out.replace(/(Bearer\s+)[A-Za-z0-9._\-]{16,}/gi, "$1[REDACTED_TOKEN]");
-    out = out.replace(/((?:api[_-]?key|token|secret)\s*[:=]\s*["']?)[A-Za-z0-9._\-]{16,}/gi, "$1[REDACTED]");
+    out = out.replace(
+      /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+      "[REDACTED_PRIVATE_KEY]",
+    );
+    out = out.replace(/(Bearer\s+)[A-Za-z0-9._+/=-]{16,}/gi, "$1[REDACTED_TOKEN]");
+    out = out.replace(
+      /((?:["']?)(?:api[_-]?key|token|secret|password|authorization)(?:["']?)\s*[:=]\s*["']?)[A-Za-z0-9._+/=-]{16,}/gi,
+      "$1[REDACTED]",
+    );
+    out = out.replace(/([?&](?:key|api[_-]?key|token|access_token)=)[^&\s"'<>]{10,}/gi, "$1[REDACTED]");
+    out = out.replace(/\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}/g, "[REDACTED_KEY]");
+    out = out.replace(/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_KEY]");
+    out = out.replace(/\bgh[pousr]_[A-Za-z0-9]{20,}/g, "[REDACTED_TOKEN]");
+    out = out.replace(/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED_TOKEN]");
+    out = out.replace(/\bxox[baprs]-[A-Za-z0-9-]{16,}/g, "[REDACTED_TOKEN]");
     return out;
   }
 }

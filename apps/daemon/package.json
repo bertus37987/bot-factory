@@ -6,6 +6,6 @@
   "main": "./src/index.ts",
   "dependencies": {
     "@bot-factory/shared": "workspace:*",
-    "zod": "3.24.4"
+    "zod": "^4.6.6"
   }
 }

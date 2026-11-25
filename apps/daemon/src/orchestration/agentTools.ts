@@ -40,7 +40,10 @@ const SAFE_TREE_SKIP_DIRS = new Set([
 ]);
 
 function isSensitiveRepoBasename(name: string): boolean {
-  const lower = name.toLowerCase().trim();
+  const stripped = name.split(":")[0] ?? name;
+  const lower = stripped.toLowerCase().trim().replace(/[. ]+$/g, "");
+  if (name.includes(":")) return true;
+  if (process.platform === "win32" && /~\d+(?:\.|$)/.test(stripped)) return true;
   return (
     lower === ".daemon-token" ||
     lower === ".ssh" ||
@@ -191,19 +194,6 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
         slug: { type: "string", description: "Optional short slug." },
         externalRepoPath: { type: "string", description: "Optional existing local Git repo path to manage." },
         seedDemoArtifacts: { type: "boolean", description: "Whether to seed starter preview artifacts (default true)." },
-        verifyChecks: {
-          type: "array",
-          description: "Optional project verification shell commands.",
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              cmd: { type: "string" },
-              timeoutMs: { type: "number" },
-            },
-            required: ["name", "cmd"],
-          },
-        },
       },
       required: ["name"],
     },
@@ -218,19 +208,6 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
         goal: { type: "string", description: "Clear goal description and acceptance criteria." },
         autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
         reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
-        verifyChecks: {
-          type: "array",
-          description: "Optional updated verify commands for this project.",
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              cmd: { type: "string" },
-              timeoutMs: { type: "number" },
-            },
-            required: ["name", "cmd"],
-          },
-        },
       },
       required: ["projectId", "goal"],
     },
@@ -750,7 +727,9 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
       case "bf_project_create": {
         const projName = typeof args.name === "string" ? args.name.trim() : "";
         if (!projName) throw new Error("project_name_required");
-        const verifyChecks = validateVerifyChecks(args.verifyChecks);
+        if (args.verifyChecks !== undefined) {
+          throw new Error("verify_checks_operator_only");
+        }
         return ctx.executeCommand({
           commandId: newId("cmd"),
           type: "project.create",
@@ -761,13 +740,15 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
               ? args.externalRepoPath.trim()
               : undefined,
           seedDemoArtifacts: typeof args.seedDemoArtifacts === "boolean" ? args.seedDemoArtifacts : undefined,
-          verifyChecks,
         });
       }
       case "bf_team_delegate": {
         const rawProjectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
         const rawGoal = typeof args.goal === "string" ? args.goal.trim() : "";
         if (!rawProjectId || !rawGoal) throw new Error("projectId_and_goal_required");
+        if (args.verifyChecks !== undefined) {
+          throw new Error("verify_checks_operator_only");
+        }
 
         const project = ctx.db.getProject(rawProjectId);
         if (!project) throw new Error(`Project not found: ${rawProjectId}`);
@@ -778,16 +759,7 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           args.autonomyLevel !== undefined ? AutonomyLevelSchema.parse(args.autonomyLevel) : undefined;
         const reasoningEffort =
           args.reasoningEffort !== undefined ? ReasoningEffortSchema.parse(args.reasoningEffort) : undefined;
-        const verifyChecks = validateVerifyChecks(args.verifyChecks);
         const cleanGoal = ctx.scrubber.scrub(rawGoal);
-
-        if (verifyChecks) {
-          ctx.db.runAtomicWrite(() => {
-            ctx.db.db
-              .query("UPDATE projects SET verify_checks_json = ? WHERE id = ?")
-              .run(JSON.stringify(verifyChecks), project.id);
-          });
-        }
 
         const goalCtx = ctx.autonomyLoop.startGoal({
           projectId: project.id,
@@ -928,6 +900,43 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         if (hasPatch) {
           if (!args.patch || typeof args.patch !== "object" || Array.isArray(args.patch)) {
             throw new Error("invalid_config_patch_object");
+          }
+          const patchObj = args.patch as Record<string, unknown>;
+          if ("hub" in patchObj) {
+            throw new Error("llm_config_patch_forbidden: hub changes require operator action");
+          }
+          if (patchObj.memory && typeof patchObj.memory === "object" && "l1Files" in (patchObj.memory as Record<string, unknown>)) {
+            throw new Error("llm_config_patch_forbidden: memory.l1Files changes require operator action");
+          }
+          if (
+            patchObj.routing &&
+            typeof patchObj.routing === "object" &&
+            (patchObj.routing as Record<string, unknown>).crossFamilyVerification === false
+          ) {
+            throw new Error("llm_config_patch_forbidden: crossFamilyVerification cannot be disabled");
+          }
+          if (patchObj.providers && typeof patchObj.providers === "object" && !Array.isArray(patchObj.providers)) {
+            const currentSnap = ctx.getConfigSnapshot() as { providers?: Record<string, { baseUrl?: string }> };
+            const existingProviders = currentSnap?.providers ?? {};
+            for (const [provId, rawProv] of Object.entries(patchObj.providers as Record<string, unknown>)) {
+              if (!rawProv || typeof rawProv !== "object" || Array.isArray(rawProv)) continue;
+              const p = rawProv as Record<string, unknown>;
+              if (p.runtime === "acp_stdio" || p.runtime === "cli_stream" || "command" in p || "args" in p || "env" in p) {
+                throw new Error(
+                  `llm_config_patch_forbidden: executable provider changes for '${provId}' must use staged selfmod.propose`,
+                );
+              }
+              if ("apiKeyEnv" in p) {
+                throw new Error(
+                  `llm_config_patch_forbidden: setting apiKeyEnv on '${provId}' must use operator settings or staged selfmod.propose`,
+                );
+              }
+              if ("baseUrl" in p && existingProviders[provId]?.baseUrl && p.baseUrl !== existingProviders[provId]?.baseUrl) {
+                throw new Error(
+                  `llm_config_patch_forbidden: changing baseUrl of existing provider '${provId}' requires operator approval`,
+                );
+              }
+            }
           }
           configUpdate = ctx.executeCommand({
             commandId: newId("cmd"),

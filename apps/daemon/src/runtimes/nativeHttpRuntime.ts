@@ -163,11 +163,124 @@ function checkRawRelativeSegmentsWithinRealRoot(realRoot: string, candidatePath:
   return true;
 }
 
+function hasUnsafePathSegment(candidatePath: string): boolean {
+  if (!candidatePath || candidatePath.includes("\0")) return true;
+  // Reject UNC paths and protocol-relative prefixes
+  if (candidatePath.startsWith("\\\\") || candidatePath.startsWith("//")) return true;
+  // Strip a leading Windows drive letter ONLY when it's a legitimate absolute win32 path (e.g., C:\...)
+  let body = candidatePath;
+  if (/^[A-Za-z]:[\\/]/.test(body)) {
+    if (process.platform !== "win32") return true;
+    body = body.slice(2);
+  } else if (/^[A-Za-z]:/.test(body)) {
+    // Drive-relative path like C:foo or cross-platform drive prefix
+    return true;
+  }
+  const segments = body.split(/[\\/]+/).filter(Boolean);
+  for (const seg of segments) {
+    // Reject NTFS Alternate Data Streams (e.g. secrets.env::$DATA) on all platforms
+    if (seg.includes(":")) return true;
+    if (process.platform === "win32") {
+      // Reject Windows 8.3 short-name aliases (e.g. SECRETS~1.ENV) and trailing dots/spaces
+      if (/~\d+(?:\.|$)/.test(seg)) return true;
+      if (seg !== "." && seg !== ".." && /[. ]+$/.test(seg)) return true;
+    }
+  }
+  return false;
+}
+
+export function isDisallowedOutboundUrl(rawUrl: string, selfDaemonPort?: number): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "invalid_outbound_url";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return `disallowed_protocol:${parsed.protocol}`;
+  }
+  if (parsed.username || parsed.password) {
+    return "disallowed_url_credentials";
+  }
+  const rawHost = parsed.hostname.toLowerCase();
+  const host = rawHost.replace(/^\[|\]$/g, "");
+  if (!host) return "invalid_outbound_host";
+
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (isLoopback) {
+    const portNum = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+    if (selfDaemonPort && portNum === selfDaemonPort) {
+      return `ssrf_self_daemon_port_blocked:${portNum}`;
+    }
+    return null;
+  }
+
+  if (parsed.protocol !== "https:") {
+    return "non_loopback_http_blocked";
+  }
+  if (
+    host === "metadata.google.internal" ||
+    host === "metadata" ||
+    host === "0.0.0.0" ||
+    /^169\.254\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^0\./.test(host) ||
+    /^127\./.test(host) ||
+    host.startsWith("fe80:") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd") ||
+    host.startsWith("::ffff:")
+  ) {
+    return `ssrf_private_or_metadata_host_blocked:${host}`;
+  }
+  return null;
+}
+
+function resolveCanonicalWithinRoot(realRoot: string, relFromRoot: string): { ok: boolean; canonicalPath: string } {
+  if (!relFromRoot || relFromRoot === ".") {
+    return { ok: true, canonicalPath: realRoot };
+  }
+  const segments = relFromRoot.split(sep).filter((s) => s.length > 0 && s !== ".");
+  let current = realRoot;
+  let missingPrefix = false;
+  for (const seg of segments) {
+    if (seg === "..") return { ok: false, canonicalPath: "" };
+    current = join(current, seg);
+    if (missingPrefix) continue;
+    const step = resolveSymlinkStep(realRoot, current, 0);
+    if (step.escaped) return { ok: false, canonicalPath: "" };
+    if (!step.exists) {
+      missingPrefix = true;
+      continue;
+    }
+    current = step.resolvedPath;
+  }
+  if (!lexicalWithinRoot(realRoot, current)) {
+    return { ok: false, canonicalPath: "" };
+  }
+  return { ok: true, canonicalPath: current };
+}
+
 export function isPathStrictlyWithinRoot(rootDir: string, candidatePath: string): { ok: boolean; absTarget: string } {
   if (!candidatePath || candidatePath.includes("\0") || candidatePath.startsWith("\\\\") || candidatePath.startsWith("//")) {
     return { ok: false, absTarget: "" };
   }
   const absRoot = resolve(rootDir);
+  // Check relative candidate segments (or sub-path after absRoot when candidatePath is absolute)
+  // so Windows TEMP roots like RUNNER~1 are not falsely rejected while intra-root 8.3/ADS attacks are blocked.
+  const relCandidateCheck = isAbsolute(candidatePath)
+    ? (() => {
+        const absLex = resolve(candidatePath);
+        if (!lexicalWithinRoot(absRoot, absLex)) return candidatePath;
+        return relative(absRoot, absLex);
+      })()
+    : candidatePath;
+  if (relCandidateCheck && hasUnsafePathSegment(relCandidateCheck)) {
+    return { ok: false, absTarget: "" };
+  }
   const absTarget = resolve(absRoot, candidatePath);
   if (!lexicalWithinRoot(absRoot, absTarget)) {
     return { ok: false, absTarget };
@@ -191,10 +304,14 @@ export function isPathStrictlyWithinRoot(rootDir: string, candidatePath: string)
     if (!checkSegmentsWithinRealRoot(realRoot, realRoot, relFromRoot, 0)) {
       return { ok: false, absTarget };
     }
+    const canonical = resolveCanonicalWithinRoot(realRoot, relFromRoot);
+    if (!canonical.ok) {
+      return { ok: false, absTarget };
+    }
+    return { ok: true, absTarget: canonical.canonicalPath };
   } catch {
     return { ok: false, absTarget };
   }
-  return { ok: true, absTarget };
 }
 
 export function resolveSafeWorktreePath(cwd: string, relPath: string): string {
@@ -633,6 +750,7 @@ async function* iterSseOrJson(
 export class NativeHttpRuntime implements AgentRuntime {
   public readonly kind = "native_http" as const;
   private readonly sessions = new Map<string, ActiveNativeSession>();
+  private blockedSelfPort?: number;
 
   constructor(
     private config: HubConfig,
@@ -645,8 +763,24 @@ export class NativeHttpRuntime implements AgentRuntime {
     this.config = newConfig;
   }
 
+  public setBlockedSelfPort(port: number): void {
+    this.blockedSelfPort = port;
+  }
+
   public updateSecrets(secrets: Record<string, string>): void {
-    this.secrets = { ...secrets };
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(secrets)) {
+      if (k.toUpperCase() === "BOT_FACTORY_TOKEN") continue;
+      clean[k] = v;
+    }
+    this.secrets = clean;
+  }
+
+  private assertSafeOutboundUrl(url: string): void {
+    const reason = isDisallowedOutboundUrl(url, this.blockedSelfPort);
+    if (reason) {
+      throw new Error(`outbound_url_blocked:${reason}`);
+    }
   }
 
   public async startSession(spec: RuntimeSessionSpec): Promise<RuntimeSessionHandle> {
@@ -675,7 +809,10 @@ export class NativeHttpRuntime implements AgentRuntime {
       return;
     }
 
-    const apiKey = providerCfg.apiKeyEnv ? this.secrets[providerCfg.apiKeyEnv] : undefined;
+    const apiKey =
+      providerCfg.apiKeyEnv && providerCfg.apiKeyEnv.toUpperCase() !== "BOT_FACTORY_TOKEN"
+        ? this.secrets[providerCfg.apiKeyEnv]
+        : undefined;
     const controller = new AbortController();
     active.abortController = controller;
 
@@ -688,7 +825,19 @@ export class NativeHttpRuntime implements AgentRuntime {
     const maxToolSteps = Math.max(0, input.maxToolSteps ?? DEFAULT_MAX_TOOL_STEPS);
 
     try {
-      if (process.env.BOT_FACTORY_OFFLINE_MOCK === "1" || (providerCfg.apiKeyEnv && !apiKey)) {
+      if (process.env.BOT_FACTORY_OFFLINE_MOCK === "1") {
+        yield* this.runDeterministicLocalTurn(active.spec, input, controller.signal);
+        return;
+      }
+      if (providerCfg.apiKeyEnv && !apiKey) {
+        // Fail closed for independent verifiers in live mode: never rubber-stamp VERDICT: PASS without credentials.
+        if (active.spec.agentId.startsWith("ver_")) {
+          yield {
+            type: "error",
+            message: `Missing API key '${providerCfg.apiKeyEnv}' for verifier provider '${active.spec.provider}'`,
+          };
+          return;
+        }
         yield* this.runDeterministicLocalTurn(active.spec, input, controller.signal);
         return;
       }
@@ -760,7 +909,10 @@ export class NativeHttpRuntime implements AgentRuntime {
     const providerCfg = this.config.providers[providerName] as ExtendedProviderConfig | undefined;
     if (!providerCfg || !providerCfg.baseUrl) return null;
 
-    const apiKey = providerCfg.apiKeyEnv ? this.secrets[providerCfg.apiKeyEnv] : undefined;
+    const apiKey =
+      providerCfg.apiKeyEnv && providerCfg.apiKeyEnv.toUpperCase() !== "BOT_FACTORY_TOKEN"
+        ? this.secrets[providerCfg.apiKeyEnv]
+        : undefined;
     if (providerCfg.apiKeyEnv && !apiKey) return null;
 
     const resolvedModelId = providerCfg.models[modelId]?.id ?? modelId;
@@ -771,9 +923,11 @@ export class NativeHttpRuntime implements AgentRuntime {
         const headers: Record<string, string> = { "content-type": "application/json" };
         if (apiKey) headers["x-goog-api-key"] = apiKey;
         const url = `${base}/models/${encodeURIComponent(resolvedModelId)}:embedContent`;
+        this.assertSafeOutboundUrl(url);
         const res = await fetch(url, {
           method: "POST",
           headers,
+          redirect: "error",
           body: JSON.stringify({
             model: `models/${resolvedModelId}`,
             content: { parts: [{ text }] },
@@ -791,9 +945,12 @@ export class NativeHttpRuntime implements AgentRuntime {
 
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-      const res = await fetch(`${base}/embeddings`, {
+      const embUrl = `${base}/embeddings`;
+      this.assertSafeOutboundUrl(embUrl);
+      const res = await fetch(embUrl, {
         method: "POST",
         headers,
+        redirect: "error",
         body: JSON.stringify({ model: resolvedModelId, input: text }),
         signal: AbortSignal.timeout(15_000),
       });
@@ -890,6 +1047,7 @@ export class NativeHttpRuntime implements AgentRuntime {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     const url = `${baseUrl.replace(/\/$/, "")}/chat/completions`;
+    this.assertSafeOutboundUrl(url);
     const requestTimeoutMs = this.opts?.requestTimeoutMs ?? DEFAULT_HTTP_REQUEST_TIMEOUT_MS;
 
     let includeStreamOptions = true;
@@ -938,6 +1096,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           res = await fetch(url, {
             method: "POST",
             headers,
+            redirect: "error",
             body: JSON.stringify(body),
             signal: reqSig.signal,
           });
@@ -1241,6 +1400,7 @@ export class NativeHttpRuntime implements AgentRuntime {
 
     const base = baseUrl.replace(/\/$/, "");
     const streamUrl = `${base}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`;
+    this.assertSafeOutboundUrl(streamUrl);
     const requestTimeoutMs = this.opts?.requestTimeoutMs ?? DEFAULT_HTTP_REQUEST_TIMEOUT_MS;
 
     let includeThinkingConfig = Boolean(reasoningEffort);
@@ -1286,6 +1446,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           res = await fetch(streamUrl, {
             method: "POST",
             headers,
+            redirect: "error",
             body: JSON.stringify(body),
             signal: reqSig.signal,
           });
@@ -1476,6 +1637,7 @@ export class NativeHttpRuntime implements AgentRuntime {
 
     const cleanBase = baseUrl.replace(/\/$/, "");
     const url = cleanBase.endsWith("/v1") ? `${cleanBase}/messages` : `${cleanBase}/v1/messages`;
+    this.assertSafeOutboundUrl(url);
 
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -1542,6 +1704,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           res = await fetch(url, {
             method: "POST",
             headers,
+            redirect: "error",
             body: JSON.stringify(body),
             signal: reqSig.signal,
           });

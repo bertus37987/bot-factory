@@ -181,7 +181,7 @@ export class SubagentManager {
       filesTouched,
       diffStat: diffStat ? this.scrubber.scrub(diffStat) : null,
       timedOut,
-      latestOutput,
+      latestOutput: latestOutput ? this.scrubber.scrub(latestOutput) : null,
     };
   }
 
@@ -197,6 +197,9 @@ export class SubagentManager {
   }): Promise<{ subagent: AgentRecord; mode: SubagentMode }> {
     const parent = this.db.getAgent(params.parentAgentId);
     if (!parent) throw new Error("agent_not_found");
+    if (parent.status === "paused" || parent.status === "stopped") {
+      throw new Error(`parent_agent_not_active:${parent.status}`);
+    }
 
     if (parent.scope === "sidekick" || (parent.depth ?? 0) >= 1) {
       throw new Error("subagent_max_depth_exceeded");
@@ -250,7 +253,11 @@ export class SubagentManager {
       });
       worktreePath = createdChildWorktree.worktreePath;
       worktreeBranch = createdChildWorktree.branch;
-      autonomyLevel = "high";
+      // Never escalate child autonomy above its parent bot's autonomy level.
+      const order: AutonomyLevel[] = ["spec", "low", "medium", "high"];
+      const parentLevel = parent.autonomyLevel ?? "medium";
+      const parentIdx = Math.max(0, order.indexOf(parentLevel));
+      autonomyLevel = order[parentIdx] ?? "medium";
     }
 
     const roleClause = cleanRole ? ` (${cleanRole})` : "";

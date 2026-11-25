@@ -1978,33 +1978,33 @@ export class OrchestrationEngine {
     try {
       if (!handle) {
         this.revokeMcpTokensForAgent(agent.id);
-        const supportsMcp = agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream";
-        const mcpToken =
-          supportsMcp && agent.projectId
-            ? this.mintMcpToken(agent.projectId, agent.id, session.id)
-            : this.runtimeCfg.sessionToken;
+        const supportsMcp = Boolean(
+          (agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream") && agent.projectId,
+        );
+        const mcpToken = supportsMcp && agent.projectId ? this.mintMcpToken(agent.projectId, agent.id, session.id) : "";
         const mcpBridgeScript = resolve(import.meta.dir, "../mcp/mcpBridge.ts");
-        const mcpServers = supportsMcp
-          ? [
-              {
-                name: "bot-factory",
-                command: "bun",
-                args: [
-                  "run",
-                  mcpBridgeScript,
-                  "--daemon-url",
-                  this.getDaemonUrl(),
-                  "--project",
-                  agent.projectId ?? "global",
-                  "--agent",
-                  agent.id,
-                ],
-                env: {
-                  BOT_FACTORY_TOKEN: mcpToken,
+        const mcpServers =
+          supportsMcp && agent.projectId
+            ? [
+                {
+                  name: "bot-factory",
+                  command: "bun",
+                  args: [
+                    "run",
+                    mcpBridgeScript,
+                    "--daemon-url",
+                    this.getDaemonUrl(),
+                    "--project",
+                    agent.projectId,
+                    "--agent",
+                    agent.id,
+                  ],
+                  env: {
+                    BOT_FACTORY_TOKEN: mcpToken,
+                  },
                 },
-              },
-            ]
-          : undefined;
+              ]
+            : undefined;
 
         handle = await runtime.startSession({
           agentId: agent.id,
@@ -2243,6 +2243,10 @@ export class OrchestrationEngine {
         return { ok: false, text: finalText, error: runtimeError };
       }
 
+      // Re-scrub fully reassembled turn output so secrets split across streamed chunks cannot slip through.
+      finalText = this.scrubber.scrub(finalText);
+      thoughtText = this.scrubber.scrub(thoughtText);
+
       const now = Date.now();
       const thoughtItem: TimelineItem | null =
         opts.emitTopic !== "chat:meta" && thoughtText.trim().length > 0
@@ -2387,6 +2391,20 @@ export class OrchestrationEngine {
     const agent = this.db.getAgent(body.agentId);
     if (!agent) return { error: "agent_not_found" };
     if (agent.projectId !== project.id) return { error: "agent_project_mismatch" };
+    if (agent.status === "paused" || agent.status === "stopped") {
+      return { error: `agent_not_active:${agent.status}` };
+    }
+    const isReadonlySidekick = agent.scope === "sidekick" && agent.subagentMode === "readonly";
+    const mutatingTools = new Set([
+      "bf_task_claim",
+      "bf_task_update",
+      "bf_handoff_write",
+      "bf_fix_task_resolve",
+      "bf_debate_post",
+    ]);
+    if ((isReadonlySidekick || agent.scope === "verifier") && mutatingTools.has(toolName)) {
+      return { error: "mcp_tool_forbidden_for_role" };
+    }
     const ns = `project:${project.slug}`;
 
     switch (toolName) {
@@ -2398,13 +2416,23 @@ export class OrchestrationEngine {
       case "bf_task_claim": {
         const requestedId = args.taskId ? String(args.taskId) : "";
         const claimResult = this.db.runAtomicWrite(() => {
+          const allTasks = this.db.listTasks(project.id);
+          const byId = new Map(allTasks.map((t) => [t.id, t]));
+          const depsMet = (t: TaskRecord) =>
+            (t.dependsOn ?? []).every((depId) => {
+              const dep = byId.get(depId);
+              return dep && (dep.status === "verified" || dep.status === "merged");
+            });
           const task = requestedId
             ? this.db.getTask(requestedId)
-            : (this.db.listTasks(project.id).find((t) => t.status === "ready") ?? null);
+            : (allTasks.find((t) => t.status === "ready" && depsMet(t)) ?? null);
           if (!task) return { error: requestedId ? "task_not_found" : "no_ready_tasks" } as const;
           if (task.projectId !== project.id) return { error: "task_project_mismatch" } as const;
           if (task.status !== "ready" && task.status !== "backlog") {
             return { error: `task_not_claimable:${task.status}` } as const;
+          }
+          if (!depsMet(task)) {
+            return { error: "task_dependencies_unmet" } as const;
           }
           const updated: TaskRecord = {
             ...task,
@@ -2421,16 +2449,23 @@ export class OrchestrationEngine {
         return { task: claimResult.task };
       }
       case "bf_task_update": {
+        const ALLOWED_MCP_TASK_STATUSES = new Set<TaskRecord["status"]>(["claimed", "in_review", "blocked"]);
         if (args.status !== undefined) {
           const parsedStatus = TaskStatusSchema.safeParse(args.status);
           if (!parsedStatus.success) {
             return { error: "invalid_task_status" };
+          }
+          if (!ALLOWED_MCP_TASK_STATUSES.has(parsedStatus.data)) {
+            return { error: `mcp_task_status_forbidden:${parsedStatus.data}` };
           }
         }
         const updateResult = this.db.runAtomicWrite(() => {
           const task = this.db.getTask(String(args.taskId ?? ""));
           if (!task) return { error: "task_not_found" } as const;
           if (task.projectId !== project.id) return { error: "task_project_mismatch" } as const;
+          if (agent.scope !== "project" && task.assignedAgentId && task.assignedAgentId !== agent.id) {
+            return { error: "task_not_assigned_to_agent" } as const;
+          }
           const nextStatus = args.status !== undefined ? TaskStatusSchema.parse(args.status) : task.status;
           const updated: TaskRecord = {
             ...task,
@@ -2449,6 +2484,14 @@ export class OrchestrationEngine {
         const existingTask = rawTaskId ? this.db.getTask(rawTaskId) : null;
         if (existingTask && existingTask.projectId !== project.id) {
           return { error: "task_project_mismatch" };
+        }
+        if (
+          existingTask &&
+          agent.scope !== "project" &&
+          existingTask.assignedAgentId &&
+          existingTask.assignedAgentId !== agent.id
+        ) {
+          return { error: "task_not_assigned_to_agent" };
         }
         const taskId = rawTaskId || newId("tsk");
         const handoffPath = writeTaskHandoff(project.rootPath, taskId, {

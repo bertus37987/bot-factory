@@ -25,16 +25,42 @@ import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const L1_FILENAME_RE = /^[A-Za-z0-9._-]+\.md$/;
 const SECRET_FIELD_NAME_RE =
   /^(?:api[_-]?key|secret|token|password|private[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token)$/i;
+const SECRET_ENV_KEY_RE = /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|ACCESS_KEY)$|^[A-Z0-9_]+_KEY$/i;
+const DANGEROUS_PROVIDER_ENV_KEYS = new Set([
+  "BOT_FACTORY_TOKEN",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "NODE_OPTIONS",
+  "BUN_OPTIONS",
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "BASH_ENV",
+  "ENV",
+  "IFS",
+  "PROMPT_COMMAND",
+  "SHELLOPTS",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
+  "RUBYOPT",
+  "PERL5OPT",
+  "SSLKEYLOGFILE",
+  "GIT_SSH_COMMAND",
+  "GIT_EXEC_PATH",
+]);
 const PLAINTEXT_SECRET_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   { label: "sk- token", regex: /\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}/ },
   { label: "Google AIza key", regex: /\bAIza[0-9A-Za-z_-]{20,}/ },
   { label: "GitHub token", regex: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
   { label: "GitHub PAT", regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/ },
   { label: "Slack token", regex: /\bxox[baprs]-[A-Za-z0-9-]{16,}/ },
-  { label: "Bearer token", regex: /Bearer\s+[A-Za-z0-9._\-]{16,}/i },
-  { label: "private key PEM", regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
+  { label: "Bearer token", regex: /Bearer\s+[A-Za-z0-9._+/=-]{16,}/i },
+  { label: "private key PEM", regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/ },
 ];
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const IMMUTABLE_HUB_KEYS = ["rootDir", "dbPath", "secretsEnvPath", "defaultProjectsDir"] as const;
@@ -76,11 +102,33 @@ function scanForEmbeddedSecrets(
   }
 }
 
+function isPrivateOrMetadataHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!lower) return true;
+  if (lower === "metadata.google.internal" || lower === "metadata" || lower === "0.0.0.0") return true;
+  if (/^169\.254\./.test(lower)) return true;
+  if (/^10\./.test(lower)) return true;
+  if (/^192\.168\./.test(lower)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(lower)) return true;
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower)) return true;
+  if (/^0\./.test(lower)) return true;
+  if (lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("::ffff:")) {
+    return true;
+  }
+  return false;
+}
+
 function isAllowedNativeHttpBaseUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol === "https:") return parsed.hostname.length > 0;
-    if (parsed.protocol === "http:") return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (LOOPBACK_HOSTS.has(host)) {
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    }
+    if (parsed.protocol === "https:") {
+      return host.length > 0 && !isPrivateOrMetadataHost(host);
+    }
     return false;
   } catch {
     return false;
@@ -138,8 +186,20 @@ export function validateOpenByosConfigPatch(
   if (!config.guardrails.redactSecretsInLogsAndMemory) {
     errors.push("guardrails.redactSecretsInLogsAndMemory must remain true");
   }
+  if ((currentConfig?.routing.crossFamilyVerification ?? true) && !config.routing.crossFamilyVerification) {
+    errors.push("routing.crossFamilyVerification must remain true");
+  }
   if (config.guardrails.permissionRequestTimeoutSeconds < 15) {
     errors.push("guardrails.permissionRequestTimeoutSeconds must be >= 15");
+  }
+
+  for (const [l1Key, spec] of Object.entries(config.memory.l1Files)) {
+    if (!L1_FILENAME_RE.test(spec.file) || spec.file.includes("..")) {
+      errors.push(`memory.l1Files.${l1Key}.file must be a single .md filename without path traversal`);
+    }
+    if (spec.maxChars > 32_000) {
+      errors.push(`memory.l1Files.${l1Key}.maxChars must be <= 32000`);
+    }
   }
 
   const providerEntries = Object.entries(config.providers);
@@ -151,13 +211,21 @@ export function validateOpenByosConfigPatch(
     if (Object.keys(provider.models).length === 0) {
       errors.push(`provider "${providerId}" must define at least one model`);
     }
-    if (provider.apiKeyEnv !== undefined && !ENV_VAR_NAME_RE.test(provider.apiKeyEnv)) {
-      errors.push(`provider "${providerId}" apiKeyEnv must be an env var name (got ${JSON.stringify(provider.apiKeyEnv)})`);
+    if (provider.apiKeyEnv !== undefined) {
+      if (!ENV_VAR_NAME_RE.test(provider.apiKeyEnv)) {
+        errors.push(`provider "${providerId}" apiKeyEnv must be an env var name (got ${JSON.stringify(provider.apiKeyEnv)})`);
+      } else if (provider.apiKeyEnv.toUpperCase() === "BOT_FACTORY_TOKEN") {
+        errors.push(`provider "${providerId}" apiKeyEnv cannot reference BOT_FACTORY_TOKEN`);
+      }
     }
     if (provider.env) {
-      for (const envKey of Object.keys(provider.env)) {
+      for (const [envKey, envVal] of Object.entries(provider.env)) {
         if (!ENV_VAR_NAME_RE.test(envKey)) {
           errors.push(`provider "${providerId}" env key "${envKey}" is not a valid env var name`);
+        } else if (DANGEROUS_PROVIDER_ENV_KEYS.has(envKey.toUpperCase())) {
+          errors.push(`provider "${providerId}" env key "${envKey}" is forbidden`);
+        } else if (SECRET_ENV_KEY_RE.test(envKey) && envVal.trim().length > 0) {
+          errors.push(`provider "${providerId}" env key "${envKey}" cannot store plaintext secrets (use secrets.env)`);
         }
       }
     }
@@ -226,7 +294,7 @@ function deepMerge(base: unknown, patch: unknown): unknown {
         delete out[key];
         continue;
       }
-      const hasOwn = Object.prototype.hasOwnProperty.call(out, key);
+      const hasOwn = Object.hasOwn(out, key);
       out[key] = hasOwn ? deepMerge(out[key], value) : deepMerge(undefined, value);
     }
     return out;
@@ -347,15 +415,15 @@ export class SelfModManager {
     } else {
       throw new Error("invalid_selfmod_kind");
     }
-    if (this.scrubber.scrub(params.content) !== params.content) {
-      throw new Error("secret_detected_in_selfmod");
-    }
 
     let liveRoot: string;
     let livePath: string;
     let stagingFileName: string;
     let stagedContent: string;
     if (kind === "plugin") {
+      if (this.scrubber.scrub(params.content) !== params.content) {
+        throw new Error("secret_detected_in_selfmod");
+      }
       const cap = this.runtimeCfg.config.memory.pluginPromptCaps.maxCharsPerBlock;
       if (params.content.length > cap) throw new Error("plugin_prompt_cap_exceeded");
       liveRoot = this.runtimeCfg.pluginsDir;
@@ -375,6 +443,12 @@ export class SelfModManager {
       livePath = this.runtimeCfg.configPath;
       stagingFileName = "config.json";
       stagedContent = `${JSON.stringify(merged, null, 2)}\n`;
+      if (
+        this.scrubber.scrub(params.content) !== params.content ||
+        this.scrubber.scrub(stagedContent) !== stagedContent
+      ) {
+        throw new Error("config_patch_rejected: secret_detected_in_selfmod");
+      }
     }
 
     const stagingDir = join(this.runtimeCfg.stagingDir, id);

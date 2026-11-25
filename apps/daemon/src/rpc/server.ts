@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import {
@@ -21,7 +21,8 @@ import type { StateDatabase } from "../db/database";
 import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "../git/worktrees";
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
-import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { isDisallowedOutboundUrl, isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { buildSafeSpawnCommand } from "../runtimes/winSpawn";
 
 interface WsClientData {
   id: string;
@@ -134,14 +135,16 @@ export function resolveSafeProjectFile(projectRoot: string, relPath: string): st
   if (!relPath || isAbsolute(relPath) || relPath.startsWith("\\\\") || relPath.startsWith("//") || relPath.includes("\0")) {
     throw new Error("path_traversal_blocked");
   }
+  const lexicalTopDir = relPath.replace(/\\/g, "/").replace(/^\.\//, "").split("/")[0] ?? "";
   // isPathStrictlyWithinRoot enforces both lexical containment and realpathSync symlink/reparse-point containment
   const check = isPathStrictlyWithinRoot(projectRoot, relPath);
   if (!check.ok) {
     throw new Error("path_traversal_blocked");
   }
-  const normalizedRel = relative(resolve(projectRoot), check.absTarget).replace(/\\/g, "/");
-  const topDir = normalizedRel.split("/")[0] ?? "";
-  if (!ALLOWED_ARTIFACT_TOP_DIRS.has(topDir)) {
+  const realRoot = existsSync(projectRoot) ? realpathSync(resolve(projectRoot)) : resolve(projectRoot);
+  const normalizedRel = relative(realRoot, check.absTarget).replace(/\\/g, "/");
+  const canonicalTopDir = normalizedRel.split("/")[0] ?? "";
+  if (!ALLOWED_ARTIFACT_TOP_DIRS.has(lexicalTopDir) || !ALLOWED_ARTIFACT_TOP_DIRS.has(canonicalTopDir)) {
     throw new Error("artifact_scope_restricted");
   }
   return check.absTarget;
@@ -798,7 +801,14 @@ export class DaemonServer {
     if (!baseDir) {
       throw new Error("project_root_required_for_project_l1");
     }
-    const filePath = join(baseDir, spec.file);
+    if (!/^[A-Za-z0-9._-]+\.md$/.test(spec.file) || spec.file.includes("..")) {
+      throw new Error(`unsafe_l1_filename:${spec.file}`);
+    }
+    const checked = isPathStrictlyWithinRoot(baseDir, spec.file);
+    if (!checked.ok) {
+      throw new Error(`l1_path_traversal_blocked:${spec.file}`);
+    }
+    const filePath = checked.absTarget;
     const content = this.scrubber.scrub(existsSync(filePath) ? readFileSync(filePath, "utf8") : "");
     const usedChars = content.length;
     const pct = Math.min(100, Math.round((usedChars / spec.maxChars) * 100));
@@ -861,9 +871,15 @@ export class DaemonServer {
         headers.authorization = `Bearer ${apiKey}`;
       }
 
+      const blockedReason = isDisallowedOutboundUrl(probeUrl, this.server?.port);
+      if (blockedReason) {
+        return { ok: false, detail: `Blocked outbound URL (${blockedReason})` };
+      }
+
       const res = await fetch(probeUrl, {
         method: "GET",
         headers,
+        redirect: "error",
         signal: AbortSignal.timeout(8_000),
       });
       if (res.ok) {
@@ -878,20 +894,24 @@ export class DaemonServer {
   }
 
   private async probeCliVersion(resolvedPath: string): Promise<{ ok: boolean; detail: string }> {
-    const argv =
-      process.platform === "win32" && /\.(cmd|bat)$/i.test(resolvedPath)
-        ? ["cmd.exe", "/d", "/s", "/c", resolvedPath, "--version"]
-        : [resolvedPath, "--version"];
+    const spawnCmd = buildSafeSpawnCommand(resolvedPath, ["--version"]);
 
     try {
-      const cleanEnv = { ...process.env };
-      delete cleanEnv.BOT_FACTORY_TOKEN;
-      const proc = Bun.spawn(argv, {
+      const cleanEnv: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (k.toUpperCase() === "BOT_FACTORY_TOKEN") continue;
+        cleanEnv[k] = v;
+      }
+      const spawnOpts: Record<string, unknown> = {
         env: cleanEnv,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
-      });
+      };
+      if (spawnCmd.windowsVerbatimArguments) {
+        spawnOpts.windowsVerbatimArguments = true;
+      }
+      const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
@@ -903,8 +923,8 @@ export class DaemonServer {
       }, 3_000);
 
       const [stdoutText, stderrText, exitCode] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
+        proc.stdout && typeof proc.stdout !== "number" ? new Response(proc.stdout).text() : Promise.resolve(""),
+        proc.stderr && typeof proc.stderr !== "number" ? new Response(proc.stderr).text() : Promise.resolve(""),
         proc.exited,
       ]);
       clearTimeout(timer);

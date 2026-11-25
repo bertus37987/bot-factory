@@ -4,6 +4,20 @@ import { dirname, join } from "node:path";
 import type { HubConfig, MemoryFactRecord, MemoryKind } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
 import type { StateDatabase } from "../db/database";
+import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+
+const SAFE_L1_FILENAME_RE = /^[A-Za-z0-9._-]+\.md$/;
+
+function resolveSafeL1Path(baseDir: string, fileName: string): string {
+  if (!SAFE_L1_FILENAME_RE.test(fileName) || fileName.includes("..")) {
+    throw new Error(`unsafe_l1_filename:${fileName}`);
+  }
+  const check = isPathStrictlyWithinRoot(baseDir, fileName);
+  if (!check.ok) {
+    throw new Error(`l1_path_traversal_blocked:${fileName}`);
+  }
+  return check.absTarget;
+}
 
 export interface FrozenPromptInput {
   identity: string;
@@ -160,8 +174,8 @@ export class LocalSuperHermesMemory implements MemoryProvider {
   }
 
   private ensureStarterL1Files(): void {
-    const userPath = join(this.memoryDir, this.config.memory.l1Files.globalUser.file);
-    const globalPath = join(this.memoryDir, this.config.memory.l1Files.globalMemory.file);
+    const userPath = resolveSafeL1Path(this.memoryDir, this.config.memory.l1Files.globalUser.file);
+    const globalPath = resolveSafeL1Path(this.memoryDir, this.config.memory.l1Files.globalMemory.file);
     if (!existsSync(userPath)) {
       writeFileSync(userPath, "# User Profile\n- Prefers concise, clean-room, anti-bloat TypeScript architectures.\n- Local-first workflow under ~/bot-factory/.\n", "utf8");
     }
@@ -203,10 +217,10 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     const globalSpec = this.config.memory.l1Files.globalMemory;
     const projectSpec = this.config.memory.l1Files.projectMemory;
 
-    const userL1 = this.readL1File(join(this.memoryDir, userSpec.file), userSpec.maxChars);
-    const globalL1 = this.readL1File(join(this.memoryDir, globalSpec.file), globalSpec.maxChars);
+    const userL1 = this.readL1File(resolveSafeL1Path(this.memoryDir, userSpec.file), userSpec.maxChars);
+    const globalL1 = this.readL1File(resolveSafeL1Path(this.memoryDir, globalSpec.file), globalSpec.maxChars);
     const projectL1 = input.projectRoot
-      ? this.readL1File(join(input.projectRoot, projectSpec.file), projectSpec.maxChars)
+      ? this.readL1File(resolveSafeL1Path(input.projectRoot, projectSpec.file), projectSpec.maxChars)
       : null;
 
     const profile = this.getProfile(input.namespace);
@@ -478,18 +492,41 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     }
   }
 
+  private resolveMessageProjectFilter(namespace: string): { matched: boolean; projectId: string | null } {
+    const trimmed = namespace.trim();
+    if (!trimmed || trimmed === "global") {
+      return { matched: true, projectId: null };
+    }
+    if (trimmed.startsWith("project:")) {
+      const slugOrId = trimmed.slice("project:".length).trim();
+      if (!slugOrId) return { matched: false, projectId: null };
+      const project = this.db.getProject(slugOrId);
+      if (!project) return { matched: false, projectId: null };
+      return { matched: true, projectId: project.id };
+    }
+    return { matched: false, projectId: null };
+  }
+
+  private searchScopedMessages(namespace: string, query: string, limit: number) {
+    const scope = this.resolveMessageProjectFilter(namespace);
+    if (!scope.matched) return [];
+    return this.db
+      .searchMessages(query, limit, { projectId: scope.projectId })
+      .map((m) => ({ ...m, content: this.scrubber.scrub(m.content) }));
+  }
+
   public search(namespace: string, query: string, limit = 8) {
     const clean = this.scrubber.scrub(query);
     return {
       facts: this.db.searchLiveMemoryFacts(namespace, clean, limit),
-      messages: this.db.searchMessages(clean, limit),
+      messages: this.searchScopedMessages(namespace, clean, limit),
     };
   }
 
   public async hybridSearch(namespace: string, query: string, limit = 8): Promise<HybridSearchResult> {
     const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit)));
     const clean = this.scrubber.scrub(query).trim();
-    const messages = clean ? this.db.searchMessages(clean, safeLimit) : [];
+    const messages = clean ? this.searchScopedMessages(namespace, clean, safeLimit) : [];
 
     if (!clean) {
       return {
@@ -662,17 +699,17 @@ export class LocalSuperHermesMemory implements MemoryProvider {
   private resolveL1Spec(target: L1TargetName, projectRoot?: string): { filePath: string; maxChars: number } {
     if (target === "user") {
       const spec = this.config.memory.l1Files.globalUser;
-      return { filePath: join(this.memoryDir, spec.file), maxChars: spec.maxChars };
+      return { filePath: resolveSafeL1Path(this.memoryDir, spec.file), maxChars: spec.maxChars };
     }
     if (target === "global") {
       const spec = this.config.memory.l1Files.globalMemory;
-      return { filePath: join(this.memoryDir, spec.file), maxChars: spec.maxChars };
+      return { filePath: resolveSafeL1Path(this.memoryDir, spec.file), maxChars: spec.maxChars };
     }
     if (!projectRoot) {
       throw new Error("project_root_required_for_project_l1");
     }
     const spec = this.config.memory.l1Files.projectMemory;
-    return { filePath: join(projectRoot, spec.file), maxChars: spec.maxChars };
+    return { filePath: resolveSafeL1Path(projectRoot, spec.file), maxChars: spec.maxChars };
   }
 
   public getL1Target(target: L1TargetName, projectRoot?: string): L1TargetSnapshot {

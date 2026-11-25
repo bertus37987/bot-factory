@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
 import { isPathStrictlyWithinRoot } from "./nativeHttpRuntime";
+import { buildSafeSpawnCommand } from "./winSpawn";
 import type {
   AgentRuntime,
   AutonomyLevel,
@@ -165,12 +166,20 @@ function isTraversalOrUncPath(candidatePath: string): boolean {
 }
 
 function isProtectedPathTarget(locPath: string, worktreePath: string, protectedDirs: string[]): string | null {
-  const lower = locPath.toLowerCase();
+  const withoutAds = locPath.replace(/^(?:[A-Za-z]:)?/, (m) => m).replace(/(?<=[^\\/:]):.*$/, "");
+  const normalized = withoutAds.replace(/[. ]+(?=[\\/]|$)/g, "");
+  const lower = normalized.toLowerCase();
   if (lower.includes("secrets.env")) return "hard_deny_protected_file:secrets.env";
   if (lower.includes(".daemon-token")) return "hard_deny_protected_file:.daemon-token";
-  if (/(?:^|[\\/])state\.db(?:-(?:wal|shm))?$/i.test(locPath)) return "hard_deny_protected_file:state.db";
+  if (/(?:^|[\\/])state\.db(?:-(?:wal|shm))?$/i.test(normalized)) return "hard_deny_protected_file:state.db";
+  if (process.platform === "win32" && /(?:^|[\\/])[^\\/]*~\d+(?:\.[^\\/]*)?(?:$|[\\/])/.test(locPath)) {
+    return "hard_deny_win32_short_name";
+  }
+  if (/(?:^|[\\/])[^\\/]+:[^\\/]*/.test(locPath.replace(/^[A-Za-z]:/, ""))) {
+    return "hard_deny_ntfs_ads";
+  }
 
-  const absTarget = isAbsolute(locPath) ? resolve(locPath) : resolve(worktreePath, locPath);
+  const absTarget = isAbsolute(normalized) ? resolve(normalized) : resolve(worktreePath, normalized);
   for (const dir of protectedDirs) {
     if (!dir) continue;
     const absDir = resolve(dir);
@@ -184,10 +193,12 @@ function isProtectedPathTarget(locPath: string, worktreePath: string, protectedD
 function isSafeMediumShellCommand(title: string): boolean {
   const trimmed = title.trim();
   if (!trimmed) return false;
-  if (/[;|`]|(\$\()|(>>?)/.test(trimmed)) return false;
+  if (/[;|`<>$\r\n]/.test(trimmed)) return false;
 
   const segments = trimmed.split(/\s*&&\s*/).filter(Boolean);
   if (segments.length === 0) return false;
+  // Reject any lone '&' background/chaining operator inside segments
+  if (segments.some((seg) => seg.includes("&"))) return false;
   return segments.every((seg) => SAFE_READ_BUILD_TEST_PREFIXES.some((rx) => rx.test(seg.trim())));
 }
 
@@ -258,14 +269,14 @@ export function evaluateAutonomyPermission(
 
   // 3. Tier-specific policy inside worktree
   if (autonomyLevel === "spec") {
-    if (category === "read" && !/[;|`]|\$\(|>>?/.test(title)) {
+    if (category === "read" && locations.length > 0 && !/[&;|`<>$\r\n]/.test(title)) {
       return { decision: "allow", reason: "spec_read_allowed", commandOrPath };
     }
     return { decision: "escalate", reason: `spec_mode_requires_approval:${category}`, commandOrPath };
   }
 
   if (autonomyLevel === "low") {
-    if (category === "read" && !/[;|`]|\$\(|>>?/.test(title)) {
+    if (category === "read" && locations.length > 0 && !/[&;|`<>$\r\n]/.test(title)) {
       return { decision: "allow", reason: "low_read_allowed", commandOrPath };
     }
     return { decision: "escalate", reason: `low_autonomy_requires_approval:${category}`, commandOrPath };
@@ -282,9 +293,15 @@ export function evaluateAutonomyPermission(
 
   // "medium" (default)
   if (category === "read") {
+    if (locations.length === 0) {
+      return { decision: "escalate", reason: "read_missing_validated_location", commandOrPath };
+    }
     return { decision: "allow", reason: "auto_approved_in_worktree", commandOrPath };
   }
   if (category === "edit") {
+    if (locations.length === 0) {
+      return { decision: "escalate", reason: "edit_missing_validated_location", commandOrPath };
+    }
     return { decision: "allow", reason: "auto_approved_in_worktree", commandOrPath };
   }
   if (category === "delete") {
@@ -429,16 +446,6 @@ interface ActiveAcpProcess {
   closed: boolean;
 }
 
-function buildSpawnCommand(command: string, args: string[]): string[] {
-  if (process.platform === "win32") {
-    const resolved = Bun.which(command);
-    if (resolved && /\.(cmd|bat)$/i.test(resolved)) {
-      return ["cmd.exe", "/c", resolved, ...args];
-    }
-  }
-  return [command, ...args];
-}
-
 function isDevinCommand(command: string): boolean {
   const normalized = command.trim().replace(/\\/g, "/").toLowerCase();
   const base = normalized.split("/").pop() ?? normalized;
@@ -551,7 +558,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     const childEnv = buildMinimalAcpEnv();
     if (providerCfg.env) {
       for (const [k, v] of Object.entries(providerCfg.env)) {
-        if (k === "BOT_FACTORY_TOKEN") continue;
+        if (k.toUpperCase() === "BOT_FACTORY_TOKEN") continue;
         childEnv[k] = v;
       }
     }
@@ -568,13 +575,18 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     const logFile = `${this.logsDir}/${spec.agentId}-acp-stderr.log`;
     mkdirSync(dirname(logFile), { recursive: true });
 
-    const proc = Bun.spawn(buildSpawnCommand(providerCfg.command, baseArgs), {
+    const spawnCmd = buildSafeSpawnCommand(providerCfg.command, baseArgs);
+    const spawnOpts: Record<string, unknown> = {
       cwd: spec.cwd,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
       env: childEnv,
-    });
+    };
+    if (spawnCmd.windowsVerbatimArguments) {
+      spawnOpts.windowsVerbatimArguments = true;
+    }
+    const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
 
     const state: ActiveAcpProcess = {
       spec,

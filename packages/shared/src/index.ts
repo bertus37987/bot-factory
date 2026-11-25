@@ -61,6 +61,14 @@ export const RouteTargetSchema = z.object({
 });
 export type RouteTarget = z.infer<typeof RouteTargetSchema>;
 
+export const L1FileSpecSchema = z.object({
+  file: z
+    .string()
+    .regex(/^[A-Za-z0-9._-]+\.md$/, "L1 file must be a single .md filename without path separators")
+    .refine((v) => !v.includes(".."), "L1 file must not contain '..'"),
+  maxChars: z.number().int().positive().max(32_000),
+});
+
 export const HubConfigSchema = z.object({
   version: z.string().default("1.0"),
   hub: z.object({
@@ -88,9 +96,9 @@ export const HubConfigSchema = z.object({
   memory: z.object({
     provider: z.string().default("local_sqlite_superhermes"),
     l1Files: z.object({
-      globalUser: z.object({ file: z.string(), maxChars: z.number().int().positive() }),
-      globalMemory: z.object({ file: z.string(), maxChars: z.number().int().positive() }),
-      projectMemory: z.object({ file: z.string(), maxChars: z.number().int().positive() }),
+      globalUser: L1FileSpecSchema,
+      globalMemory: L1FileSpecSchema,
+      projectMemory: L1FileSpecSchema,
     }),
     pluginPromptCaps: z.object({
       maxCharsPerBlock: z.number().int().positive().default(4000),

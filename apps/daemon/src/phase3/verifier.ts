@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
 import {
   newId,
   type GitDiffFileSummary,
@@ -51,12 +52,14 @@ const VERDICT_INSTRUCTIONS =
 
 const FINDING_LINE_PATTERN = /^\s*[-*]?\s*FINDING:\s*(.*)$/i;
 
+const STANDALONE_VERDICT_RE = /^\s*VERDICT:\s*(PASS|FAIL|NEEDS_HUMAN)\s*$/i;
+
 export function parseVerifierVerdict(
   rawText: string,
   objectiveChecksPassed: boolean,
 ): { verdict: VerificationVerdict; findings: string[] } {
-  const findings = rawText
-    .split(/\r?\n/)
+  const lines = rawText.split(/\r?\n/);
+  const findings = lines
     .flatMap((line) => {
       const match = FINDING_LINE_PATTERN.exec(line);
       return match?.[1] ? [match[1].trim()] : [];
@@ -67,8 +70,19 @@ export function parseVerifierVerdict(
     return { verdict: "fail", findings };
   }
 
-  const explicit = /VERDICT:\s*(PASS|FAIL|NEEDS_HUMAN)/i.exec(rawText)?.[1]?.toUpperCase();
-  // Fail-closed: missing or ambiguous VERDICT line defaults to needs_human, never pass.
+  const standaloneVerdicts: Array<"PASS" | "FAIL" | "NEEDS_HUMAN"> = [];
+  for (const line of lines) {
+    const m = STANDALONE_VERDICT_RE.exec(line);
+    if (m?.[1]) {
+      standaloneVerdicts.push(m[1].toUpperCase() as "PASS" | "FAIL" | "NEEDS_HUMAN");
+    }
+  }
+  const unique = new Set(standaloneVerdicts);
+  // Fail-closed: missing, non-standalone, or conflicting VERDICT lines default to needs_human, never pass.
+  if (unique.size !== 1) {
+    return { verdict: "needs_human", findings };
+  }
+  const explicit = standaloneVerdicts[standaloneVerdicts.length - 1];
   const verdict: VerificationVerdict =
     explicit === "PASS" ? "pass" : explicit === "FAIL" ? "fail" : "needs_human";
   return { verdict, findings };
@@ -134,10 +148,91 @@ function mergeWorktreeAndBranchDiff(
   };
 }
 
+const SAFE_VERIFY_ENV_KEYS = new Set([
+  "PATH",
+  "PATHEXT",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMDATA",
+  "OS",
+  "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "USER",
+  "USERNAME",
+  "LANG",
+  "LC_ALL",
+  "TERM",
+  "NODE_ENV",
+  "BUN_INSTALL",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "GOPATH",
+  "GOROOT",
+  "CI",
+]);
+
 function buildVerifyCheckEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-  delete env.BOT_FACTORY_TOKEN;
+  const env: Record<string, string | undefined> = { GIT_TERMINAL_PROMPT: "0" };
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    const upper = k.toUpperCase();
+    if (upper === "BOT_FACTORY_TOKEN") continue;
+    if (SAFE_VERIFY_ENV_KEYS.has(upper)) {
+      env[k] = v;
+    }
+  }
   return env;
+}
+
+function tryParseDirectArgv(cmd: string): string[] | null {
+  // Parse simple commands into direct argv when no unquoted shell metacharacters exist.
+  const tokens: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === "\\" && quote === '"' && i + 1 < cmd.length && (cmd[i + 1] === '"' || cmd[i + 1] === "\\")) {
+        cur += cmd[i + 1]!;
+        i += 1;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/[|&;<>`$()\r\n]/.test(ch)) {
+      return null;
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (quote !== null) return null;
+  if (cur.length > 0) tokens.push(cur);
+  return tokens.length > 0 ? tokens : null;
 }
 
 function killProcessTreeSync(proc: ReturnType<typeof Bun.spawn>): void {
@@ -228,8 +323,11 @@ export async function runProjectVerifyChecks(
     }
 
     const timeoutMs = Math.max(1, check.timeoutMs ?? DEFAULT_VERIFY_CHECK_TIMEOUT_MS);
-    const argv =
-      process.platform === "win32"
+    const directArgv = tryParseDirectArgv(check.cmd.trim());
+    const usesShell = !directArgv;
+    const argv = directArgv
+      ? directArgv
+      : process.platform === "win32"
         ? ["cmd.exe", "/d", "/s", "/c", `"${check.cmd}"`]
         : ["/bin/sh", "-c", check.cmd];
     const spawnOpts: Record<string, unknown> = {
@@ -239,7 +337,7 @@ export async function runProjectVerifyChecks(
       stdout: "pipe",
       stderr: "pipe",
     };
-    if (process.platform === "win32") {
+    if (usesShell && process.platform === "win32") {
       spawnOpts.windowsVerbatimArguments = true;
     }
 
@@ -306,7 +404,7 @@ async function runGitAsync(
   try {
     const proc = Bun.spawn(["git", "-c", "core.longpaths=true", "-c", "core.quotePath=false", ...args], {
       cwd,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: buildVerifyCheckEnv(),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -519,11 +617,15 @@ export class IndependentVerifier {
     const failedCheckFindings = checks
       .filter((c) => !c.passed)
       .map((c) => `check_failed:${c.name}: ${truncateTail(c.detail, CHECK_DETAIL_MAX_CHARS)}`);
+    const crossFamilyRequired = Boolean(this.runtimeCfg.config.routing.crossFamilyVerification && author?.provider);
+    const crossFamilyMissing = crossFamilyRequired && !crossFamily;
     const verdict: VerificationVerdict = !objectiveChecksPassed
       ? "fail"
-      : turn.ok
-        ? parsed.verdict
-        : "needs_human";
+      : crossFamilyMissing
+        ? "needs_human"
+        : turn.ok
+          ? parsed.verdict
+          : "needs_human";
 
     return {
       id: newId("vr"),
@@ -540,9 +642,12 @@ export class IndependentVerifier {
       verdict,
       summary: this.scrubber.scrub(truncate(turn.finalText, SUMMARY_MAX_CHARS)),
       checks,
-      findings: [...failedCheckFindings, ...parsed.findings, ...(turn.ok ? [] : [turn.finalText])].map((f) =>
-        this.scrubber.scrub(f),
-      ),
+      findings: [
+        ...failedCheckFindings,
+        ...(crossFamilyMissing ? ["cross_family_verifier_unavailable: no distinct verifier provider family configured"] : []),
+        ...parsed.findings,
+        ...(turn.ok ? [] : [turn.finalText]),
+      ].map((f) => this.scrubber.scrub(f)),
       createdAt: Date.now(),
     };
   }
@@ -583,24 +688,38 @@ export class IndependentVerifier {
         ? "All static checks passed. Assess whether this staged change is safe and justified, then end with your VERDICT line."
         : "Static checks FAILED; the final verdict is therefore fixed to FAIL. List every issue as a \"- FINDING:\" bullet.");
 
-    const turn = await this.runIsolatedTurn({
-      route,
-      cwd: this.runtimeCfg.systemDir,
-      verifierAgentId,
-      verifierSessionId,
-      systemPrompt,
-      userText,
-    });
+    const sandboxCwd = mkdtempSync(join(tmpdir(), "bf-verify-smod-"));
+    let turn: { finalText: string; ok: boolean };
+    try {
+      turn = await this.runIsolatedTurn({
+        route,
+        cwd: sandboxCwd,
+        verifierAgentId,
+        verifierSessionId,
+        systemPrompt,
+        userText,
+      });
+    } finally {
+      try {
+        rmSync(sandboxCwd, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup delay
+      }
+    }
 
     const parsed = parseVerifierVerdict(turn.finalText, staticChecks.passed);
     const failedCheckFindings = staticChecks.checks
       .filter((c) => !c.passed)
       .map((c) => `static_check_failed:${c.name}: ${truncate(c.detail, 200)}`);
+    const crossFamilyRequired = Boolean(this.runtimeCfg.config.routing.crossFamilyVerification && author?.provider);
+    const crossFamilyMissing = crossFamilyRequired && !crossFamily;
     const verdict: VerificationVerdict = !staticChecks.passed
       ? "fail"
-      : turn.ok
-        ? parsed.verdict
-        : "needs_human";
+      : crossFamilyMissing
+        ? "needs_human"
+        : turn.ok
+          ? parsed.verdict
+          : "needs_human";
 
     return {
       id: newId("vr"),
@@ -703,14 +822,13 @@ export class IndependentVerifier {
 
     const docOnlyTargeted = Boolean(
       (annotation?.targetType === "doc" && /^(plans|handoffs)\//.test(annPathNorm)) ||
-        /\bdocs?[- ]?only\b|\bno repo (?:files|changes)\b/i.test(`${task.specMd ?? ""}\n${handoffContent}`) ||
+        /\bdocs?[- ]?only\b|\bno repo (?:files|changes)\b/i.test(task.specMd ?? "") ||
         specDocPaths.length > 0,
     );
     if (!docOnlyTargeted) return false;
 
     const candidates = new Set<string>([
       ...(annotation?.targetType === "doc" && annPathNorm ? [annPathNorm] : []),
-      ...handoffChangedFiles,
       ...specDocPaths,
     ]);
     if (handoffRelNorm) candidates.delete(handoffRelNorm);
@@ -725,7 +843,7 @@ export class IndependentVerifier {
       try {
         const st = statSync(inside.absTarget);
         if (!st.isFile() || st.size === 0) continue;
-        if (handoffChangedFiles.includes(relFromRoot) || st.mtimeMs > task.createdAt) {
+        if (st.mtimeMs > task.createdAt) {
           return true;
         }
         const content = readFileSync(inside.absTarget, "utf8");
@@ -760,16 +878,13 @@ export class IndependentVerifier {
     }
 
     const insideGit = await runGitAsync(["rev-parse", "--is-inside-work-tree"], basePath);
-    const mentionsCheckpoint = /refs\/bot-factory\/checkpoints\//.test(handoffContent);
     if (insideGit.code !== 0) {
       const reason = insideGit.stderr || `not_a_git_repo(${insideGit.code})`;
       return {
         result: {
           name: "worktree_evidence",
-          passed: mentionsCheckpoint,
-          detail: mentionsCheckpoint
-            ? `non-git fallback accepted via checkpoint ref citation (${reason})`
-            : `non-git worktree without checkpoint ref citation (${reason})`,
+          passed: false,
+          detail: `non-git worktree rejected (fail-closed: ${reason})`,
         },
         diffStat: "",
         diffExcerpt: "",
@@ -876,6 +991,7 @@ export class IndependentVerifier {
       model: params.route.model,
       cwd: params.cwd,
       systemPrompt: params.systemPrompt,
+      autonomyLevel: "spec",
     };
 
     let handle: RuntimeSessionHandle | null = null;
