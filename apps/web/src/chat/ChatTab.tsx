@@ -179,7 +179,6 @@ export function ChatTab({
     <div
       className="chat-root"
       data-density="airy"
-      onMouseDown={() => onFocusPane?.()}
       onFocusCapture={() => onFocusPane?.()}
     >
       <div className="chat-layout">
@@ -194,7 +193,7 @@ export function ChatTab({
 
         <div className="chat-stream-frame">
         {/* biome-ignore lint/a11y/noNoninteractiveTabindex: The scrollable transcript needs a keyboard entry point. */}
-        <div className="chat-stream" ref={viewportRef} tabIndex={0} role="region" aria-label="Main Agent conversation">
+        <section className="chat-stream" ref={viewportRef} tabIndex={0} aria-label="Main Agent conversation">
           <div className="chat-stream-content" ref={contentRef}>
           {isEmpty && (
             <div className="chat-empty">
@@ -428,7 +427,7 @@ export function ChatTab({
             </div>
           )}
           </div>
-        </div>
+        </section>
         {!following && (
           <button className="btn xs chat-jump-latest" type="button" onClick={jumpToLatest}>
             Jump to Latest

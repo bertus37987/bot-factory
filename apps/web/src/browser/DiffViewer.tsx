@@ -1,10 +1,30 @@
 import { ChevronDown, GitCompareArrows, RefreshCw } from "lucide-react";
-import { useRef, useState, type JSX } from "react";
+import { useMemo, useRef, useState, type JSX } from "react";
 import type { GitDiffResponse } from "@bot-factory/shared";
 
 export interface DiffViewerProps {
   gitDiff: GitDiffResponse | null;
   onRefreshDiff: () => void;
+}
+
+const LARGE_PATCH_THRESHOLD = 1500;
+const PATCH_PAGE_SIZE = 1000;
+
+interface ParsedPatchLine {
+  text: string;
+  isAdd: boolean;
+  isDel: boolean;
+  isHunk: boolean;
+  isMeta: boolean;
+}
+
+function parsePatchLine(line: string): ParsedPatchLine {
+  const isAdd = line.startsWith("+") && !line.startsWith("+++");
+  const isDel = line.startsWith("-") && !line.startsWith("---");
+  const isHunk = line.startsWith("@@");
+  const isMeta =
+    line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ");
+  return { text: line, isAdd, isDel, isHunk, isMeta };
 }
 
 const STATUS_CODE: Record<string, string> = {
@@ -17,7 +37,15 @@ const STATUS_CODE: Record<string, string> = {
 
 export function DiffViewer({ gitDiff, onRefreshDiff }: DiffViewerProps): JSX.Element {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [visibleLineCounts, setVisibleLineCounts] = useState<Record<string, number>>({});
   const fileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const parsedPatches = useMemo(() => {
+    const entries = (gitDiff?.files ?? []).map(
+      (file) => [file.path, (file.patch ?? "").split("\n").map(parsePatchLine)] as const,
+    );
+    return new Map(entries);
+  }, [gitDiff]);
 
   const toggle = (path: string) => {
     setCollapsed((prev) => {
@@ -113,7 +141,6 @@ export function DiffViewer({ gitDiff, onRefreshDiff }: DiffViewerProps): JSX.Ele
       {gitDiff && gitDiff.files.length > 0 && (
         <div
           className="iab-diff-jumpbar"
-          aria-label="Changed files jump bar"
           style={{
             flexShrink: 0,
             display: "flex",
@@ -179,6 +206,10 @@ export function DiffViewer({ gitDiff, onRefreshDiff }: DiffViewerProps): JSX.Ele
 
         {gitDiff?.files.map((f) => {
           const isCollapsed = collapsed.has(f.path);
+          const patchLines = parsedPatches.get(f.path) ?? [];
+          const visibleLineCount = visibleLineCounts[f.path] ?? PATCH_PAGE_SIZE;
+          const isLargePatch = patchLines.length > LARGE_PATCH_THRESHOLD;
+          const visiblePatchLines = isLargePatch ? patchLines.slice(0, visibleLineCount) : patchLines;
           return (
             <div
               key={f.path}
@@ -243,6 +274,7 @@ export function DiffViewer({ gitDiff, onRefreshDiff }: DiffViewerProps): JSX.Ele
                 </span>
               </button>
               {!isCollapsed && f.patch && (
+                <>
                 <pre
                   className="iab-diff-patch"
                   style={{
@@ -255,45 +287,70 @@ export function DiffViewer({ gitDiff, onRefreshDiff }: DiffViewerProps): JSX.Ele
                     background: "var(--bg-canvas)",
                   }}
                 >
-                  {f.patch.split("\n").map((line, i) => {
-                    const isAdd = line.startsWith("+") && !line.startsWith("+++");
-                    const isDel = line.startsWith("-") && !line.startsWith("---");
-                    const isHunk = line.startsWith("@@");
-                    const isMeta =
-                      line.startsWith("+++") ||
-                      line.startsWith("---") ||
-                      line.startsWith("diff ") ||
-                      line.startsWith("index ");
+                  {visiblePatchLines.map((line, i) => {
                     return (
                       <div
                         key={i}
-                        className={`iab-diff-line ${isAdd ? "add" : isDel ? "del" : isHunk ? "hunk" : ""}`}
+                        className={`iab-diff-line ${line.isAdd ? "add" : line.isDel ? "del" : line.isHunk ? "hunk" : ""}`}
                         style={{
                           padding: "0 14px",
                           whiteSpace: "pre",
-                          background: isAdd
+                          background: line.isAdd
                             ? "var(--status-success-bg)"
-                            : isDel
+                            : line.isDel
                               ? "var(--status-danger-bg)"
-                              : isHunk
+                              : line.isHunk
                                 ? "var(--status-active-bg)"
                                 : "transparent",
-                          color: isAdd
+                          color: line.isAdd
                             ? "var(--status-success-ink)"
-                            : isDel
+                            : line.isDel
                               ? "var(--status-danger-ink)"
-                              : isHunk
+                              : line.isHunk
                                 ? "var(--status-active-ink)"
-                                : isMeta
+                                : line.isMeta
                                   ? "var(--ink-faint)"
                                   : "var(--ink-secondary)",
                         }}
                       >
-                        {line.length === 0 ? " " : line}
+                        {line.text.length === 0 ? " " : line.text}
                       </div>
                     );
                   })}
                 </pre>
+                {patchLines.length > LARGE_PATCH_THRESHOLD && visibleLineCount < patchLines.length && (
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "center",
+                      gap: 8,
+                      padding: "8px 12px 12px",
+                      borderTop: "1px solid var(--border-hairline)",
+                      background: "var(--bg-surface)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="btn xs"
+                      onClick={() =>
+                        setVisibleLineCounts((counts) => ({
+                          ...counts,
+                          [f.path]: Math.min(patchLines.length, visibleLineCount + PATCH_PAGE_SIZE),
+                        }))
+                      }
+                    >
+                      Load 1000 more lines
+                    </button>
+                    <button
+                      type="button"
+                      className="btn xs ghost"
+                      onClick={() => setVisibleLineCounts((counts) => ({ ...counts, [f.path]: patchLines.length }))}
+                    >
+                      Show all {patchLines.length.toLocaleString()} lines
+                    </button>
+                  </div>
+                )}
+                </>
               )}
               {!isCollapsed && !f.patch && (
                 <div style={{ padding: "8px 14px", color: "var(--ink-faint)", fontSize: "var(--text-2xs)" }}>

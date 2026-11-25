@@ -8,6 +8,7 @@ import {
   type ConfigSourceKind,
   type SecretPresence,
 } from "../config";
+import { isPidAlive as isPidAliveRaw, isWindowsProcessMatchingHint } from "../utils/fsUtil";
 
 const CLI_TOOLS = ["bun", "git", "devin", "opencode", "claude", "codex"] as const;
 
@@ -49,48 +50,6 @@ export interface DoctorReport {
   writerLock: WriterLockDiagnostics;
   database: DbDiagnostics;
   tools: Record<string, string | null>;
-}
-
-function isPidAliveRaw(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    return code === "EPERM";
-  }
-}
-
-function isWindowsProcessMatchingHint(pid: number, exeHint: string | null, startedAt: number | null): boolean {
-  if (process.platform !== "win32") return true;
-  try {
-    const script =
-      `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction SilentlyContinue; ` +
-      `if (-not $p) { "MISSING" } else { "$($p.Name)|$(([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds())" }`;
-    const proc = Bun.spawnSync(["powershell", "-NoProfile", "-Command", script], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (proc.exitCode !== 0) return true;
-    const out = proc.stdout.toString().trim();
-    if (!out || out === "MISSING") return false;
-    const [procName, rawStart] = out.split("|");
-    if (exeHint && procName && !procName.toLowerCase().includes(exeHint.toLowerCase())) {
-      return false;
-    }
-    if (startedAt && rawStart) {
-      const createdMs = Number(rawStart);
-      if (Number.isFinite(createdMs) && createdMs - startedAt > 10_000) {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return true;
-  }
 }
 
 function inspectWriterLock(dbPath: string): WriterLockDiagnostics {

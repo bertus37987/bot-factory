@@ -6,6 +6,7 @@ import { loadHubConfig } from "../apps/daemon/src/config";
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
 import { validateOpenByosConfigPatch } from "../apps/daemon/src/phase3/selfMod";
 import { parseVerifierVerdict } from "../apps/daemon/src/phase3/verifier";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -22,7 +23,27 @@ function openAuthedWs(url: string, token: string): WebSocket {
   return new WebSocket(url, { headers: { "x-bf-token": token } } as unknown as string[]);
 }
 
-function waitForWsEvent(ws: WebSocket, predicate: (msg: any) => boolean, timeoutMs = 2000): Promise<any> {
+type WsEventData = Record<string, unknown> & {
+  content?: string;
+  decision?: string;
+  id?: string;
+  kind?: string;
+  text?: string;
+};
+
+type WsFrame = {
+  commandId?: string;
+  data: WsEventData;
+  error?: string;
+  eventType?: string;
+  kind?: string;
+  ok?: boolean;
+  result?: unknown;
+  topic?: string;
+  ts?: number;
+};
+
+function waitForWsEvent(ws: WebSocket, predicate: (msg: WsFrame) => boolean, timeoutMs = 2000): Promise<WsFrame> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("ws_wait_timeout")), timeoutMs);
     const handler = (ev: MessageEvent) => {
@@ -48,10 +69,10 @@ afterEach(() => {
   if (prevOfflineMock === undefined) delete process.env.BOT_FACTORY_OFFLINE_MOCK;
   else process.env.BOT_FACTORY_OFFLINE_MOCK = prevOfflineMock;
   while (runningApps.length > 0) {
-    runningApps.pop()!.stop();
+    expectDefined(runningApps.pop()).stop();
   }
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
+    const dir = expectDefined(tempDirs.pop());
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -69,7 +90,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
     runningApps.push(app);
 
     const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
-    const wsUrl = app.url.replace("http://", "ws://") + "/ws";
+    const wsUrl = `${app.url.replace("http://", "ws://")}/ws`;
     const chatWs = openAuthedWs(wsUrl, token);
     const chatEvents: Array<{ topic: string; eventType?: string; kind: string }> = [];
     await new Promise<void>((res) => (chatWs.onopen = () => res()));
@@ -170,7 +191,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
 
     expect(opened.debate.maxRounds).toBe(3);
     expect(opened.debate.status).toBe("open");
-    expect(app.db.getAgent(peer1.id)!.status).toBe("debating");
+    expect(expectDefined(app.db.getAgent(peer1.id)).status).toBe("debating");
 
     // Cross-project & invalid MCP bf_debate_post MUST be rejected (incl. >4000 char position and non-participant)
     const crossMcp = (await app.engine.handleMcpToolCall("bf_debate_post", {
@@ -300,7 +321,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
 
     // Drain outbox -> PM receives escalation turn mentioning the debate topic
     await app.core.drainOutboxOnce();
-    const pmTimeline = app.db.listAgentTimeline(r3.debate.escalatedToAgentId!);
+    const pmTimeline = app.db.listAgentTimeline(expectDefined(r3.debate.escalatedToAgentId));
     expect(pmTimeline.some((m) => m.content.includes("Cache strategy for preview thumbnails"))).toBe(true);
 
     // PM / operator resolves debate -> peers return to idle; double-resolve fails
@@ -312,8 +333,8 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
     }) as { debate: { status: string; resolutionSummary: string } };
     expect(resolved.debate.status).toBe("resolved");
     expect(resolved.debate.resolutionSummary).toContain("16MB LRU");
-    expect(app.db.getAgent(peer1.id)!.status).toBe("idle");
-    expect(app.db.getAgent(peer2.id)!.status).toBe("idle");
+    expect(expectDefined(app.db.getAgent(peer1.id)).status).toBe("idle");
+    expect(expectDefined(app.db.getAgent(peer2.id)).status).toBe("idle");
 
     expect(() =>
       app.engine.executeCommand({
@@ -421,7 +442,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
       agentId: author.id,
     });
     await app.core.drainOutboxOnce();
-    expect(app.db.getTask(task.id)!.status).toBe("in_review");
+    expect(expectDefined(app.db.getTask(task.id)).status).toBe("in_review");
 
     // Trigger independent cross-family verifier
     app.engine.executeCommand({
@@ -434,13 +455,13 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
 
     const snap = app.engine.getProjectDebatesSnapshot(proj.id);
     expect(snap.verifications.length).toBe(1);
-    const report = snap.verifications[0]!;
+    const report = expectDefined(snap.verifications[0]);
     expect(report.verdict).toBe("pass");
     expect(report.crossFamily).toBe(true);
     expect(report.verifierProvider).not.toBe(author.provider);
     expect(report.verifierSessionId).not.toBe(author.activeSessionId);
     expect(report.summary).not.toContain(CANARY);
-    expect(app.db.getTask(task.id)!.status).toBe("verified");
+    expect(expectDefined(app.db.getTask(task.id)).status).toBe("verified");
 
     // Custom check failing (missing expected file) transitions verified -> blocked
     app.engine.executeCommand({
@@ -451,7 +472,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
       checks: ["does-not-exist.ts"],
     });
     await app.core.drainOutboxOnce();
-    expect(app.db.getTask(task.id)!.status).toBe("blocked");
+    expect(expectDefined(app.db.getTask(task.id)).status).toBe("blocked");
 
     // Negative test: task with missing handoff MUST fail verification and transition to blocked
     const badTask = (
@@ -464,7 +485,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
         priority: 2,
       }) as { task: { id: string } }
     ).task;
-    const rawBad = app.db.getTask(badTask.id)!;
+    const rawBad = expectDefined(app.db.getTask(badTask.id));
     app.db.runAtomicWrite(() => app.db.upsertTask({ ...rawBad, status: "in_review", handoffPath: null }));
 
     app.engine.executeCommand({
@@ -475,10 +496,10 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
     });
     await app.core.drainOutboxOnce();
 
-    expect(app.db.getTask(badTask.id)!.status).toBe("blocked");
+    expect(expectDefined(app.db.getTask(badTask.id)).status).toBe("blocked");
     const badReports = app.db.listVerifications({ targetKind: "task", targetId: badTask.id });
-    expect(badReports[0]!.verdict).toBe("fail");
-    expect(badReports[0]!.checks.find((c) => c.name === "handoff_exists")?.passed).toBe(false);
+    expect(expectDefined(badReports[0]).verdict).toBe("fail");
+    expect(expectDefined(badReports[0]).checks.find((c) => c.name === "handoff_exists")?.passed).toBe(false);
   });
 
   it("enforces Self-Mod sandbox staging, verifier gate, tamper detection, locked provider/guardrails, and exact promote+rollback", async () => {
@@ -693,7 +714,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
     // Verify & promote v1
     app.engine.executeCommand({ commandId: "smod_plug_verify", type: "selfmod.verify", proposalId: stagedPlugin.id });
     await app.core.drainOutboxOnce();
-    expect(app.db.getSelfModProposal(stagedPlugin.id)!.status).toBe("verified");
+    expect(expectDefined(app.db.getSelfModProposal(stagedPlugin.id)).status).toBe("verified");
 
     const promotedV1 = (
       app.engine.executeCommand({ commandId: "smod_plug_promote", type: "selfmod.promote", proposalId: stagedPlugin.id }) as {
@@ -744,7 +765,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
       }) as { proposal: { id: string; stagingPath: string } }
     ).proposal;
     await app.core.drainOutboxOnce();
-    expect(app.db.getSelfModProposal(postVerifyTamper.id)!.status).toBe("verified");
+    expect(expectDefined(app.db.getSelfModProposal(postVerifyTamper.id)).status).toBe("verified");
     writeFileSync(postVerifyTamper.stagingPath, "# TAMPERED AFTER VERIFY!", "utf8");
     expect(() =>
       app.engine.executeCommand({
@@ -787,7 +808,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
     ).proposal;
     expect(stagedCfg.status).toBe("verifying");
     await app.core.drainOutboxOnce();
-    expect(app.db.getSelfModProposal(stagedCfg.id)!.status).toBe("verified");
+    expect(expectDefined(app.db.getSelfModProposal(stagedCfg.id)).status).toBe("verified");
 
     app.engine.executeCommand({
       commandId: "smod_cfg_promote",
@@ -803,6 +824,6 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
       reason: "Revert debate cap",
     });
     expect(readFileSync(liveConfigPath, "utf8")).toBe(initialBytes);
-    expect(app.db.getSelfModProposal(stagedCfg.id)!.status).toBe("rolled_back");
+    expect(expectDefined(app.db.getSelfModProposal(stagedCfg.id)).status).toBe("rolled_back");
   });
 });

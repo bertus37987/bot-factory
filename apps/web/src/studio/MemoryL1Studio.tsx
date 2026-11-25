@@ -76,6 +76,8 @@ export function MemoryL1Studio({
   const [pendingDiscard, setPendingDiscard] = useState<{ apply: () => void } | null>(null);
   const dirtyRef = useRef(false);
   const lastSyncedContentRef = useRef<string>("");
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
 
   useEffect(() => {
     const nextId = activeProject?.id ?? projects[0]?.id ?? "";
@@ -84,12 +86,15 @@ export function MemoryL1Studio({
 
   useEffect(() => {
     if (!open) return;
-    void onRefreshMemory(selectedProjectId || undefined, searchQuery.trim() || undefined).catch((err) => {
+    void onRefreshMemory(selectedProjectId || undefined, searchQueryRef.current.trim() || undefined).catch((err) => {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     });
   }, [open, selectedProjectId, onRefreshMemory]);
 
   useEffect(() => {
+    void open;
+    void activeTab;
+    void selectedProjectId;
     setSavedBanner(null);
     setErrorMsg(null);
   }, [open, activeTab, selectedProjectId]);
@@ -134,6 +139,8 @@ export function MemoryL1Studio({
   const entryContent = activeEntry?.content ?? "";
 
   useEffect(() => {
+    void activeTab;
+    void selectedProjectId;
     if (!open) return;
     if (dirtyRef.current) {
       if (entryContent !== lastSyncedContentRef.current) {

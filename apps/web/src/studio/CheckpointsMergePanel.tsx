@@ -64,23 +64,26 @@ export function CheckpointsMergePanel({
   const [mergeError, setMergeError] = useState<{ taskId: string; message: string; conflicts: string[] } | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
+  const projectId = project?.id ?? null;
+
   useEffect(() => {
+    void projectId;
     setSelectedAgentId("");
     setConfirmRollbackId(null);
     setMergeError(null);
     setStatusBanner(null);
-  }, [project?.id]);
+  }, [projectId]);
 
   const lastAutoFetchKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!project) return;
-    const fetchKey = `${project.id}:${selectedAgentId}`;
+    if (!projectId) return;
+    const fetchKey = `${projectId}:${selectedAgentId}`;
     if (lastAutoFetchKeyRef.current === fetchKey) return;
     lastAutoFetchKeyRef.current = fetchKey;
-    void onRefreshCheckpoints(project.id, selectedAgentId || undefined).catch((err) => {
+    void onRefreshCheckpoints(projectId, selectedAgentId || undefined).catch((err) => {
       onNotifyError(err instanceof Error ? err.message : String(err));
     });
-  }, [project?.id, selectedAgentId, onRefreshCheckpoints, onNotifyError]);
+  }, [projectId, selectedAgentId, onRefreshCheckpoints, onNotifyError]);
 
   const agentMap = useMemo(() => {
     const map = new Map<string, AgentRecord>();

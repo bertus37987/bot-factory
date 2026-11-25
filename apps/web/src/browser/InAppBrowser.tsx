@@ -171,6 +171,7 @@ export function InAppBrowser({
   const [focusCameraPose, setFocusCameraPose] = useState<CameraPose | null>(null);
 
   useEffect(() => {
+    void activeTabId;
     setFocusCameraPose(null);
     setOmniboxFeedback(null);
   }, [activeTabId]);
@@ -359,7 +360,6 @@ export function InAppBrowser({
             zoom={imageZoom}
             artifactVersion={activeArtifact?.updatedAt ?? 0}
             onImportToChat={handleImportToChat}
-            onArtifactSaved={handleArtifactSaved}
           />
         )}
 

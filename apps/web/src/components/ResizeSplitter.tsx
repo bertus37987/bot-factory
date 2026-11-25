@@ -199,6 +199,7 @@ export function ResizeSplitter({
       data-dragging={dragging ? "true" : "false"}
       style={rootStyle}
     >
+      {/* biome-ignore lint/a11y/useSemanticElements: this is an interactive separator widget with keyboard behavior; a void hr cannot host the visual hit strip. */}
       <div
         ref={stripRef}
         role="separator"

@@ -1,5 +1,5 @@
 import type { AgentRecord } from "@bot-factory/shared";
-import { type CSSProperties, type JSX } from "react";
+import type { CSSProperties, JSX } from "react";
 import { BearEyeRig, PlushBearBody } from "./PlushBear";
 
 /* --------------------------------------------------------------------------
@@ -198,7 +198,7 @@ export function BotAvatar({
       data-role={role}
       data-status={effectiveStatus}
       data-live={live || undefined}
-      role={decorative ? undefined : "img"}
+      role="img"
       aria-label={decorative ? undefined : `${meta.displayName} · ${meta.jobTitle}`}
       aria-hidden={decorative ? true : undefined}
       title={decorative ? undefined : `${meta.displayName} · ${meta.jobTitle}`}

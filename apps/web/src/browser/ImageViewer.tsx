@@ -3,7 +3,7 @@ import {
   MessageSquare,
   X,
 } from "lucide-react";
-import { useCallback, useContext, useEffect, useRef, useState, type JSX } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type JSX } from "react";
 import type { AnnotationAnchor, AnnotationRecord } from "@bot-factory/shared";
 import { AttachmentActions, AttachmentDestinations } from "./AttachmentActions";
 import type { ComposerAttachment, ImageZoomMode } from "./types";
@@ -19,10 +19,8 @@ export interface ImageViewerProps {
   artifactVersion?: number;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onImportToChat?: (attachment: ComposerAttachment, destinationKey?: string) => boolean;
-  onArtifactSaved?: (filePath: string) => void;
 }
 
-type ImageTool = "comment" | "pen" | "arrow" | "rect" | "crop";
 
 interface DraftRect {
   x: number;
@@ -31,102 +29,11 @@ interface DraftRect {
   h: number;
 }
 
-type MarkupShape =
-  | { kind: "pen"; color: string; points: Array<{ x: number; y: number }> }
-  | { kind: "arrow"; color: string; start: { x: number; y: number }; end: { x: number; y: number } }
-  | { kind: "rect"; color: string; rect: DraftRect };
-
-interface EditorSnapshot {
-  customImageDataUrl: string | null;
-  shapes: MarkupShape[];
-}
-
 interface PendingImageComment {
   pin?: { x: number; y: number };
   rect?: DraftRect;
   anchorX: number;
   anchorY: number;
-}
-
-const COLOR_DOTS: Array<{ id: "amber" | "cyan" | "rose" | "white"; label: string; hex: string }> = [
-  { id: "amber", label: "Amber", hex: "#F59E0B" },
-  { id: "cyan", label: "Cyan", hex: "#06B6D4" },
-  { id: "rose", label: "Rose", hex: "#F43F5E" },
-  { id: "white", label: "White", hex: "#FFFFFF" },
-];
-
-function buildEditedPngPath(filePath: string): string {
-  if (/\.svg$/i.test(filePath)) {
-    return filePath.replace(/\.svg$/i, "-edited.png");
-  }
-  return filePath;
-}
-
-function getSaveMimeAndPath(filePath: string): { savePath: string; mime: string } {
-  const lower = filePath.toLowerCase();
-  if (lower.endsWith(".svg")) {
-    return { savePath: buildEditedPngPath(filePath), mime: "image/png" };
-  }
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
-    return { savePath: filePath, mime: "image/jpeg" };
-  }
-  if (lower.endsWith(".webp")) {
-    return { savePath: filePath, mime: "image/webp" };
-  }
-  return { savePath: filePath, mime: "image/png" };
-}
-
-function drawShapeOnCanvas(
-  ctx: CanvasRenderingContext2D,
-  shape: MarkupShape,
-  w: number,
-  h: number,
-  lineWidth: number,
-): void {
-  ctx.save();
-  ctx.strokeStyle = shape.color;
-  ctx.fillStyle = shape.color;
-  ctx.lineWidth = lineWidth;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-
-  if (shape.kind === "pen") {
-    if (shape.points.length === 1) {
-      const p = shape.points[0]!;
-      ctx.beginPath();
-      ctx.arc(p.x * w, p.y * h, lineWidth * 0.6, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (shape.points.length >= 2) {
-      ctx.beginPath();
-      ctx.moveTo(shape.points[0]!.x * w, shape.points[0]!.y * h);
-      for (let i = 1; i < shape.points.length; i += 1) {
-        ctx.lineTo(shape.points[i]!.x * w, shape.points[i]!.y * h);
-      }
-      ctx.stroke();
-    }
-  } else if (shape.kind === "rect") {
-    ctx.strokeRect(shape.rect.x * w, shape.rect.y * h, shape.rect.w * w, shape.rect.h * h);
-  } else if (shape.kind === "arrow") {
-    const x1 = shape.start.x * w;
-    const y1 = shape.start.y * h;
-    const x2 = shape.end.x * w;
-    const y2 = shape.end.y * h;
-    const angle = Math.atan2(y2 - y1, x2 - x1);
-    const headLen = Math.max(10, lineWidth * 4);
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(x2, y2);
-    ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
-    ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  ctx.restore();
 }
 
 export function ImageViewer({
@@ -139,7 +46,6 @@ export function ImageViewer({
   artifactVersion = 0,
   onPickAnchor,
   onImportToChat,
-  onArtifactSaved,
 }: ImageViewerProps): JSX.Element {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -147,25 +53,17 @@ export function ImageViewer({
 
   const drawStartRef = useRef<{ x: number; y: number } | null>(null);
   const panStartRef = useRef<{ clientX: number; clientY: number; scrollLeft: number; scrollTop: number } | null>(null);
-  const draftShapeRef = useRef<MarkupShape | null>(null);
   const draftRectRef = useRef<DraftRect | null>(null);
   const spaceDownRef = useRef(false);
 
-  const [tool] = useState<ImageTool>("comment");
-  const [activeColor, setActiveColor] = useState<string>(COLOR_DOTS[0]!.hex);
-  const [customImageDataUrl, setCustomImageDataUrl] = useState<string | null>(null);
-  const [shapes, setShapes] = useState<MarkupShape[]>([]);
-  const [history, setHistory] = useState<EditorSnapshot[]>([]);
 
   const [draftRect, setDraftRect] = useState<DraftRect | null>(null);
-  const [draftShape, setDraftShape] = useState<MarkupShape | null>(null);
   const [pendingComment, setPendingComment] = useState<PendingImageComment | null>(null);
   const [commentText, setCommentText] = useState("");
   const commentInputRef = useRef<HTMLInputElement | null>(null);
 
   const [loadError, setLoadError] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 560, h: 480 });
@@ -174,8 +72,8 @@ export function ImageViewer({
   const artifactUrl =
     `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(filePath)}` +
     (artifactVersion > 0 ? `&v=${artifactVersion}` : "");
-  const activeSrc = customImageDataUrl ?? artifactUrl;
-  const isSvg = !customImageDataUrl && filePath.toLowerCase().endsWith(".svg");
+  const activeSrc = artifactUrl;
+  const isSvg = filePath.toLowerCase().endsWith(".svg");
 
   useEffect(() => {
     return () => {
@@ -204,23 +102,22 @@ export function ImageViewer({
   }, [pendingComment]);
 
   useEffect(() => {
+    void projectId;
+    void filePath;
     setStatusMessage(null);
   }, [projectId, filePath]);
 
   useEffect(() => {
-    setCustomImageDataUrl(null);
-    setShapes([]);
-    setHistory([]);
+    void artifactUrl;
     setPendingComment(null);
     setCommentText("");
   }, [artifactUrl]);
 
   useEffect(() => {
+    void activeSrc;
     setLoadError(false);
     setDraftRect(null);
-    setDraftShape(null);
     draftRectRef.current = null;
-    draftShapeRef.current = null;
     const img = imgRef.current;
     if (img?.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
       setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
@@ -236,6 +133,7 @@ export function ImageViewer({
   }, [pendingComment]);
 
   useEffect(() => {
+    void focusNonce;
     if (!focusAnnotationId || !viewportRef.current) return;
     const escaped =
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
@@ -300,7 +198,6 @@ export function ImageViewer({
 
   const exportOffscreenDataUrl = useCallback(
     async (opts?: {
-      cropRect?: DraftRect;
       highlightRect?: DraftRect;
       highlightPin?: { x: number; y: number };
       maxEdge?: number;
@@ -320,9 +217,6 @@ export function ImageViewer({
 
       ctx.drawImage(baseImg, 0, 0, baseW, baseH);
       const lineWidth = Math.max(2, Math.round(Math.min(baseW, baseH) * 0.0055));
-      for (const shape of shapes) {
-        drawShapeOnCanvas(ctx, shape, baseW, baseH, lineWidth);
-      }
 
       if (opts?.highlightRect) {
         ctx.save();
@@ -356,12 +250,7 @@ export function ImageViewer({
       let sy = 0;
       let sw = baseW;
       let sh = baseH;
-      if (opts?.cropRect) {
-        sx = Math.max(0, Math.floor(opts.cropRect.x * baseW));
-        sy = Math.max(0, Math.floor(opts.cropRect.y * baseH));
-        sw = Math.max(1, Math.min(baseW - sx, Math.ceil(opts.cropRect.w * baseW)));
-        sh = Math.max(1, Math.min(baseH - sy, Math.ceil(opts.cropRect.h * baseH)));
-      } else if (opts?.highlightRect) {
+      if (opts?.highlightRect) {
         const pad = 0.06;
         const rx = Math.max(0, opts.highlightRect.x - pad);
         const ry = Math.max(0, opts.highlightRect.y - pad);
@@ -402,55 +291,8 @@ export function ImageViewer({
         return undefined;
       }
     },
-    [loadRenderableImage, shapes],
+    [loadRenderableImage],
   );
-
-  const handleUndo = () => {
-    if (history.length === 0) return;
-    const prev = history[history.length - 1]!;
-    setHistory((h) => h.slice(0, -1));
-    setCustomImageDataUrl(prev.customImageDataUrl);
-    setShapes(prev.shapes);
-  };
-
-  const handleSave = async () => {
-    if (saving || loadError) return;
-    setSaving(true);
-    try {
-      const { savePath, mime } = getSaveMimeAndPath(filePath);
-      const dataUrl = await exportOffscreenDataUrl({ mime });
-      if (!dataUrl) {
-        throw new Error("Could not render image onto offscreen canvas.");
-      }
-      const commaIdx = dataUrl.indexOf(",");
-      const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-      const res = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(savePath)}`,
-        {
-          method: "PUT",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: base64, encoding: "base64" }),
-        },
-      );
-      if (!res.ok) {
-        let msg = `HTTP ${res.status}`;
-        try {
-          const body = (await res.json()) as { error?: string };
-          if (body?.error) msg = body.error;
-        } catch {
-          // Use status fallback.
-        }
-        throw new Error(msg);
-      }
-      showTempStatus("success", `Saved ${savePath.split("/").pop() ?? savePath}`);
-      onArtifactSaved?.(savePath);
-    } catch (err) {
-      showTempStatus("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const destinations = useContext(AttachmentDestinations);
   const [addingAttachment, setAddingAttachment] = useState(false);
@@ -465,7 +307,7 @@ export function ImageViewer({
           kind: "image_comment",
           filePath,
           label,
-          comment: shapes.length > 0 || customImageDataUrl ? "Edited image preview" : "Image preview",
+          comment: "Image preview",
           thumbnailDataUrl,
         }, destinationKey);
         if (added && !destinations) showTempStatus("success", "Added to chat composer");
@@ -523,8 +365,8 @@ export function ImageViewer({
   const hasNatural = Boolean(naturalSize && naturalSize.w > 0 && naturalSize.h > 0);
   const naturalAspect = hasNatural && naturalSize ? naturalSize.w / naturalSize.h : null;
 
-  const imgStyle: React.CSSProperties = (() => {
-    const baseStyle: React.CSSProperties = {
+  const imgStyle: CSSProperties = (() => {
+    const baseStyle: CSSProperties = {
       display: "block",
       borderRadius: "var(--radius-md)",
       userSelect: "none",
@@ -592,58 +434,6 @@ export function ImageViewer({
     };
   })();
 
-  const svgViewW = 1000;
-  const svgViewH = naturalAspect ? Math.max(100, Math.round(1000 / naturalAspect)) : 562;
-
-  const renderSvgShape = (s: MarkupShape, idx: number | string) => {
-    if (s.kind === "pen") {
-      const d = s.points
-        .map((p, i) => `${i === 0 ? "M" : "L"} ${(p.x * svgViewW).toFixed(1)} ${(p.y * svgViewH).toFixed(1)}`)
-        .join(" ");
-      return (
-        <path
-          key={idx}
-          d={d}
-          fill="none"
-          stroke={s.color}
-          strokeWidth={4}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      );
-    }
-    if (s.kind === "rect") {
-      return (
-        <rect
-          key={idx}
-          x={s.rect.x * svgViewW}
-          y={s.rect.y * svgViewH}
-          width={s.rect.w * svgViewW}
-          height={s.rect.h * svgViewH}
-          fill="none"
-          stroke={s.color}
-          strokeWidth={4}
-          rx={4}
-        />
-      );
-    }
-    const x1 = s.start.x * svgViewW;
-    const y1 = s.start.y * svgViewH;
-    const x2 = s.end.x * svgViewW;
-    const y2 = s.end.y * svgViewH;
-    const angle = Math.atan2(y2 - y1, x2 - x1);
-    const head = 16;
-    const p1x = x2 - head * Math.cos(angle - Math.PI / 6);
-    const p1y = y2 - head * Math.sin(angle - Math.PI / 6);
-    const p2x = x2 - head * Math.cos(angle + Math.PI / 6);
-    const p2y = y2 - head * Math.sin(angle + Math.PI / 6);
-    return (
-      <g key={idx}>
-        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={s.color} strokeWidth={4} strokeLinecap="round" />
-        <polygon points={`${x2},${y2} ${p1x},${p1y} ${p2x},${p2y}`} fill={s.color} />
-      </g>
-    );
-  };
 
   return (
     <div
@@ -766,138 +556,53 @@ export function ImageViewer({
                 // Ignore.
               }
 
-              if (tool === "pen") {
-                const init: MarkupShape = { kind: "pen", color: activeColor, points: [{ x: p.x, y: p.y }] };
-                draftShapeRef.current = init;
-                setDraftShape(init);
-              } else if (tool === "arrow") {
-                const init: MarkupShape = {
-                  kind: "arrow",
-                  color: activeColor,
-                  start: { x: p.x, y: p.y },
-                  end: { x: p.x, y: p.y },
-                };
-                draftShapeRef.current = init;
-                setDraftShape(init);
-              } else if (tool === "rect") {
-                const init: MarkupShape = {
-                  kind: "rect",
-                  color: activeColor,
-                  rect: { x: p.x, y: p.y, w: 0, h: 0 },
-                };
-                draftShapeRef.current = init;
-                setDraftShape(init);
-              }
             }}
             onPointerMove={(e) => {
               const start = drawStartRef.current;
               if (!start) return;
               const cur = normFromPointer(e.clientX, e.clientY);
-
-              if (tool === "comment" || tool === "crop") {
-                const dx = Math.abs(cur.x - start.x) * cur.widthPx;
-                const dy = Math.abs(cur.y - start.y) * cur.heightPx;
-                if (dx > 8 || dy > 8) {
-                  const next: DraftRect = {
-                    x: Math.min(start.x, cur.x),
-                    y: Math.min(start.y, cur.y),
-                    w: Math.abs(cur.x - start.x),
-                    h: Math.abs(cur.y - start.y),
-                  };
-                  draftRectRef.current = next;
-                  setDraftRect(next);
-                }
-                return;
-              }
-
-              const curShape = draftShapeRef.current;
-              if (!curShape) return;
-              if (curShape.kind === "pen") {
-                const last = curShape.points[curShape.points.length - 1]!;
-                if (Math.hypot(cur.x - last.x, cur.y - last.y) >= 0.002) {
-                  const updated: MarkupShape = { ...curShape, points: [...curShape.points, { x: cur.x, y: cur.y }] };
-                  draftShapeRef.current = updated;
-                  setDraftShape(updated);
-                }
-              } else if (curShape.kind === "arrow") {
-                const updated: MarkupShape = { ...curShape, end: { x: cur.x, y: cur.y } };
-                draftShapeRef.current = updated;
-                setDraftShape(updated);
-              } else if (curShape.kind === "rect") {
-                const updated: MarkupShape = {
-                  ...curShape,
-                  rect: {
-                    x: Math.min(start.x, cur.x),
-                    y: Math.min(start.y, cur.y),
-                    w: Math.abs(cur.x - start.x),
-                    h: Math.abs(cur.y - start.y),
-                  },
+              const dx = Math.abs(cur.x - start.x) * cur.widthPx;
+              const dy = Math.abs(cur.y - start.y) * cur.heightPx;
+              if (dx > 8 || dy > 8) {
+                const next: DraftRect = {
+                  x: Math.min(start.x, cur.x),
+                  y: Math.min(start.y, cur.y),
+                  w: Math.abs(cur.x - start.x),
+                  h: Math.abs(cur.y - start.y),
                 };
-                draftShapeRef.current = updated;
-                setDraftShape(updated);
+                draftRectRef.current = next;
+                setDraftRect(next);
               }
             }}
             onPointerUp={(e) => {
               const start = drawStartRef.current;
               drawStartRef.current = null;
               const finalRect = draftRectRef.current;
-              const finalShape = draftShapeRef.current;
               draftRectRef.current = null;
-              draftShapeRef.current = null;
               setDraftRect(null);
-              setDraftShape(null);
 
               if (!start) return;
 
-              if (tool === "comment") {
-                setCommentText("");
-                if (finalRect && finalRect.w > 0.006 && finalRect.h > 0.006) {
-                  setPendingComment({
-                    rect: finalRect,
-                    anchorX: Math.min(0.85, Math.max(0.15, finalRect.x + finalRect.w / 2)),
-                    anchorY: Math.min(0.85, finalRect.y + finalRect.h),
-                  });
-                } else {
-                  const p = normFromPointer(e.clientX, e.clientY);
-                  setPendingComment({
-                    pin: { x: p.x, y: p.y },
-                    anchorX: Math.min(0.85, Math.max(0.15, p.x)),
-                    anchorY: Math.min(0.85, p.y),
-                  });
-                }
-                return;
-              }
-
-              if (tool === "crop") {
-                if (finalRect && finalRect.w > 0.015 && finalRect.h > 0.015) {
-                  void exportOffscreenDataUrl({ cropRect: finalRect, mime: "image/png" }).then((cropped) => {
-                    if (!cropped) return;
-                    setHistory((h) => [...h, { customImageDataUrl, shapes }]);
-                    setCustomImageDataUrl(cropped);
-                    setShapes([]);
-                  });
-                }
-                return;
-              }
-
-              if (!finalShape) return;
-              const shouldCommit =
-                finalShape.kind === "pen"
-                  ? finalShape.points.length >= 1
-                  : finalShape.kind === "arrow"
-                    ? Math.hypot(finalShape.end.x - finalShape.start.x, finalShape.end.y - finalShape.start.y) > 0.008
-                    : finalShape.rect.w > 0.006 && finalShape.rect.h > 0.006;
-              if (shouldCommit) {
-                setHistory((h) => [...h, { customImageDataUrl, shapes }]);
-                setShapes((s) => [...s, finalShape]);
+              setCommentText("");
+              if (finalRect && finalRect.w > 0.006 && finalRect.h > 0.006) {
+                setPendingComment({
+                  rect: finalRect,
+                  anchorX: Math.min(0.85, Math.max(0.15, finalRect.x + finalRect.w / 2)),
+                  anchorY: Math.min(0.85, finalRect.y + finalRect.h),
+                });
+              } else {
+                const p = normFromPointer(e.clientX, e.clientY);
+                setPendingComment({
+                  pin: { x: p.x, y: p.y },
+                  anchorX: Math.min(0.85, Math.max(0.15, p.x)),
+                  anchorY: Math.min(0.85, p.y),
+                });
               }
             }}
             onPointerCancel={() => {
               drawStartRef.current = null;
               draftRectRef.current = null;
-              draftShapeRef.current = null;
               setDraftRect(null);
-              setDraftShape(null);
             }}
           >
             <img
@@ -913,26 +618,6 @@ export function ImageViewer({
               style={imgStyle}
             />
 
-            {/* Vector Markup Overlay (Pen / Arrow / Rect) */}
-            {(shapes.length > 0 || draftShape) && (
-              <svg
-                viewBox={`0 0 ${svgViewW} ${svgViewH}`}
-                preserveAspectRatio="none"
-                aria-hidden="true"
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  width: "100%",
-                  height: "100%",
-                  pointerEvents: "none",
-                  zIndex: 3,
-                }}
-              >
-                <title>Image markup overlay</title>
-                {shapes.map((s, idx) => renderSvgShape(s, idx))}
-                {draftShape && renderSvgShape(draftShape, "draft")}
-              </svg>
-            )}
 
             {/* Existing saved pin & region overlays rendered strictly in percentage coordinates */}
             {annotations.map((ann, idx) => {

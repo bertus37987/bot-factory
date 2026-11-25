@@ -83,7 +83,10 @@ export function BotSpawnModal({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const projectId = project?.id ?? null;
+
   useEffect(() => {
+    void projectId;
     if (!open) return;
     setName("Forge-1");
     setScope("peer");
@@ -93,7 +96,7 @@ export function BotSpawnModal({
     setReasoningEffort("high");
     setErrorMsg(null);
     setBusy(false);
-  }, [open, project?.id]);
+  }, [open, projectId]);
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 

@@ -115,6 +115,7 @@ export function ModalDialog({
   };
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: backdrop dismissal is supplemental to Escape and explicit dialog close controls.
     <div
       className={backdropClassName ? `modal-backdrop ${backdropClassName}` : "modal-backdrop"}
       onClick={onBackdropClick}

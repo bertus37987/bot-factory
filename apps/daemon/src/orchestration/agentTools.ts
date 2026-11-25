@@ -8,7 +8,6 @@ import {
   newId,
   ReasoningEffortSchema,
   TaskStatusSchema,
-  VerifyCheckSchema,
   type AgentRecord,
   type MemoryKind,
   type ProjectRecord,
@@ -17,7 +16,6 @@ import {
   type SubscriptionTopic,
   type TaskRecord,
   type TimelineItem,
-  type VerifyCheck,
 } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
@@ -27,6 +25,7 @@ import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { ToolCallExecutor, ToolDefinition } from "../runtimes/types";
 import type { AutonomyLoop } from "./autonomyLoop";
+import { expectDefined } from "../utils/assertions";
 
 const SAFE_TREE_SKIP_DIRS = new Set([
   ".git",
@@ -605,12 +604,6 @@ function resolveMemoryNamespace(
     return `project:${project.slug}`;
   }
   return defaultNs;
-}
-
-function validateVerifyChecks(raw: unknown): VerifyCheck[] | undefined {
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw)) throw new Error("invalid_verify_checks");
-  return raw.map((item) => VerifyCheckSchema.parse(item));
 }
 
 function resolveProjectOrThrow(db: StateDatabase, rawProjectId: unknown): ProjectRecord {
@@ -1259,7 +1252,7 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
 
         const now = Date.now();
         const createdTasks: TaskRecord[] = parsedSpecs.map((spec) => ({
-          id: keyToId.get(spec.key)!,
+          id: expectDefined(keyToId.get(spec.key)),
           projectId: project.id,
           parentTaskId: null,
           title: ctx.scrubber.scrub(spec.title),

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:
 import { appendFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
-import { SecretScrubber } from "../config";
+import type { SecretScrubber } from "../config";
 import { buildSafeSpawnCommand } from "./winSpawn";
 import type {
   AgentRuntime,
@@ -13,6 +13,7 @@ import type {
   RuntimeSessionSpec,
   TurnInput,
 } from "./types";
+import { expectDefined } from "../utils/assertions";
 
 type CliAdapter = "claude" | "codex";
 
@@ -126,10 +127,6 @@ function formatTomlString(value: string): string {
   return JSON.stringify(value);
 }
 
-function formatTomlInlineTable(record: Record<string, string>): string {
-  const entries = Object.entries(record).map(([k, v]) => `${JSON.stringify(k)} = ${formatTomlString(v)}`);
-  return `{ ${entries.join(", ")} }`;
-}
 
 function formatCondensedHistory(history: TurnInput["history"]): string {
   if (history.length === 0) return "";
@@ -627,7 +624,7 @@ export class CliStreamRuntime implements AgentRuntime {
       } else {
         // Codex per-turn exec invocation
         const imgMatch = input.imageDataUrl ? /^data:([^;]+);base64,(.+)$/.exec(input.imageDataUrl) : null;
-        if (imgMatch && imgMatch[1] && imgMatch[2]) {
+        if (imgMatch?.[1] && imgMatch[2]) {
           const ext = imgMatch[1].includes("png") ? "png" : imgMatch[1].includes("webp") ? "webp" : "jpg";
           const imgDir = join(this.logsDir, "tmp-images");
           mkdirSync(imgDir, { recursive: true });
@@ -726,7 +723,7 @@ export class CliStreamRuntime implements AgentRuntime {
           state.eventWaiter = null;
         }
         while (state.eventQueue.length > 0) {
-          const evt = state.eventQueue.shift()!;
+          const evt = expectDefined(state.eventQueue.shift());
           if (evt.type !== "done" && evt.type !== "error") {
             armIdleTimer();
           }

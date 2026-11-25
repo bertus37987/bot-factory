@@ -8,6 +8,7 @@ import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/in
 import { CliStreamRuntime } from "../apps/daemon/src/runtimes/cliStreamRuntime";
 import { NativeHttpRuntime } from "../apps/daemon/src/runtimes/nativeHttpRuntime";
 import type { NormalizedAgentEvent } from "../apps/daemon/src/runtimes/types";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -31,7 +32,28 @@ function openAuthedWs(url: string, token: string): WebSocket {
   return new WebSocket(url, { headers: { "x-bf-token": token } } as unknown as string[]);
 }
 
-function waitForWsEvent(ws: WebSocket, predicate: (msg: any) => boolean, timeoutMs = 6000): Promise<any> {
+type WsEventData = Record<string, unknown> & {
+  content?: string;
+  decision?: string;
+  id?: string;
+  kind?: string;
+  output?: string;
+  text?: string;
+};
+
+type WsFrame = {
+  commandId?: string;
+  data: WsEventData;
+  error?: string;
+  eventType?: string;
+  kind?: string;
+  ok?: boolean;
+  result?: unknown;
+  topic?: string;
+  ts?: number;
+};
+
+function waitForWsEvent(ws: WebSocket, predicate: (msg: WsFrame) => boolean, timeoutMs = 6000): Promise<WsFrame> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       ws.removeEventListener("message", handler);
@@ -75,16 +97,16 @@ afterEach(() => {
   savedEnv.clear();
 
   while (runningApps.length > 0) {
-    runningApps.pop()!.stop();
+    expectDefined(runningApps.pop()).stop();
   }
   while (runtimesToClose.length > 0) {
-    runtimesToClose.pop()!.shutdownAllSync();
+    expectDefined(runtimesToClose.pop()).shutdownAllSync();
   }
   while (mockServers.length > 0) {
-    mockServers.pop()!.stop(true);
+    expectDefined(mockServers.pop()).stop(true);
   }
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
+    const dir = expectDefined(tempDirs.pop());
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -288,8 +310,8 @@ describe("Phase 2 — Open BYOS Native HTTP SSE, CliStreamRuntime, Interactive A
 
     const geminiEmb = await runtime.embedText("byos-gemini", "text-embedding-004", "normalize me");
     expect(geminiEmb).not.toBeNull();
-    expect(geminiEmb![0]).toBeCloseTo(0.6, 4);
-    expect(geminiEmb![1]).toBeCloseTo(0.8, 4);
+    expect(expectDefined(geminiEmb)[0]).toBeCloseTo(0.6, 4);
+    expect(expectDefined(geminiEmb)[1]).toBeCloseTo(0.8, 4);
 
     const antEvents = await collectTurn("byos-anthropic");
     expect(antEvents.some((e) => e.type === "thought" && e.text.includes("Thinking in Claude"))).toBe(true);
@@ -415,9 +437,9 @@ process.stdin.on("end", () => {
     runningApps.push(app);
 
     const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
-    const ws = openAuthedWs(app.url.replace("http://", "ws://") + "/ws", token);
+    const ws = openAuthedWs(`${app.url.replace("http://", "ws://")}/ws`, token);
     await new Promise<void>((res) => (ws.onopen = () => res()));
-    const wsEvents: Array<{ topic: string; eventType?: string; data?: any }> = [];
+    const wsEvents: Array<{ topic: string; eventType?: string; data?: WsEventData }> = [];
     ws.addEventListener("message", (ev) => {
       const parsed = JSON.parse(String(ev.data));
       if (parsed.kind === "event") wsEvents.push(parsed);
@@ -470,7 +492,7 @@ process.stdin.on("end", () => {
     });
     await app.core.drainOutboxOnce();
 
-    expect(app.db.getTask(task.id)!.status).toBe("in_review");
+    expect(expectDefined(app.db.getTask(task.id)).status).toBe("in_review");
     expect(app.db.getSessionTokenTotal(bot.activeSessionId)).toBe(60);
     await waitUntil(() => wsEvents.some((e) => e.eventType === "tool.result"));
     expect(wsEvents.some((e) => e.eventType === "timeline.delta" && e.data?.kind === "thought")).toBe(true);
@@ -539,10 +561,10 @@ process.stdin.on("data", (chunk) => {
     const app = startBotFactoryDaemon({ rootDir, port: 0 });
     runningApps.push(app);
     const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
-    const ws = openAuthedWs(app.url.replace("http://", "ws://") + "/ws", token);
+    const ws = openAuthedWs(`${app.url.replace("http://", "ws://")}/ws`, token);
     await new Promise<void>((res) => (ws.onopen = () => res()));
 
-    const sendWsCommand = async <T = any>(payload: Record<string, unknown>): Promise<T> => {
+    const sendWsCommand = async <T = unknown>(payload: Record<string, unknown>): Promise<T> => {
       const commandId = `ws_${crypto.randomUUID().slice(0, 8)}`;
       const ackP = waitForWsEvent(ws, (m) => m.kind === "ack" && m.commandId === commandId);
       ws.send(JSON.stringify({ kind: "command", payload: { ...payload, commandId } }));
@@ -568,13 +590,13 @@ process.stdin.on("data", (chunk) => {
       }),
     });
 
-    const { project } = await sendWsCommand({
+    const { project } = await sendWsCommand<{ project: { id: string } }>({
       type: "project.create",
       name: "ACP Perm Project",
       seedDemoArtifacts: false,
     });
 
-    const { agent: acpBot } = await sendWsCommand({
+    const { agent: acpBot } = await sendWsCommand<{ agent: { id: string } }>({
       type: "bot.spawn",
       projectId: project.id,
       name: "ACP-Perm-Bot",
@@ -589,7 +611,7 @@ process.stdin.on("data", (chunk) => {
     await botSnapP;
 
     // Turn 1: Allow once
-    const { task: task1 } = await sendWsCommand({
+    const { task: task1 } = await sendWsCommand<{ task: { id: string } }>({
       type: "task.create",
       projectId: project.id,
       title: "Delete file with approval",
@@ -602,32 +624,33 @@ process.stdin.on("data", (chunk) => {
     await sendWsCommand({ type: "task.dispatch", projectId: project.id, taskId: task1.id, agentId: acpBot.id });
 
     const [permGlobal, permBot] = await Promise.all([permReqGlobalP, permReqBotP]);
-    expect(permGlobal.data.id).toBe(permBot.data.id);
-    expect(app.db.getAgent(acpBot.id)!.status).toBe("requires_action");
+    const permissionId = expectDefined(permGlobal.data.id);
+    expect(permissionId).toBe(expectDefined(permBot.data.id));
+    expect(expectDefined(app.db.getAgent(acpBot.id)).status).toBe("requires_action");
 
     const quiet = app.engine.getQuietStatusProjection();
     expect(quiet.pendingPermissionsCount).toBe(1);
-    expect(quiet.pendingPermissions?.[0]?.id).toBe(permGlobal.data.id);
+    expect(quiet.pendingPermissions?.[0]?.id).toBe(permissionId);
     expect(quiet.inboxNotices.some((n) => n.level === "action" && n.message.includes("Delete obsolete artifact"))).toBe(true);
 
     const permResolvedP = waitForWsEvent(ws, (m) => m.kind === "event" && m.topic === "global:status" && m.eventType === "permission.resolved");
     await sendWsCommand({
       type: "permission.respond",
-      permissionId: permGlobal.data.id,
+      permissionId,
       decision: "allow_once",
     });
     const resolvedEvt = await permResolvedP;
     expect(resolvedEvt.data.decision).toBe("allow_once");
 
     await app.core.drainOutboxOnce();
-    expect(app.db.getTask(task1.id)!.status).toBe("in_review");
+    expect(expectDefined(app.db.getTask(task1.id)).status).toBe("in_review");
     expect(app.db.listAgentTimeline(acpBot.id).some((m) => m.content.includes("Permitted:allow_once_opt"))).toBe(true);
 
     // Return bot from waiting_review to idle via bot.resume, then test Deny
     await sendWsCommand({ type: "bot.resume", agentId: acpBot.id });
-    expect(app.db.getAgent(acpBot.id)!.status).toBe("idle");
+    expect(expectDefined(app.db.getAgent(acpBot.id)).status).toBe("idle");
 
-    const { task: task2 } = await sendWsCommand({
+    const { task: task2 } = await sendWsCommand<{ task: { id: string } }>({
       type: "task.create",
       projectId: project.id,
       title: "Delete file with denial",
@@ -738,9 +761,9 @@ process.stdin.on("data", (chunk) => {
     runningApps.push(app);
 
     const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
-    const ws = openAuthedWs(app.url.replace("http://", "ws://") + "/ws", token);
+    const ws = openAuthedWs(`${app.url.replace("http://", "ws://")}/ws`, token);
     await new Promise<void>((res) => (ws.onopen = () => res()));
-    const chatEvents: Array<{ topic: string; eventType?: string; data?: any }> = [];
+    const chatEvents: Array<{ topic: string; eventType?: string; data?: WsEventData }> = [];
     ws.addEventListener("message", (ev) => {
       const parsed = JSON.parse(String(ev.data));
       if (parsed.kind === "event" && parsed.topic === "chat:meta") chatEvents.push(parsed);
@@ -795,8 +818,8 @@ process.stdin.on("data", (chunk) => {
     expect(hybrid.facts.some((f) => f.factText.includes("SQLite WAL"))).toBe(true);
 
     // Check auto-compaction refreshed systemPrompt & bumped generation to 2
-    const meta = app.db.getAgent(app.engine.metaAgentId)!;
-    const sessionAfterCompact = app.db.getSession(meta.activeSessionId!)!;
+    const meta = expectDefined(app.db.getAgent(app.engine.metaAgentId));
+    const sessionAfterCompact = expectDefined(app.db.getSession(expectDefined(meta.activeSessionId)));
     expect(sessionAfterCompact.generation).toBe(2);
     expect(sessionAfterCompact.tokenIn).toBe(0);
     expect(sessionAfterCompact.tokenOut).toBe(0);
@@ -813,9 +836,9 @@ process.stdin.on("data", (chunk) => {
     await app.core.drainOutboxOnce();
 
     expect(capturedPrompts.length).toBe(2);
-    expect(capturedPrompts[1]!.user).toContain(`<active_project_context id="${project.id}"`);
-    expect(capturedPrompts[1]!.user).toContain("<ephemeral_memory_recall");
-    expect(capturedPrompts[1]!.user).toContain("SQLite WAL");
+    expect(expectDefined(capturedPrompts[1]).user).toContain(`<active_project_context id="${project.id}"`);
+    expect(expectDefined(capturedPrompts[1]).user).toContain("<ephemeral_memory_recall");
+    expect(expectDefined(capturedPrompts[1]).user).toContain("SQLite WAL");
 
     // Test routing.set_override, bot.stop + bot.resume, checkpoint.list/rollback, task.merge guard, project.archive, inbox.dismiss
     const overrideRes = app.engine.executeCommand({
@@ -870,7 +893,7 @@ process.stdin.on("data", (chunk) => {
       commandId: "mem_cp_rb",
       type: "checkpoint.rollback",
       projectId: project.id,
-      checkpointId: cpList.checkpoints[0]!.id,
+      checkpointId: expectDefined(cpList.checkpoints[0]).id,
     });
     await app.core.drainOutboxOnce();
     expect(readFileSync(join(peer.worktreePath, `.bf-task-${cpTask.id}.md`), "utf8")).toContain("Checkpoint task");
@@ -878,7 +901,7 @@ process.stdin.on("data", (chunk) => {
 
     app.engine.executeCommand({ commandId: "mem_stop_1", type: "bot.stop", agentId: peer.id });
     await app.core.drainOutboxOnce();
-    expect(app.db.getAgent(peer.id)!.status).toBe("stopped");
+    expect(expectDefined(app.db.getAgent(peer.id)).status).toBe("stopped");
 
     const resumed = app.engine.executeCommand({
       commandId: "mem_resume_1",
@@ -908,7 +931,7 @@ process.stdin.on("data", (chunk) => {
       }),
     ).toThrow("task_not_verified:ready");
 
-    app.db.runAtomicWrite(() => app.db.upsertTask({ ...app.db.getTask(tMerge.id)!, status: "verified" }));
+    app.db.runAtomicWrite(() => app.db.upsertTask({ ...expectDefined(app.db.getTask(tMerge.id)), status: "verified" }));
     expect(() =>
       app.engine.executeCommand({
         commandId: "mem_t_merge_no_worktree",
@@ -962,7 +985,7 @@ process.stdin.on("data", (chunk) => {
       }) as { proposal: { id: string } }
     ).proposal;
     await app.core.drainOutboxOnce();
-    expect(app.db.getSelfModProposal(stagedCfg.id)!.status).toBe("verified");
+    expect(expectDefined(app.db.getSelfModProposal(stagedCfg.id)).status).toBe("verified");
 
     app.engine.executeCommand({
       commandId: "mem_smod_promote",
@@ -997,7 +1020,7 @@ process.stdin.on("data", (chunk) => {
         scope: "peer",
       }) as { agent: { activeSessionId: string } }
     ).agent;
-    expect(app.db.getSession(plugBot.activeSessionId)!.systemPrompt).toContain("Always prefer deterministic checks.");
+    expect(expectDefined(app.db.getSession(plugBot.activeSessionId)).systemPrompt).toContain("Always prefer deterministic checks.");
 
     ws.close();
   });

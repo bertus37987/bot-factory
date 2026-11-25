@@ -10,7 +10,7 @@ import type {
   VerificationReportRecord,
 } from "@bot-factory/shared";
 import { ArrowUpRight, AtSign, ChevronRight, CornerDownRight, GitMerge, Play, ShieldCheck } from "lucide-react";
-import { useMemo, useState, type JSX } from "react";
+import { useCallback, useMemo, useState, type JSX } from "react";
 import {
   BotAvatar,
   GroupAvatarCluster,
@@ -244,7 +244,7 @@ export function BotChatStream({
     });
   }, [mode, artifacts, activeAgent, tasks, annotations, timeline]);
 
-  const speakerFor = (agentId: string | null, isHuman: boolean, steer: boolean): SpeakerInfo => {
+  const speakerFor = useCallback((agentId: string | null, isHuman: boolean, steer: boolean): SpeakerInfo => {
     if (isHuman) {
       return {
         human: true,
@@ -262,14 +262,14 @@ export function BotChatStream({
       meta = null;
     }
     return { human: false, name: agent.name, meta, agent };
-  };
+  }, [mode, agentById, activeAgent]);
 
   // Classic Messenger Multi-Role Alignment:
   // Right: You (user / steer)
   // Left: Main Agent (Orchestrator) & all Engineering Bots / Subagent Cubs
-  const sideFor = (speaker: SpeakerInfo): "left" | "right" => {
+  const sideFor = useCallback((speaker: SpeakerInfo): "left" | "right" => {
     return speaker.human ? "right" : "left";
-  };
+  }, []);
 
   const feed = useMemo<FeedNode[]>(() => {
     const raw: RawEvent[] = [];
@@ -321,7 +321,9 @@ export function BotChatStream({
 
     const flushTrace = () => {
       if (traceBuf.length === 0) return;
-      nodes.push({ kind: "trace", key: `trace-${traceBuf[0].id}`, ts: traceBuf[0].createdAt, items: traceBuf });
+      const firstTrace = traceBuf[0];
+      if (firstTrace === undefined) return;
+      nodes.push({ kind: "trace", key: `trace-${firstTrace.id}`, ts: firstTrace.createdAt, items: traceBuf });
       traceBuf = [];
     };
 
@@ -393,14 +395,16 @@ export function BotChatStream({
                 label: `Steer → @${teamLead.name}`,
               };
             } else if (mentioned.length > 0) {
-              const firstTarget = mentioned[0]!;
-              const prevMsg = lastMessageBySpeaker.get(firstTarget.id);
-              replyQuote = {
-                targetAgentId: firstTarget.id,
-                label: prevMsg
-                  ? `${firstTarget.name}: "${prevMsg.snippet}"`
-                  : `Directed to @${firstTarget.name}`,
-              };
+              const firstTarget: AgentRecord | undefined = mentioned[0];
+              if (firstTarget) {
+                const prevMsg = lastMessageBySpeaker.get(firstTarget.id);
+                replyQuote = {
+                  targetAgentId: firstTarget.id,
+                  label: prevMsg
+                    ? `${firstTarget.name}: "${prevMsg.snippet}"`
+                    : `Directed to @${firstTarget.name}`,
+                };
+              }
             } else if (speaker.agent?.parentAgentId && speaker.agent.scope === "sidekick") {
               const parent = agentById.get(speaker.agent.parentAgentId);
               if (parent) {
@@ -461,7 +465,7 @@ export function BotChatStream({
     flushTrace();
     return nodes;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeline, debates, debateMessages, scopedVerifications, scopedArtifacts, mode, agentById, activeAgent, agents, teamLead, metaAgentId]);
+  }, [timeline, debates, debateMessages, scopedVerifications, scopedArtifacts, mode, agentById, activeAgent, agents, teamLead, metaAgentId, speakerFor, sideFor]);
 
   // Active streaming bubbles
   const streamingEntries = useMemo(() => {
@@ -513,7 +517,7 @@ export function BotChatStream({
   };
 
   return (
-    <div className="bcs-viewport" ref={viewportRef} tabIndex={-1} aria-label="Bot conversation">
+    <div className="bcs-viewport" ref={viewportRef} tabIndex={-1}>
       {!following && (
         <div className="bots-jump-slot">
           <button type="button" className="btn xs" onClick={jumpToLatest}>Jump to Latest</button>
@@ -633,7 +637,9 @@ export function BotChatStream({
                     <button
                       type="button"
                       className="mention-chip"
-                      onClick={() => onInsertMention(speaker.agent!.name)}
+                      onClick={() => {
+                        if (speaker.agent) onInsertMention(speaker.agent.name);
+                      }}
                       title={`Mention @${speaker.agent.name} in composer`}
                     >
                       <AtSign size={10} strokeWidth={1.8} />
@@ -642,20 +648,24 @@ export function BotChatStream({
                   )}
                 </div>}
 
-                {node.replyQuote && (
-                  <div
+                {node.replyQuote && (node.replyQuote.targetAgentId && onSelectBot ? (
+                  <button
+                    type="button"
                     className="reply-quote-bar"
-                    style={{ cursor: node.replyQuote.targetAgentId && onSelectBot ? "pointer" : "default" }}
+                    style={{ cursor: "pointer" }}
                     onClick={() => {
-                      if (node.replyQuote?.targetAgentId) {
-                        onSelectBot?.(node.replyQuote.targetAgentId);
-                      }
+                      if (node.replyQuote?.targetAgentId) onSelectBot(node.replyQuote.targetAgentId);
                     }}
                   >
                     <CornerDownRight size={11} strokeWidth={1.7} style={{ flexShrink: 0 }} />
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{node.replyQuote.label}</span>
+                  </button>
+                ) : (
+                  <div className="reply-quote-bar">
+                    <CornerDownRight size={11} strokeWidth={1.7} style={{ flexShrink: 0 }} />
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{node.replyQuote.label}</span>
                   </div>
-                )}
+                ))}
 
                 <div
                   className={`bcs-bubble ${speaker.human ? "human" : `bot ${bubbleRoleClass}`.trim()}`}

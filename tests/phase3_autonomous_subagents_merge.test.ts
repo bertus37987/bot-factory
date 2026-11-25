@@ -7,6 +7,7 @@ import { loadHubConfig, saveHubConfig, SecretScrubber } from "../apps/daemon/src
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
 import { mergeBotWorktree, createBotWorktree } from "../apps/daemon/src/git/worktrees";
 import { runProjectVerifyChecks } from "../apps/daemon/src/phase3/verifier";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -70,7 +71,27 @@ function openAuthedWs(url: string, token: string): WebSocket {
   return new WebSocket(url, { headers: { "x-bf-token": token } } as unknown as string[]);
 }
 
-function waitForWsEvent(ws: WebSocket, predicate: (msg: any) => boolean, timeoutMs = 8000): Promise<any> {
+type WsEventData = Record<string, unknown> & {
+  content?: string;
+  decision?: string;
+  id?: string;
+  kind?: string;
+  text?: string;
+};
+
+type WsFrame = {
+  commandId?: string;
+  data: WsEventData;
+  error?: string;
+  eventType?: string;
+  kind?: string;
+  ok?: boolean;
+  result?: unknown;
+  topic?: string;
+  ts?: number;
+};
+
+function waitForWsEvent(ws: WebSocket, predicate: (msg: WsFrame) => boolean, timeoutMs = 8000): Promise<WsFrame> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       ws.removeEventListener("message", handler);
@@ -156,13 +177,13 @@ afterEach(() => {
   savedEnv.clear();
 
   while (runningApps.length > 0) {
-    runningApps.pop()!.stop();
+    expectDefined(runningApps.pop()).stop();
   }
   while (mockServers.length > 0) {
-    mockServers.pop()!.stop(true);
+    expectDefined(mockServers.pop()).stop(true);
   }
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
+    const dir = expectDefined(tempDirs.pop());
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -595,7 +616,7 @@ process.stdin.on("data", (chunk) => {
           if (body.model === "mock-pm-smart") {
             if (lastUser.includes("Autonomous Goal Check")) {
               if (toolOutputsAfterUser.length === 0) {
-                const verifiedIds = [...lastUser.matchAll(/- \[verified\] .*?\((tsk_[^)]+)\)/g)].map((m) => m[1]!);
+                const verifiedIds = [...lastUser.matchAll(/- \[verified\] .*?\((tsk_[^)]+)\)/g)].map((m) => expectDefined(m[1]));
                 return new Response(
                   encodeOpenAiSse({
                     toolCalls: [
@@ -660,8 +681,8 @@ process.stdin.on("data", (chunk) => {
             }
 
             if (toolOutputsAfterUser.length === 2) {
-              const batchOut = JSON.parse(toolOutputsAfterUser[0]!) as { keyToTaskId: Record<string, string> };
-              const spawnOut = JSON.parse(toolOutputsAfterUser[1]!) as { agent: { id: string } };
+              const batchOut = JSON.parse(expectDefined(toolOutputsAfterUser[0])) as { keyToTaskId: Record<string, string> };
+              const spawnOut = JSON.parse(expectDefined(toolOutputsAfterUser[1])) as { agent: { id: string } };
               return new Response(
                 encodeOpenAiSse({
                   toolCalls: [
@@ -704,7 +725,7 @@ process.stdin.on("data", (chunk) => {
             );
           }
 
-          return new Response(encodeOpenAiSse({ text: "Unexpected model: " + body.model }), {
+          return new Response(encodeOpenAiSse({ text: `Unexpected model: ${body.model}` }), {
             headers: { "content-type": "text/event-stream" },
           });
         },
@@ -755,10 +776,10 @@ process.stdin.on("data", (chunk) => {
       runningApps.push(app);
 
       const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
-      const ws = openAuthedWs(app.url.replace("http://", "ws://") + "/ws", token);
+      const ws = openAuthedWs(`${app.url.replace("http://", "ws://")}/ws`, token);
       await new Promise<void>((res) => (ws.onopen = () => res()));
 
-      const chatEvents: Array<{ topic: string; eventType?: string; data?: any }> = [];
+      const chatEvents: Array<{ topic: string; eventType?: string; data?: WsEventData }> = [];
       ws.addEventListener("message", (ev) => {
         const parsed = JSON.parse(String(ev.data));
         if (parsed.kind === "event" && parsed.topic === "chat:meta") {
@@ -790,7 +811,7 @@ process.stdin.on("data", (chunk) => {
 
       await waitUntil(() => {
         const goals = app.engine.getAutonomyLoop().listGoals(project.id);
-        const goalDone = goals.length > 0 && goals[0]!.status === "completed";
+        const goalDone = goals.length > 0 && expectDefined(goals[0]).status === "completed";
         const hasExecutiveSummary = chatEvents.some(
           (e) =>
             e.eventType === "chat.message" &&
@@ -804,8 +825,8 @@ process.stdin.on("data", (chunk) => {
 
       // 1. Verify DAG tasks & auto-retry behavior
       const tasks = app.db.listTasks(project.id);
-      const taskA = tasks.find((t) => t.title.includes("Task A"))!;
-      const taskB = tasks.find((t) => t.title.includes("Task B"))!;
+      const taskA = expectDefined(tasks.find((t) => t.title.includes("Task A")));
+      const taskB = expectDefined(tasks.find((t) => t.title.includes("Task B")));
       expect(taskA).toBeTruthy();
       expect(taskB).toBeTruthy();
       expect(taskB.dependsOn).toEqual([taskA.id]);
@@ -815,17 +836,17 @@ process.stdin.on("data", (chunk) => {
       expect(taskB.autoRetryCount).toBe(0);
 
       // Verify real ACP peer execution did NOT create .bf-task-*.md
-      const peerA = app.db.getAgent(taskA.assignedAgentId!)!;
-      const peerB = app.db.getAgent(taskB.assignedAgentId!)!;
+      const peerA = expectDefined(app.db.getAgent(expectDefined(taskA.assignedAgentId)));
+      const peerB = expectDefined(app.db.getAgent(expectDefined(taskB.assignedAgentId)));
       expect(peerA.worktreePath).toBeTruthy();
       expect(peerB.worktreePath).toBeTruthy();
-      expect(existsSync(join(peerA.worktreePath!, `.bf-task-${taskA.id}.md`))).toBe(false);
-      expect(existsSync(join(peerB.worktreePath!, `.bf-task-${taskB.id}.md`))).toBe(false);
+      expect(existsSync(join(expectDefined(peerA.worktreePath), `.bf-task-${taskA.id}.md`))).toBe(false);
+      expect(existsSync(join(expectDefined(peerB.worktreePath), `.bf-task-${taskB.id}.md`))).toBe(false);
 
       // 2. Verify depth-1 subagents & patch apply
       const allAgents = app.db.listAgents(project.id);
-      const roSub = allAgents.find((a) => a.scope === "sidekick" && a.name === "Scout-RO")!;
-      const codeSub = allAgents.find((a) => a.scope === "sidekick" && a.name === "Coder-Sub")!;
+      const roSub = expectDefined(allAgents.find((a) => a.scope === "sidekick" && a.name === "Scout-RO"));
+      const codeSub = expectDefined(allAgents.find((a) => a.scope === "sidekick" && a.name === "Coder-Sub"));
       expect(roSub).toBeTruthy();
       expect(codeSub).toBeTruthy();
       expect(roSub.depth).toBe(1);
@@ -844,16 +865,16 @@ process.stdin.on("data", (chunk) => {
       const verificationsA = app.db.listVerifications({ targetKind: "task", targetId: taskA.id });
       expect(verificationsA.length).toBe(2);
       const sortedA = [...verificationsA].sort((a, b) => a.createdAt - b.createdAt);
-      expect(sortedA[0]!.verdict).toBe("fail");
-      expect(sortedA[0]!.checks.find((c) => c.name === "cmd:unit-check")?.passed).toBe(false);
-      expect(sortedA[1]!.verdict).toBe("pass");
-      expect(sortedA[1]!.checks.find((c) => c.name === "cmd:unit-check")?.passed).toBe(true);
-      expect(sortedA[1]!.crossFamily).toBe(true);
+      expect(expectDefined(sortedA[0]).verdict).toBe("fail");
+      expect(expectDefined(sortedA[0]).checks.find((c) => c.name === "cmd:unit-check")?.passed).toBe(false);
+      expect(expectDefined(sortedA[1]).verdict).toBe("pass");
+      expect(expectDefined(sortedA[1]).checks.find((c) => c.name === "cmd:unit-check")?.passed).toBe(true);
+      expect(expectDefined(sortedA[1]).crossFamily).toBe(true);
 
       const verificationsB = app.db.listVerifications({ targetKind: "task", targetId: taskB.id });
       expect(verificationsB.length).toBe(1);
-      expect(verificationsB[0]!.verdict).toBe("pass");
-      expect(verificationsB[0]!.checks.find((c) => c.name === "cmd:unit-check")?.passed).toBe(true);
+      expect(expectDefined(verificationsB[0]).verdict).toBe("pass");
+      expect(expectDefined(verificationsB[0]).checks.find((c) => c.name === "cmd:unit-check")?.passed).toBe(true);
 
       expect(verifierPrompts.some((p) => p.usr.includes("## Worktree Git Diff") && p.usr.includes("return a - b"))).toBe(true);
       expect(verifierPrompts.some((p) => p.usr.includes("## Worktree Git Diff") && p.usr.includes("return a + b"))).toBe(true);
@@ -880,8 +901,8 @@ process.stdin.on("data", (chunk) => {
       expect(app.engine.getMetaChatSnapshot().messages.every((m) => m.kind === "message")).toBe(true);
 
       // 5. Human executes task.merge (squash) on taskA -> verify commit on main, cleanup & preMergeRef
-      const peerAWtPath = peerA.worktreePath!;
-      const peerABranch = peerA.worktreeBranch!;
+      const peerAWtPath = expectDefined(peerA.worktreePath);
+      const peerABranch = expectDefined(peerA.worktreeBranch);
       const baseHeadBefore = gitSync(["rev-parse", "HEAD"], repoDir).stdout;
 
       app.engine.executeCommand({
@@ -894,10 +915,10 @@ process.stdin.on("data", (chunk) => {
       });
       await app.core.drainOutboxOnce();
 
-      expect(app.db.getTask(taskA.id)!.status).toBe("merged");
-      expect(app.db.getTask(taskA.id)!.worktreeBranch).toBeNull();
-      expect(app.db.getAgent(peerA.id)!.worktreePath).toBeNull();
-      expect(app.db.getAgent(peerA.id)!.worktreeBranch).toBeNull();
+      expect(expectDefined(app.db.getTask(taskA.id)).status).toBe("merged");
+      expect(expectDefined(app.db.getTask(taskA.id)).worktreeBranch).toBeNull();
+      expect(expectDefined(app.db.getAgent(peerA.id)).worktreePath).toBeNull();
+      expect(expectDefined(app.db.getAgent(peerA.id)).worktreeBranch).toBeNull();
       expect(existsSync(peerAWtPath)).toBe(false);
       expect(gitSync(["show-ref", "--verify", "--quiet", `refs/heads/${peerABranch}`], repoDir, true).code).not.toBe(0);
 
@@ -1066,7 +1087,7 @@ process.stdin.on("data", (chunk) => {
       agentId: peer.id,
     }) as { checkpoints: Array<{ id: string; turnNum: number }> };
     expect(cpList.checkpoints).toHaveLength(1);
-    expect(cpList.checkpoints[0]!.turnNum).toBe(1);
+    expect(expectDefined(cpList.checkpoints[0]).turnNum).toBe(1);
 
     // Post-checkpoint mutations: overwrite tracked file + create untracked file
     writeFileSync(join(peer.worktreePath, "src/app.txt"), "v2-post-checkpoint-corrupted\n", "utf8");
@@ -1080,7 +1101,7 @@ process.stdin.on("data", (chunk) => {
       commandId: "cp_rb",
       type: "checkpoint.rollback",
       projectId: project.id,
-      checkpointId: cpList.checkpoints[0]!.id,
+      checkpointId: expectDefined(cpList.checkpoints[0]).id,
     });
     await app.core.drainOutboxOnce();
 
@@ -1091,7 +1112,7 @@ process.stdin.on("data", (chunk) => {
     // bot.resume from paused and stopped states
     app.engine.executeCommand({ commandId: "cp_pause", type: "bot.pause", agentId: peer.id });
     await app.core.drainOutboxOnce();
-    expect(app.db.getAgent(peer.id)!.status).toBe("paused");
+    expect(expectDefined(app.db.getAgent(peer.id)).status).toBe("paused");
 
     const resumedFromPause = app.engine.executeCommand({
       commandId: "cp_res_pause",
@@ -1099,11 +1120,11 @@ process.stdin.on("data", (chunk) => {
       agentId: peer.id,
     }) as { status: string; sessionId: string };
     expect(resumedFromPause.status).toBe("idle");
-    expect(app.db.getAgent(peer.id)!.status).toBe("idle");
+    expect(expectDefined(app.db.getAgent(peer.id)).status).toBe("idle");
 
     app.engine.executeCommand({ commandId: "cp_stop", type: "bot.stop", agentId: peer.id });
     await app.core.drainOutboxOnce();
-    expect(app.db.getAgent(peer.id)!.status).toBe("stopped");
+    expect(expectDefined(app.db.getAgent(peer.id)).status).toBe("stopped");
 
     const resumedFromStop = app.engine.executeCommand({
       commandId: "cp_res_stop",
@@ -1132,7 +1153,7 @@ process.stdin.on("data", (chunk) => {
       agentId: peer.id,
     });
     await app.core.drainOutboxOnce();
-    expect(app.db.getTask(task2.id)!.status).toBe("in_review");
+    expect(expectDefined(app.db.getTask(task2.id)).status).toBe("in_review");
   });
 
   it("enforces IndependentVerifier empty-diff fail-closed gate, check timeout tree kill, and secret scrubbing", async () => {
@@ -1167,17 +1188,17 @@ setInterval(() => {}, 1000);
       scrubber,
     );
     expect(checkResults).toHaveLength(2);
-    expect(checkResults[0]!.name).toBe("cmd:scrub-and-env");
-    expect(checkResults[0]!.passed).toBe(true);
-    expect(checkResults[0]!.detail).toContain("token=ABSENT");
-    expect(checkResults[0]!.detail).not.toContain(leakedSecret);
-    expect(checkResults[0]!.detail).not.toContain("eyJhbGciOiJIUzI1NiJ9");
-    expect(checkResults[0]!.detail).toContain("[REDACTED_SECRET]");
-    expect(checkResults[0]!.detail).toContain("Bearer [REDACTED_TOKEN]");
+    expect(expectDefined(checkResults[0]).name).toBe("cmd:scrub-and-env");
+    expect(expectDefined(checkResults[0]).passed).toBe(true);
+    expect(expectDefined(checkResults[0]).detail).toContain("token=ABSENT");
+    expect(expectDefined(checkResults[0]).detail).not.toContain(leakedSecret);
+    expect(expectDefined(checkResults[0]).detail).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    expect(expectDefined(checkResults[0]).detail).toContain("[REDACTED_SECRET]");
+    expect(expectDefined(checkResults[0]).detail).toContain("Bearer [REDACTED_TOKEN]");
 
-    expect(checkResults[1]!.name).toBe("cmd:hang-timeout");
-    expect(checkResults[1]!.passed).toBe(false);
-    expect(checkResults[1]!.detail).toContain("timed out after 250ms");
+    expect(expectDefined(checkResults[1]).name).toBe("cmd:hang-timeout");
+    expect(expectDefined(checkResults[1]).passed).toBe(false);
+    expect(expectDefined(checkResults[1]).detail).toContain("timed out after 250ms");
 
     // 2. Empty-diff fail-closed gate via real IndependentVerifier + daemon
     const acpNoopPath = join(rootDir, "mock-acp-noop.ts");
@@ -1287,7 +1308,7 @@ process.stdin.on("data", (d) => {
       agentId: peer.id,
     });
     await app.core.drainOutboxOnce();
-    expect(app.db.getTask(emptyTask.id)!.status).toBe("in_review");
+    expect(expectDefined(app.db.getTask(emptyTask.id)).status).toBe("in_review");
 
     app.engine.executeCommand({
       commandId: "ver_empty_verify",
@@ -1297,10 +1318,10 @@ process.stdin.on("data", (d) => {
     });
     await app.core.drainOutboxOnce();
 
-    expect(app.db.getTask(emptyTask.id)!.status).toBe("blocked");
+    expect(expectDefined(app.db.getTask(emptyTask.id)).status).toBe("blocked");
     const reports = app.db.listVerifications({ targetKind: "task", targetId: emptyTask.id });
     expect(reports).toHaveLength(1);
-    const report = reports[0]!;
+    const report = expectDefined(reports[0]);
     expect(report.verdict).toBe("fail");
     const wtEvidence = report.checks.find((c) => c.name === "worktree_evidence");
     expect(wtEvidence?.passed).toBe(false);

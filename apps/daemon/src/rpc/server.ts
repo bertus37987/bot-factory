@@ -23,6 +23,7 @@ import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../
 import type { OrchestrationEngine } from "../orchestration/engine";
 import { isDisallowedOutboundUrl, isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import { buildSafeSpawnCommand } from "../runtimes/winSpawn";
+import { expectDefined } from "../utils/assertions";
 
 interface WsClientData {
   id: string;
@@ -530,7 +531,7 @@ export class DaemonServer {
 
         const secretDeleteMatch = /^\/api\/secrets\/([^/]+)$/.exec(url.pathname);
         if (secretDeleteMatch && req.method === "DELETE") {
-          const key = safeDecodeParam(secretDeleteMatch[1]!);
+          const key = safeDecodeParam(expectDefined(secretDeleteMatch[1]));
           if (key === null || !SECRET_KEY_RE.test(key) || key === "BOT_FACTORY_TOKEN") {
             return Response.json({ ok: false, error: "invalid_secret_key" }, { status: 400 });
           }
@@ -585,7 +586,7 @@ export class DaemonServer {
 
         const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);
         if (artifactMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(artifactMatch[1]!);
+          const projectId = safeDecodeParam(expectDefined(artifactMatch[1]));
           if (projectId === null) return new Response("Bad Request", { status: 400 });
           const relPath = url.searchParams.get("path") ?? "";
           const project = this.db.getProject(projectId);
@@ -612,7 +613,7 @@ export class DaemonServer {
           if (!isJsonContentType(req)) {
             return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
           }
-          const projectId = safeDecodeParam(artifactMatch[1]!);
+          const projectId = safeDecodeParam(expectDefined(artifactMatch[1]));
           if (projectId === null) {
             return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
           }
@@ -707,7 +708,7 @@ export class DaemonServer {
         // Read-only in-app browser API (repo files + workspace diff)
         const filesMatch = /^\/api\/projects\/([^/]+)\/files$/.exec(url.pathname);
         if (filesMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(filesMatch[1]!);
+          const projectId = safeDecodeParam(expectDefined(filesMatch[1]));
           if (projectId === null) return new Response("Bad Request", { status: 400 });
           const project = this.db.getProject(projectId);
           if (!project) return new Response("Not found", { status: 404 });
@@ -717,7 +718,7 @@ export class DaemonServer {
 
         const fileMatch = /^\/api\/projects\/([^/]+)\/file$/.exec(url.pathname);
         if (fileMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(fileMatch[1]!);
+          const projectId = safeDecodeParam(expectDefined(fileMatch[1]));
           if (projectId === null) return new Response("Bad Request", { status: 400 });
           const project = this.db.getProject(projectId);
           const relPath = url.searchParams.get("path") ?? "";
@@ -747,7 +748,7 @@ export class DaemonServer {
 
         const diffMatch = /^\/api\/projects\/([^/]+)\/diff$/.exec(url.pathname);
         if (diffMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(diffMatch[1]!);
+          const projectId = safeDecodeParam(expectDefined(diffMatch[1]));
           if (projectId === null) return new Response("Bad Request", { status: 400 });
           const project = this.db.getProject(projectId);
           if (!project) return new Response("Not found", { status: 404 });
@@ -1076,13 +1077,13 @@ export class DaemonServer {
     if (topic === "global:selfmod") return this.engine.getSelfModSnapshot();
     if (topic === "chat:meta") return this.engine.getMetaChatSnapshot();
     const boardMatch = /^project:([^:]+):board$/.exec(topic);
-    if (boardMatch) return this.engine.getProjectBoardSnapshot(boardMatch[1]!);
+    if (boardMatch) return this.engine.getProjectBoardSnapshot(expectDefined(boardMatch[1]));
     const previewMatch = /^project:([^:]+):previews$/.exec(topic);
-    if (previewMatch) return this.engine.getProjectPreviewsSnapshot(previewMatch[1]!);
+    if (previewMatch) return this.engine.getProjectPreviewsSnapshot(expectDefined(previewMatch[1]));
     const debatesMatch = /^project:([^:]+):debates$/.exec(topic);
-    if (debatesMatch) return this.engine.getProjectDebatesSnapshot(debatesMatch[1]!);
+    if (debatesMatch) return this.engine.getProjectDebatesSnapshot(expectDefined(debatesMatch[1]));
     const botMatch = /^bot:([^:]+):timeline$/.exec(topic);
-    if (botMatch) return this.engine.getBotTimelineSnapshot(botMatch[1]!);
+    if (botMatch) return this.engine.getBotTimelineSnapshot(expectDefined(botMatch[1]));
     return null;
   }
 

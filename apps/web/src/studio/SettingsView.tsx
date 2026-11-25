@@ -145,9 +145,12 @@ export function SettingsView({
     [projects, selectedProjectId, activeProject],
   );
 
+  const targetProjectId = targetProject?.id ?? null;
+
   useEffect(() => {
+    void targetProjectId;
     setDraftOverrides({});
-  }, [targetProject?.id]);
+  }, [targetProjectId]);
 
   const providerList = useMemo<Array<{ name: string; cfg: ProviderConfig | null; models: string[]; runtime: string }>>(
     () => {
@@ -701,7 +704,7 @@ export function SettingsView({
                         </div>
                         {entry.present &&
                           (confirmDeleteKey === entry.key ? (
-                            <div style={{ display: "flex", alignItems: "center", gap: 4 }} role="group" aria-label={`Confirm deletion of ${entry.key}`}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                               <button
                                 type="button"
                                 className="btn xs danger"

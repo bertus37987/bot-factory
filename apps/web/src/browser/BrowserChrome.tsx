@@ -242,6 +242,7 @@ export function BrowserChrome({
   }, [quickOpenVisible]);
 
   useEffect(() => {
+    void activeTabId;
     setOmniboxEditing(false);
   }, [activeTabId]);
 
@@ -610,7 +611,7 @@ export function BrowserChrome({
         {/* Right Chrome Actions: 4-Mode Dock Switcher + Close */}
         <div
           className="iab-dock-switcher"
-          role="group"
+          role="toolbar"
           aria-label="Browser layout mode"
           style={{ display: "flex", alignItems: "center", gap: 2, paddingBottom: 5, flexShrink: 0 }}
         >
@@ -731,6 +732,7 @@ export function BrowserChrome({
         </button>
 
         {/* Interactive breadcrumb / URL omnibox */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: breadcrumb segment buttons provide the keyboard-accessible activation path. */}
         <div
           className={`iab-omnibox browser-omnibox${omniboxEditing ? " is-editing" : ""}`}
           onClick={() => {
@@ -881,7 +883,7 @@ export function BrowserChrome({
         {activeTab?.kind === "image" && (
           <div
             className="image-zoom-toolbar"
-            role="group"
+            role="toolbar"
             aria-label="Image zoom"
             style={{
               display: "inline-flex",
@@ -924,7 +926,7 @@ export function BrowserChrome({
         {activeTab?.kind === "model_3d" && (
           <div
             className="model3d-preset-toolbar"
-            role="group"
+            role="toolbar"
             aria-label="3D viewport presets"
             style={{
               display: "inline-flex",
@@ -1021,13 +1023,15 @@ export function BrowserChrome({
       {/* ======================== QUICK-OPEN POPOVER ============================ */}
       {quickOpenVisible && (
         <>
-          <div
+          <button
+            type="button"
             className="iab-popover-backdrop"
+            aria-label="Close quick open"
             onClick={() => {
               setQuickOpenVisible(false);
               setWebUrlError(null);
             }}
-            style={{ position: "absolute", inset: 0, zIndex: 30 }}
+            style={{ position: "absolute", inset: 0, zIndex: 30, border: "none", padding: 0, background: "transparent" }}
           />
           <div
             className="iab-quickopen"

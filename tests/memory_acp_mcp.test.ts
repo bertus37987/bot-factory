@@ -8,6 +8,7 @@ import { handleMcpJsonRpcRequest, MCP_TOOLS } from "../apps/daemon/src/mcp/mcpBr
 import { LocalSuperHermesMemory, type DreamOpBatch } from "../apps/daemon/src/memory/memoryEngine";
 import { AcpSubprocessRuntime, resolveAcpPermission, type AcpPermissionOption } from "../apps/daemon/src/runtimes/acpSubprocessRuntime";
 import { ModelRouter } from "../apps/daemon/src/runtimes/router";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const openDbs: StateDatabase[] = [];
@@ -39,13 +40,13 @@ function createMemoryHarness(opts?: {
 
 afterEach(() => {
   while (openMemories.length > 0) {
-    openMemories.pop()!.stop();
+    expectDefined(openMemories.pop()).stop();
   }
   while (openDbs.length > 0) {
-    openDbs.pop()!.close();
+    expectDefined(openDbs.pop()).close();
   }
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
+    const dir = expectDefined(tempDirs.pop());
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -136,7 +137,7 @@ describe("2. Supermemory Temporal Fact Graph & Decay", () => {
     await memory.ingestDocument({ docId: "doc_1", namespace: ns, content: "Initial auth spec", instant: true });
     const initialLive = db.listLiveMemoryFacts(ns);
     expect(initialLive).toHaveLength(1);
-    const v1Before = initialLive[0]!;
+    const v1Before = expectDefined(initialLive[0]);
     expect(v1Before.version).toBe(1);
     expect(v1Before.isLatest).toBe(true);
 
@@ -144,7 +145,7 @@ describe("2. Supermemory Temporal Fact Graph & Decay", () => {
     await memory.ingestDocument({ docId: "doc_2", namespace: ns, content: "Updated auth spec", instant: true });
 
     // v1 is preserved in audit history with is_latest = 0
-    const v1After = db.getMemoryFact(v1Before.id)!;
+    const v1After = expectDefined(db.getMemoryFact(v1Before.id));
     expect(v1After).not.toBeNull();
     expect(v1After.isLatest).toBe(false);
     expect(v1After.factText).toBe("Auth uses HS256 JWT tokens");
@@ -152,7 +153,7 @@ describe("2. Supermemory Temporal Fact Graph & Decay", () => {
     // Live facts now show only v2
     const liveAfter = db.listLiveMemoryFacts(ns);
     expect(liveAfter).toHaveLength(1);
-    const v2 = liveAfter[0]!;
+    const v2 = expectDefined(liveAfter[0]);
     expect(v2.version).toBe(2);
     expect(v2.isLatest).toBe(true);
     expect(v2.factText).toBe("Auth migrated to EdDSA JWT tokens");
@@ -190,9 +191,9 @@ describe("2. Supermemory Temporal Fact Graph & Decay", () => {
 
     const live = db.listLiveMemoryFacts(ns);
     expect(live.map((f) => f.id).sort()).toEqual([rootFact.id, extendedFact.id, secondHopFact.id].sort());
-    expect(db.getMemoryFact(rootFact.id)!.isLatest).toBe(true);
-    expect(db.getMemoryFact(extendedFact.id)!.isLatest).toBe(true);
-    expect(db.getMemoryFact(secondHopFact.id)!.isLatest).toBe(true);
+    expect(expectDefined(db.getMemoryFact(rootFact.id)).isLatest).toBe(true);
+    expect(expectDefined(db.getMemoryFact(extendedFact.id)).isLatest).toBe(true);
+    expect(expectDefined(db.getMemoryFact(secondHopFact.id)).isLatest).toBe(true);
 
     // 1-hop traversal returns direct neighbor only
     const oneHop = db.getRelatedFacts(rootFact.id, 1);
@@ -231,15 +232,15 @@ describe("2. Supermemory Temporal Fact Graph & Decay", () => {
     expect(viewRows.map((r) => r.id)).toEqual([active.id]);
 
     // Before sweepExpired, raw row still has is_forgotten = 0
-    expect(db.getMemoryFact(expired.id)!.isForgotten).toBe(false);
+    expect(expectDefined(db.getMemoryFact(expired.id)).isForgotten).toBe(false);
 
     const sweptCount = memory.sweepExpired();
     expect(sweptCount).toBe(1);
 
-    const expiredRow = db.getMemoryFact(expired.id)!;
+    const expiredRow = expectDefined(db.getMemoryFact(expired.id));
     expect(expiredRow.isForgotten).toBe(true);
     expect(expiredRow.forgetReason).toBe("expired");
-    expect(db.getMemoryFact(active.id)!.isForgotten).toBe(false);
+    expect(expectDefined(db.getMemoryFact(active.id)).isForgotten).toBe(false);
   });
 });
 

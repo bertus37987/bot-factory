@@ -92,5 +92,19 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalizedId = id.replace(/\\/g, "/");
+          if (!normalizedId.includes("node_modules")) return undefined;
+          if (normalizedId.includes("/react/") || normalizedId.includes("/react-dom/")) return "react-vendor";
+          if (normalizedId.includes("/lucide-react/")) return "lucide-vendor";
+          if (normalizedId.includes("/three/")) return "three-vendor";
+          if (normalizedId.includes("/thinking-orbs/")) return "orb-vendor";
+          if (normalizedId.includes("/zod/")) return "zod-vendor";
+          return undefined;
+        },
+      },
+    },
   },
 });

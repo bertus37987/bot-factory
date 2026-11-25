@@ -196,8 +196,6 @@
     overflow: hidden;
     padding: 0 2px;
   }
-
-  .pc-kbd,
   .pc-strip-sep {
     display: none;
   }
@@ -213,11 +211,6 @@
     max-width: 96px;
   }
 
-  .pc-strip-right {
-    margin-left: auto;
-    max-width: 100%;
-    gap: 4px;
-  }
 }
 
 @container pc-card (max-width: 340px) {

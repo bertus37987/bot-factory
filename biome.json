@@ -36,15 +36,20 @@
           }
         },
         "noAutofocus": "off",
-        "noStaticElementInteractions": "warn",
-        "useKeyWithClickEvents": "warn",
-        "useAriaPropsSupportedByRole": "warn",
-        "useSemanticElements": "warn"
+        "noStaticElementInteractions": "error",
+        "useKeyWithClickEvents": "error",
+        "useAriaPropsSupportedByRole": "error",
+        "useSemanticElements": "error"
       },
       "correctness": {
-        "useExhaustiveDependencies": "warn"
+        "useExhaustiveDependencies": "error"
+      },
+      "style": {
+        "useImportType": "error"
       },
       "suspicious": {
+        "noExplicitAny": "error",
+        "noPrototypeBuiltins": "error",
         "noImplicitAnyLet": "off",
         "noAssignInExpressions": "off",
         "noArrayIndexKey": "off",

@@ -3,7 +3,7 @@ import { appendFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
-import { SecretScrubber } from "../config";
+import type { SecretScrubber } from "../config";
 import { isPathStrictlyWithinRoot } from "./nativeHttpRuntime";
 import { buildSafeSpawnCommand } from "./winSpawn";
 import type {
@@ -14,6 +14,7 @@ import type {
   RuntimeSessionSpec,
   TurnInput,
 } from "./types";
+import { expectDefined } from "../utils/assertions";
 
 export interface AcpPermissionOption {
   optionId: string;
@@ -550,7 +551,10 @@ export class AcpSubprocessRuntime implements AgentRuntime {
 
   public async startSession(spec: RuntimeSessionSpec): Promise<RuntimeSessionHandle> {
     const providerCfg = this.config.providers[spec.provider] as ExtendedProviderConfig | undefined;
-    if (!providerCfg || providerCfg.runtime !== "acp_stdio" || !providerCfg.command) {
+    if (!providerCfg) {
+      throw new Error(`Invalid ACP provider configuration: ${spec.provider}`);
+    }
+    if (providerCfg.runtime !== "acp_stdio" || !providerCfg.command) {
       throw new Error(`Invalid ACP provider configuration: ${spec.provider}`);
     }
 
@@ -809,7 +813,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
           state.eventWaiter = null;
         }
         while (state.eventQueue.length > 0) {
-          const evt = state.eventQueue.shift()!;
+          const evt = expectDefined(state.eventQueue.shift());
           if (evt.type === "text_delta") accumulated += evt.text;
           yield evt;
           if (evt.type === "done" || evt.type === "error") return;

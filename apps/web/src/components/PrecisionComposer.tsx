@@ -199,6 +199,7 @@ function ContextRingGauge({ percent, tooltip }: { percent: number; tooltip?: str
   return (
     <span
       className="pc-context-ring"
+      role="img"
       title={tooltip ?? `L1 Memory & Context budget: ${clamped}%`}
       aria-label={tooltip ?? `Context usage ${clamped}%`}
     >
@@ -281,10 +282,12 @@ export function PrecisionComposer({
 
   const diffHash = `${activeProject?.id ?? "none"}:${gitDiff?.branch ?? ""}:${gitDiff?.filesChanged ?? 0}:${gitDiff?.insertions ?? 0}:${gitDiff?.deletions ?? 0}`;
   useEffect(() => {
+    void diffHash;
     setTrayDismissed(false);
   }, [diffHash]);
 
   useEffect(() => {
+    void text;
     const el = textareaRef.current;
     if (!el) return;
     if (manualHeight !== null) {
@@ -396,6 +399,7 @@ export function PrecisionComposer({
     while ((match = re.exec(text)) !== null) {
       const leading = match[1];
       const token = match[2];
+      if (leading === undefined || token === undefined) continue;
       const tokenStart = match.index + leading.length;
       parts.push(text.slice(last, tokenStart));
       parts.push(
@@ -420,6 +424,8 @@ export function PrecisionComposer({
   const slashOpen = openPop === "slash" || slashFilter !== null;
 
   useEffect(() => {
+    void slashFilter;
+    void slashOpen;
     setFocusedSlashIdx(0);
   }, [slashFilter, slashOpen]);
 
@@ -538,6 +544,7 @@ export function PrecisionComposer({
       )}
 
       <div className="pc-card">
+        {/* biome-ignore lint/a11y/useSemanticElements: this is an interactive separator widget with value/keyboard behavior; a void hr cannot host the grip affordance. */}
         <div
           className="pc-resize-grip"
           data-testid="pc-resize-grip"
@@ -844,7 +851,8 @@ export function PrecisionComposer({
                         setFocusedModelIdx(filteredModelChoices.length - 1);
                       } else if (e.key === "Enter" && filteredModelChoices.length > 0) {
                         e.preventDefault();
-                        selectModelChoice(filteredModelChoices[focusedModelIdx] ?? filteredModelChoices[0]);
+                        const choice = filteredModelChoices[focusedModelIdx] ?? filteredModelChoices[0];
+                        if (choice !== undefined) selectModelChoice(choice);
                       } else if (e.key === "Escape") {
                         e.preventDefault();
                         e.stopPropagation();

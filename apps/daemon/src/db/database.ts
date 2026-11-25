@@ -30,6 +30,8 @@ import {
   type VerificationReportRecord,
   type VerificationVerdict,
 } from "@bot-factory/shared";
+import { isPidAlive, isWindowsProcessMatchingHint } from "../utils/fsUtil";
+import { expectDefined } from "../utils/assertions";
 
 export const CURRENT_SCHEMA_VERSION = 4;
 
@@ -82,18 +84,6 @@ export interface AdmissionRow {
   updatedAt: number;
 }
 
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    return code === "EPERM";
-  }
-}
-
 export class StateDatabase {
   public readonly db: Database;
   public readonly epoch: number;
@@ -104,7 +94,7 @@ export class StateDatabase {
   private quarantined = false;
   private closed = false;
 
-  constructor(private readonly dbPath: string) {
+  constructor(dbPath: string) {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.lockPath = `${dbPath}.writer.lock`;
     this.acquireWriterLock();
@@ -165,49 +155,7 @@ export class StateDatabase {
   private isLockHolderAlive(holderPid: number, holderStartedAt: number | null, exeHint: string | null): boolean {
     if (!isPidAlive(holderPid)) return false;
     if (holderPid === process.pid) return true;
-    if (process.platform !== "win32") return true;
-
-    try {
-      const psScript =
-        `$p = Get-Process -Id ${holderPid} -ErrorAction SilentlyContinue; ` +
-        `if ($p) { try { $ms = [DateTimeOffset]::new($p.StartTime).ToUnixTimeMilliseconds() } catch { $ms = 0 }; ` +
-        `Write-Output ($p.ProcessName + "|" + $ms) }`;
-      const res = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", psScript], {
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      if (res.exitCode !== 0) {
-        return true;
-      }
-      const out = res.stdout.toString().trim();
-      if (!out) {
-        return false;
-      }
-      const [rawName, rawStart] = out.split("|");
-      const procName = (rawName ?? "").trim().toLowerCase();
-      const expected = (exeHint ?? "bun").trim().toLowerCase();
-      const matchesExe =
-        procName === expected ||
-        procName === `${expected}.exe` ||
-        (expected === "bun" && (procName === "bun" || procName === "bun.exe"));
-      if (!matchesExe) {
-        return false;
-      }
-      const procStartMs = Number(rawStart);
-      if (
-        Number.isFinite(procStartMs) &&
-        procStartMs > 0 &&
-        holderStartedAt !== null &&
-        Number.isFinite(holderStartedAt) &&
-        procStartMs > holderStartedAt + 15_000
-      ) {
-        return false;
-      }
-      return true;
-    } catch {
-      return true;
-    }
+    return isWindowsProcessMatchingHint(holderPid, exeHint ?? "bun", holderStartedAt, 15_000);
   }
 
   private acquireWriterLock(): void {
@@ -771,6 +719,7 @@ export class StateDatabase {
   }
 
   public detachFtsTriggers(): void {
+    this.assertWritable();
     this.ftsStale = true;
     try {
       this.dropFtsTriggers();
@@ -823,6 +772,7 @@ export class StateDatabase {
     resetAgents: number;
     resetSelfMods: number;
   } {
+    this.assertWritable();
     return this.runAtomicWrite(() => {
       const now = Date.now();
       const eff = this.db
@@ -856,12 +806,14 @@ export class StateDatabase {
   }
 
   public saveCommandReceipt(commandId: string, commandType: string, result: unknown): void {
+    this.assertWritable();
     this.db
       .query("INSERT OR REPLACE INTO command_receipts (command_id, command_type, result_json, created_at) VALUES (?, ?, ?, ?)")
       .run(commandId, commandType, JSON.stringify(result), Date.now());
   }
 
   public appendEvent(topic: string, eventType: string, payload: unknown): { seq: number; id: string } {
+    this.assertWritable();
     const id = newId("evt");
     const info = this.db
       .query("INSERT INTO events (id, topic, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)")
@@ -870,6 +822,7 @@ export class StateDatabase {
   }
 
   public enqueueOutboxEffect(effectType: string, payload: Record<string, unknown>): string {
+    this.assertWritable();
     const id = newId("eff");
     const now = Date.now();
     this.db
@@ -905,6 +858,7 @@ export class StateDatabase {
   }
 
   public claimOutboxEffectById(id: string): OutboxEffectRow | null {
+    this.assertWritable();
     return this.runAtomicWrite(() => {
       const r = this.db
         .query(
@@ -915,31 +869,8 @@ export class StateDatabase {
     });
   }
 
-  public claimPendingEffects(limit = 5): OutboxEffectRow[] {
-    const now = Date.now();
-    return this.runAtomicWrite(() => {
-      const rows = this.db
-        .query(
-          "SELECT * FROM outbox_effects WHERE status = 'pending' AND epoch = ? AND next_attempt_at <= ? ORDER BY created_at ASC LIMIT ?",
-        )
-        .all(this.epoch, now, limit) as Array<Record<string, unknown>>;
-
-      const claimed: OutboxEffectRow[] = [];
-      for (const r of rows) {
-        this.db
-          .query("UPDATE outbox_effects SET status = 'running', attempts = attempts + 1 WHERE id = ? AND status = 'pending'")
-          .run(String(r.id));
-        claimed.push({
-          ...this.mapOutboxEffect(r),
-          status: "running",
-          attempts: Number(r.attempts) + 1,
-        });
-      }
-      return claimed;
-    });
-  }
-
   public settleOutboxEffect(id: string, status: "done" | "pending" | "dead_letter" | "retired", error?: string, nextAttemptAt?: number): void {
+    this.assertWritable();
     this.runAtomicWrite(() => {
       this.db
         .query("UPDATE outbox_effects SET status = ?, last_error = ?, next_attempt_at = coalesce(?, next_attempt_at) WHERE id = ?")
@@ -950,6 +881,7 @@ export class StateDatabase {
   // --- Projects ---
 
   public insertProject(p: ProjectRecord): void {
+    this.assertWritable();
     this.db
       .query(
         "INSERT INTO projects (id, slug, name, root_path, repo_path, routing_overrides_json, verify_checks_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -997,6 +929,7 @@ export class StateDatabase {
   // --- Agents ---
 
   public upsertAgent(a: AgentRecord): void {
+    this.assertWritable();
     this.db
       .query(
         `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, updated_at)
@@ -1048,6 +981,7 @@ export class StateDatabase {
   }
 
   public incrementAgentTurnCounter(agentId: string): number {
+    this.assertWritable();
     return this.runAtomicWrite(() => {
       const row = this.db
         .query("UPDATE agents SET turn_counter = turn_counter + 1, updated_at = ? WHERE id = ? RETURNING turn_counter")
@@ -1079,6 +1013,7 @@ export class StateDatabase {
   }
 
   public updateAgentStatus(id: string, status: AgentStatus, opts?: { pid?: number | null; lastSummary?: string }): void {
+    this.assertWritable();
     const setPid = opts !== undefined && opts.pid !== undefined ? 1 : 0;
     const pidVal = opts?.pid ?? null;
     this.db
@@ -1094,6 +1029,7 @@ export class StateDatabase {
     model: string,
     runtimeType: RuntimeKind,
   ): AgentRecord | null {
+    this.assertWritable();
     return this.runAtomicWrite(() => {
       const row = this.db
         .query("UPDATE agents SET provider = ?, model = ?, runtime_type = ?, updated_at = ? WHERE id = ? RETURNING *")
@@ -1130,6 +1066,7 @@ export class StateDatabase {
   // --- Team Goals (Schema v4 Autonomous DAG Persistence) ---
 
   public upsertTeamGoal(g: PersistedTeamGoalRow): void {
+    this.assertWritable();
     this.runAtomicWrite(() => {
       this.db
         .query(
@@ -1180,6 +1117,7 @@ export class StateDatabase {
   }
 
   public markTaskAutonomousFlag(taskId: string, goalId?: string | null): void {
+    this.assertWritable();
     this.runAtomicWrite(() => {
       this.db
         .query("UPDATE tasks SET is_autonomous = 1, goal_id = coalesce(?, goal_id) WHERE id = ?")
@@ -1195,6 +1133,7 @@ export class StateDatabase {
   // --- Sessions, Admissions & Messages ---
 
   public createSession(s: SessionRecord): void {
+    this.assertWritable();
     this.db
       .query(
         "INSERT INTO sessions (id, agent_id, parent_session_id, system_prompt, system_prompt_hash, generation, token_in, token_out, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1233,6 +1172,7 @@ export class StateDatabase {
   }
 
   public compactSessionInPlace(sessionId: string, summaryText: string, newSystemPrompt: string, newHash: string): number {
+    this.assertWritable();
     return this.runAtomicWrite(() => {
       const s = this.getSession(sessionId);
       if (!s) throw new Error(`Session not found: ${sessionId}`);
@@ -1333,9 +1273,10 @@ export class StateDatabase {
   }
 
   public resolveUnknownAdmission(id: string, expectedGeneration: number): void {
+    this.assertWritable();
     this.runAtomicWrite(() => {
       const row = this.getAdmission(id);
-      if (!row || row.status !== "unknown") throw new Error("admission_not_unknown");
+      if (row?.status !== "unknown") throw new Error("admission_not_unknown");
       if (row.executionGeneration !== expectedGeneration) throw new Error("stale_generation");
       this.db.query("UPDATE session_admissions SET status = 'terminal', updated_at = ? WHERE id = ?").run(Date.now(), id);
     });
@@ -1400,6 +1341,7 @@ export class StateDatabase {
     keepReceipts = 5_000,
     keepOutbox = 2_000,
   ): { eventsDeleted: number; receiptsDeleted: number; outboxDeleted: number } {
+    this.assertWritable();
     const evtLimit = Math.max(0, Math.floor(keepEvents));
     const rcptLimit = Math.max(0, Math.floor(keepReceipts));
     const obxLimit = Math.max(0, Math.floor(keepOutbox));
@@ -1438,6 +1380,7 @@ export class StateDatabase {
   }
 
   public appendMessage(item: TimelineItem): void {
+    this.assertWritable();
     const seq = item.seq > 0 ? item.seq : this.nextMessageSeq(item.sessionId);
     item.seq = seq;
     this.db
@@ -1639,6 +1582,7 @@ export class StateDatabase {
   // --- Tasks ---
 
   public upsertTask(t: TaskRecord): void {
+    this.assertWritable();
     this.db
       .query(
         `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, created_at, updated_at)
@@ -1716,6 +1660,7 @@ export class StateDatabase {
   // --- Annotations ---
 
   public upsertAnnotation(a: AnnotationRecord): void {
+    this.assertWritable();
     this.db
       .query(
         `INSERT INTO annotations (id, project_id, target_type, file_path, anchor_json, comment, snapshot_data_url, status, linked_task_id, created_at, updated_at)
@@ -1847,10 +1792,11 @@ export class StateDatabase {
       this.addMemoryEdge(id, src, "derives");
     }
 
-    return this.getMemoryFact(id)!;
+    return expectDefined(this.getMemoryFact(id));
   }
 
   public addMemoryEdge(srcId: string, dstId: string, rel: MemoryRelation): void {
+    this.assertWritable();
     this.db
       .query("INSERT OR IGNORE INTO memory_edges (src_id, dst_id, rel, created_at) VALUES (?, ?, ?, ?)")
       .run(srcId, dstId, rel, Date.now());
@@ -1875,6 +1821,7 @@ export class StateDatabase {
   }
 
   public sweepExpiredMemoryFacts(): number {
+    this.assertWritable();
     return this.runAtomicWrite(() => {
       const now = Date.now();
       const rows = this.db
@@ -1899,7 +1846,7 @@ export class StateDatabase {
     }
     if (tokens.length === 0) return [];
     const quoted = tokens.map((t) => `"${t}"`);
-    if (quoted.length === 1) return [quoted[0]!];
+    if (quoted.length === 1) return [expectDefined(quoted[0])];
     return [quoted.join(" "), quoted.join(" OR ")];
   }
 
@@ -1966,6 +1913,7 @@ export class StateDatabase {
   }
 
   public forgetMemoryFact(factId: string, reason: string): boolean {
+    this.assertWritable();
     return this.runAtomicWrite(() => {
       const res = this.db
         .query("UPDATE memory_facts SET is_forgotten = 1, is_latest = 0, forget_reason = ?, updated_at = ? WHERE id = ? AND is_forgotten = 0")
@@ -2071,6 +2019,7 @@ export class StateDatabase {
   // --- Inbox Notices ---
 
   public addInboxNotice(level: "info" | "warn" | "action", message: string, opts?: { projectId?: string; agentId?: string }): string {
+    this.assertWritable();
     const id = newId("ntc");
     this.db
       .query("INSERT INTO inbox_notices (id, level, project_id, agent_id, message, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -2111,6 +2060,7 @@ export class StateDatabase {
     commitSha: string;
     createdAt: number;
   }): void {
+    this.assertWritable();
     this.runAtomicWrite(() => {
       this.db
         .query(

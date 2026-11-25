@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { RpcCommand } from "@bot-factory/shared";
 import { loadHubConfig, SecretScrubber } from "../apps/daemon/src/config";
 import { validateExternalRepoPath, readSafeRepoFile } from "../apps/daemon/src/git/worktrees";
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
 import { createMainManagerToolExecutor } from "../apps/daemon/src/orchestration/agentTools";
+import type { AutonomyLoop } from "../apps/daemon/src/orchestration/autonomyLoop";
 import { validateOpenByosConfigPatch } from "../apps/daemon/src/phase3/selfMod";
 import { parseVerifierVerdict, runProjectVerifyChecks } from "../apps/daemon/src/phase3/verifier";
 import { resolveSafeProjectFile } from "../apps/daemon/src/rpc/server";
@@ -16,6 +18,7 @@ import {
   NativeHttpRuntime,
 } from "../apps/daemon/src/runtimes/nativeHttpRuntime";
 import { buildSafeSpawnCommand } from "../apps/daemon/src/runtimes/winSpawn";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -144,15 +147,15 @@ describe("Milestone M1 — Security Hardening Regression Suite", () => {
       seedDemoArtifacts: false,
     }) as { project: { id: string } };
 
-    const meta = app.db.listAgents().find((a) => a.scope === "global")!;
+    const meta = expectDefined(app.db.listAgents().find((a) => a.scope === "global"));
     const toolCtx = {
       db: app.db,
       core: app.core,
       memory: app.memory,
       scrubber: new SecretScrubber({}),
-      autonomyLoop: (app.engine as unknown as { autonomyLoop: any }).autonomyLoop,
+      autonomyLoop: (app.engine as unknown as { autonomyLoop: AutonomyLoop }).autonomyLoop,
       metaAgentId: meta.id,
-      executeCommand: (cmd: any) => app.engine.executeCommand(cmd),
+      executeCommand: (cmd: RpcCommand) => app.engine.executeCommand(cmd),
       getQuietStatusProjection: () => app.engine.getQuietStatusProjection(),
       getProjectBoardSnapshot: (pid: string) => app.engine.getProjectBoardSnapshot(pid),
       getConfigSnapshot: () => ({ providers: { "mistral-hosted": { baseUrl: "https://api.mistral.ai/v1" } } }),
@@ -284,7 +287,7 @@ describe("Milestone M1 — Security Hardening Regression Suite", () => {
         agentId: "ver_live_check",
         sessionId: "ses_ver_live",
         provider: "mistral-hosted",
-        model: Object.keys(cfg.providers["mistral-hosted"]!.models)[0]!,
+        model: expectDefined(Object.keys(expectDefined(cfg.providers["mistral-hosted"]).models)[0]),
         cwd: tmpdir(),
         systemPrompt: "Verify",
       });
@@ -343,13 +346,13 @@ describe("Milestone M1 — Security Hardening Regression Suite", () => {
     ).agent;
 
     // Seed secret message in Proj B and global Meta chat
-    const peerBFull = app.db.getAgent(peerB.id)!;
-    const metaAgent = app.db.listAgents().find((a) => a.scope === "global")!;
+    const peerBFull = expectDefined(app.db.getAgent(peerB.id));
+    const metaAgent = expectDefined(app.db.listAgents().find((a) => a.scope === "global"));
     app.db.runAtomicWrite(() => {
       app.db.appendMessage({
         id: "msg_projb_secret",
         agentId: peerBFull.id,
-        sessionId: peerBFull.activeSessionId!,
+        sessionId: expectDefined(peerBFull.activeSessionId),
         seq: 0,
         kind: "message",
         role: "assistant",
@@ -359,7 +362,7 @@ describe("Milestone M1 — Security Hardening Regression Suite", () => {
       app.db.appendMessage({
         id: "msg_meta_private",
         agentId: metaAgent.id,
-        sessionId: metaAgent.activeSessionId!,
+        sessionId: expectDefined(metaAgent.activeSessionId),
         seq: 0,
         kind: "message",
         role: "user",

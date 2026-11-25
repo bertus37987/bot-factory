@@ -15,6 +15,7 @@ import {
 import type { SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
+import { expectDefined } from "../utils/assertions";
 
 export interface GoalContext {
   goalId: string;
@@ -109,7 +110,7 @@ export function appendRetryFeedback(
   const keptPrev: string[] = [];
   let usedChars = (baseSpec ? baseSpec.length + 2 : 0) + boundedNewBlock.length;
   for (let i = prevBlocks.length - 1; i >= 0; i -= 1) {
-    const prev = prevBlocks[i]!;
+    const prev = expectDefined(prevBlocks[i]);
     if (usedChars + prev.length + 2 <= maxChars) {
       keptPrev.unshift(prev);
       usedChars += prev.length + 2;
@@ -333,7 +334,7 @@ export class AutonomyLoop {
   private findLatestGoalForProject(projectId: string): GoalContext | null {
     const latestId = this.activeGoalByProject.get(projectId);
     if (latestId && this.goals.has(latestId)) {
-      return this.goals.get(latestId)!;
+      return expectDefined(this.goals.get(latestId));
     }
     let best: GoalContext | null = null;
     for (const g of this.goals.values()) {
@@ -354,7 +355,7 @@ export class AutonomyLoop {
   public onPeerTaskCompleted(projectId: string, taskId: string): void {
     if (!this.isAutonomousTask(taskId)) return;
     const task = this.db.getTask(taskId);
-    if (!task || task.status !== "in_review") return;
+    if (task?.status !== "in_review") return;
 
     this.core.commitCommand(newId("cmd"), "autonomy.enqueue_verify", () => ({
       result: { taskId, queued: true },
@@ -441,7 +442,7 @@ export class AutonomyLoop {
   ): void {
     if (!authorAgentId) return;
     const author = this.db.getAgent(authorAgentId);
-    if (!author || author.scope !== "peer") return;
+    if (author?.scope !== "peer") return;
     if (author.status !== "waiting_review" && author.status !== "error") return;
 
     const hasOtherActiveTask = this.db

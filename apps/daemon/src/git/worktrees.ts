@@ -23,6 +23,7 @@ import {
 } from "@bot-factory/shared";
 import type { StateDatabase } from "../db/database";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { expectDefined } from "../utils/assertions";
 
 // --- Low-level git runners ---
 
@@ -399,8 +400,8 @@ function buildHeroMonolithGlb(): Uint8Array {
   const indices: number[] = [];
 
   const pushBox = (cx: number, cy: number, cz: number, sx: number, sy: number, sz: number): void => {
-    const mn = [cx - sx / 2, cy - sy / 2, cz - sz / 2];
-    const mx = [cx + sx / 2, cy + sy / 2, cz + sz / 2];
+    const mn: [number, number, number] = [cx - sx / 2, cy - sy / 2, cz - sz / 2];
+    const mx: [number, number, number] = [cx + sx / 2, cy + sy / 2, cz + sz / 2];
     for (const face of BOX_FACES) {
       const base = positions.length / 3;
       for (const c of face.v) {
@@ -429,12 +430,16 @@ function buildHeroMonolithGlb(): Uint8Array {
   bin.set(nrmBytes, posBytes.length);
   bin.set(idxBytes, posBytes.length + nrmBytes.length);
 
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < positions.length; i += 3) {
     for (let a = 0; a < 3; a++) {
-      min[a] = Math.min(min[a], positions[i + a]);
-      max[a] = Math.max(max[a], positions[i + a]);
+      const position = positions[i + a];
+      const currentMin = min[a];
+      const currentMax = max[a];
+      if (position === undefined || currentMin === undefined || currentMax === undefined) continue;
+      min[a] = Math.min(currentMin, position);
+      max[a] = Math.max(currentMax, position);
     }
   }
 
@@ -1653,7 +1658,7 @@ function parseUnifiedDiffMap(stdout: string): Map<string, string> {
     let filePath = renameToPath || plusPath || minusPath;
     if (!filePath) {
       const header = /^diff --git a\/(.+?) b\/(.+)$/.exec(lines[0] ?? "");
-      if (header) filePath = header[2]!;
+      if (header) filePath = expectDefined(header[2]);
     }
     filePath = filePath.replace(/^"|"$/g, "").replace(/\\/g, "/");
     if (!filePath || isSensitiveRepoRelPath(filePath)) continue;

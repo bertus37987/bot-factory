@@ -263,7 +263,8 @@ export function EscalationInbox({
               <span className="mono-tag">{notices.length}</span>
             </div>
             {notices.map((notice) => {
-              const project = notice.projectId ? projects.find((p) => p.id === notice.projectId) : null;
+              const projectId = notice.projectId;
+              const project = projectId ? projects.find((p) => p.id === projectId) : null;
               const isBusy = busyId === notice.id;
               return (
                 <div key={notice.id} className="escalation-card">
@@ -295,13 +296,14 @@ export function EscalationInbox({
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)", lineHeight: 1.45 }}>
                     {notice.message}
                   </div>
-                  {notice.projectId && isMergeRelevantNotice(notice.message) && (
+                  {projectId && isMergeRelevantNotice(notice.message) && (
                     <div className="escalation-actions">
                       <button
                         type="button"
                         className="btn xs"
                         onClick={() => {
-                          onJumpToProjectMerge(notice.projectId!);
+                          if (!projectId) return;
+                          onJumpToProjectMerge(projectId);
                           onClose();
                         }}
                       >

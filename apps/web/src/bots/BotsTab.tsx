@@ -25,7 +25,7 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
 import {
@@ -35,11 +35,14 @@ import {
   type ModelTargetSelection,
 } from "../components/PrecisionComposer";
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
-import { SelfModPanel } from "../phase3/Phase3Panels";
 import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
 import { BotChatStream } from "./BotChatStream";
 import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
 import "./BotsInbox.css";
+
+const SelfModPanel = lazy(() =>
+  import("../phase3/Phase3Panels").then((module) => ({ default: module.SelfModPanel })),
+);
 
 export type BotsSubView = "chat_group" | "chat_single" | "board" | "checkpoints" | "selfmod";
 
@@ -173,22 +176,25 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     );
   }, [activeSubView, activeAgent, controlTargetId, projectAgents, teamLead]);
 
+  const activeProjectId = activeProject?.id ?? null;
+
   useEffect(() => {
+    void activeProjectId;
     setSelectedTarget(null);
     setUiError(null);
     setControlTargetId(null);
-  }, [activeProject?.id]);
+  }, [activeProjectId]);
 
   // Gate checkpoints fetch strictly on visibility and active project
   useEffect(() => {
-    if (!isVisible || !activeProject) return;
+    if (!isVisible || !activeProjectId) return;
     if (activeSubView !== "checkpoints") return;
-    void onFetchCheckpoints(activeProject.id).catch((err) => {
+    void onFetchCheckpoints(activeProjectId).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       setUiError(msg);
       onNotifyError(msg);
     });
-  }, [isVisible, activeProject?.id, activeSubView, onFetchCheckpoints, onNotifyError]);
+  }, [isVisible, activeProjectId, activeSubView, onFetchCheckpoints, onNotifyError]);
 
   const setActionBusy = useCallback((key: string, busy: boolean) => {
     if (busy) busyActionsRef.current.add(key);
@@ -370,7 +376,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     return createPortal(
       <div
         className="bots-header-controls-inner"
-        role="group"
+        role="toolbar"
         aria-label="Bot controls"
         onBlurCapture={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearStopConfirm();
@@ -443,7 +449,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               <span>{isActionBusy(`bot:${target.id}:bot.pause`) ? "Pausing…" : "Pause"}</span>
             </button>
             {stopConfirmAgentId === target.id ? (
-              <span className="bots-stop-confirm" role="group" aria-label={`Confirm stopping ${target.name}`}>
+              <span className="bots-stop-confirm">
                 <button
                   type="button"
                   className="btn xs danger"
@@ -492,13 +498,11 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     <div
       className="bots-center-shell"
       data-density="compact"
-      onMouseDown={() => onFocusPane?.()}
       onFocusCapture={() => onFocusPane?.()}
     >
       {/* Goal Status Strip + Explicit Target Bot Safety Controls in Chat Views */}
       {activeProject && (activeSubView === "chat_group" || activeSubView === "chat_single") && (
-        <>
-          {activeGoal && (
+        activeGoal && (
             <div className="goal-banner">
               <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                 <Target size={13} strokeWidth={1.6} color="var(--accent-orange)" style={{ flexShrink: 0 }} />
@@ -550,9 +554,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 )}
               </div>
             </div>
-          )}
-
-        </>
+          )
       )}
 
       {renderBotHeaderControls()}
@@ -690,7 +692,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
 
         {activeSubView === "selfmod" && (
           <div className="bots-workbench-pad">
-            <SelfModPanel
+            <Suspense fallback={null}>
+              <SelfModPanel
               proposals={selfModProposals}
               onPropose={async (params: {
                 kind: SelfModKind;
@@ -716,6 +719,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 });
               }}
             />
+            </Suspense>
           </div>
         )}
       </div>

@@ -6,12 +6,11 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   HubConfigSchema,
@@ -23,6 +22,7 @@ import {
 
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { atomicWriteFile } from "../utils/fsUtil";
 
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const L1_FILENAME_RE = /^[A-Za-z0-9._-]+\.md$/;
@@ -370,23 +370,6 @@ export function loadActivePluginBlocks(pluginsDir: string): Array<{ id: string; 
   return blocks;
 }
 
-function renameSyncWithRetry(src: string, dst: string, maxRetries = 4, backoffMs = 50): void {
-  const sab = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(src, dst);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if ((code === "EPERM" || code === "EBUSY") && attempt < maxRetries) {
-        Atomics.wait(sab, 0, 0, backoffMs);
-        continue;
-      }
-      throw err;
-    }
-  }
-}
-
 export class SelfModManager {
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
@@ -659,18 +642,6 @@ export class SelfModManager {
   }
 
   private atomicWrite(targetPath: string, bytes: Buffer): void {
-    mkdirSync(dirname(targetPath), { recursive: true });
-    const tmp = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
-    try {
-      writeFileSync(tmp, bytes);
-      renameSyncWithRetry(tmp, targetPath);
-    } catch (err) {
-      try {
-        rmSync(tmp, { force: true });
-      } catch {
-        // ignore cleanup failure
-      }
-      throw err;
-    }
+    atomicWriteFile(targetPath, bytes);
   }
 }

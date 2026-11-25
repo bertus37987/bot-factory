@@ -1,0 +1,344 @@
+/* ==========================================================================
+   BotAvatars (vector Feltworks bears and SVG eye rigs) & JobTitlePill
+   ========================================================================== */
+
+@keyframes bear-blink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  94% {
+    transform: scaleY(0.08);
+  }
+}
+
+
+@keyframes bear-eyes-command {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  30% { transform: translate3d(1.5px, -2.4px, 0); }
+  62% { transform: translate3d(-1.2px, 0.8px, 0); }
+}
+
+@keyframes bear-eyes-lead-scan {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-2.4px, -1.4px, 0); }
+  46% { transform: translate3d(2.4px, -1.2px, 0); }
+  72% { transform: translate3d(-1px, 0.3px, 0); }
+}
+
+@keyframes bear-eyes-builder-cross-left {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  34%, 66% { transform: translate3d(2.7px, -0.3px, 0); }
+}
+
+@keyframes bear-eyes-builder-cross-right {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  34%, 66% { transform: translate3d(-2.7px, -0.3px, 0); }
+}
+
+@keyframes bear-eyes-artist-left {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  28% { transform: translate3d(1.7px, -2px, 0); }
+  58% { transform: translate3d(-1.5px, 1.1px, 0); }
+  80% { transform: translate3d(1px, 1px, 0); }
+}
+
+@keyframes bear-eyes-artist-right {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  28% { transform: translate3d(-1.5px, 1.4px, 0); }
+  58% { transform: translate3d(1.6px, -1.8px, 0); }
+  80% { transform: translate3d(-1px, -0.7px, 0); }
+}
+
+@keyframes bear-eyes-research-dart {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  16% { transform: translate3d(-2.8px, -1.1px, 0); }
+  32% { transform: translate3d(2.5px, -0.4px, 0); }
+  48% { transform: translate3d(-1.9px, 0.4px, 0); }
+  72% { transform: translate3d(1.8px, -0.2px, 0); }
+}
+
+@keyframes bear-eyes-verifier-sweep {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  38%, 58% { transform: translate3d(2.4px, -0.1px, 0); }
+  82% { transform: translate3d(-1.8px, 0.2px, 0); }
+}
+
+@keyframes bear-eyes-cub-cross {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  32% { transform: translate3d(1.8px, -1.8px, 0); }
+  62% { transform: translate3d(-1.8px, -0.6px, 0); }
+}
+
+
+@keyframes bear-idle-command {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  38% { transform: translate3d(0, -1.2px, 0) rotate(-1.5deg); }
+  68% { transform: translate3d(0.5px, 0.4px, 0) rotate(1deg); }
+}
+
+@keyframes bear-idle-lead {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  34% { transform: translate3d(-0.8px, -1.8px, 0) rotate(-2.6deg); }
+  62% { transform: translate3d(0.8px, -0.6px, 0) rotate(1.4deg); }
+}
+
+@keyframes bear-idle-builder {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  25% { transform: translate3d(-1px, 0, 0) rotate(-2.2deg); }
+  56% { transform: translate3d(1px, 0.2px, 0) rotate(2.2deg); }
+}
+
+@keyframes bear-idle-artist {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  30% { transform: translate3d(-0.8px, -1px, 0) rotate(-4deg); }
+  58% { transform: translate3d(0.8px, 0.3px, 0) rotate(2.8deg); }
+  78% { transform: translate3d(0, -0.5px, 0) rotate(-1.2deg); }
+}
+
+@keyframes bear-idle-research {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  22% { transform: translate3d(-1.5px, -0.7px, 0) rotate(-1.6deg); }
+  48% { transform: translate3d(1.4px, -1px, 0) rotate(1.6deg); }
+  74% { transform: translate3d(-0.5px, 0.3px, 0) rotate(-0.6deg); }
+}
+
+@keyframes bear-idle-verifier {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  36% { transform: translate3d(1px, -0.9px, 0) rotate(3deg); }
+  64% { transform: translate3d(-0.6px, 0.2px, 0) rotate(-1.8deg); }
+}
+
+@keyframes bear-idle-cub {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  36% { transform: translate3d(0, -2px, 0) rotate(-2deg) scale(1.015); }
+  62% { transform: translate3d(0, 0.4px, 0) rotate(2deg) scale(0.995); }
+}
+
+@keyframes bear-eye-wink-lid {
+  0%, 70%, 100% { transform: scaleY(0.04); opacity: 0; }
+  74%, 80% { transform: scaleY(1); opacity: 1; }
+  84% { transform: scaleY(0.04); opacity: 0; }
+}
+
+@keyframes bear-working-dot {
+  0%, 68%, 100% { transform: translateY(0) scale(0.78); opacity: 0.42; }
+  28% { transform: translateY(-4px) scale(1); opacity: 1; }
+}
+
+.bear-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  overflow: visible;
+  user-select: none;
+}
+
+.bear-avatar-wrap[data-role="orchestrator"] { --bear-dot: #e3ad54; }
+.bear-avatar-wrap[data-role="team_lead"] { --bear-dot: #4ea874; }
+.bear-avatar-wrap[data-role="builder"] { --bear-dot: #648dcc; }
+.bear-avatar-wrap[data-role="artist_3d"] { --bear-dot: #b093cc; }
+.bear-avatar-wrap[data-role="research"] { --bear-dot: #78ba96; }
+.bear-avatar-wrap[data-role="verifier"] { --bear-dot: #d6889e; }
+.bear-avatar-wrap[data-role="cub"] { --bear-dot: #dca872; }
+
+.bear-plush-body {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 1.5px 2.5px rgb(0 0 0 / 0.24));
+}
+
+.bear-eye-rig {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2;
+}
+
+.bear-eye-group {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bear-eye-glance {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bear-portrait-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: block;
+  transform-origin: 50% 76%;
+  transform-box: fill-box;
+}
+
+
+.bear-working-dots {
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2.5px;
+  height: 9px;
+  padding: 0 3px;
+  border-radius: 9999px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.bear-working-dots > span {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 9999px;
+  background: var(--bear-dot, var(--accent-orange));
+}
+
+.bear-working-dots > span:nth-child(2) { animation-delay: 0.13s; }
+.bear-working-dots > span:nth-child(3) { animation-delay: 0.26s; }
+
+.bear-waiting-dot {
+  position: absolute;
+  right: -1px;
+  top: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--status-warning-ink);
+  border: 1.5px solid var(--bg-canvas);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-warning-ink) 35%, transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.bear-avatar-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  padding: 0 3px;
+  box-sizing: content-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--ink-primary);
+  border: 1.5px solid var(--bg-canvas);
+  color: var(--bg-canvas);
+  font-weight: 600;
+  line-height: 1;
+  z-index: 3;
+}
+
+.bf-job-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 9999px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.01em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.bf-job-pill.accent {
+  background: var(--accent-orange-soft);
+  border-color: var(--accent-orange-border);
+  color: var(--accent-orange-ink);
+}
+
+.bf-job-pill[data-role="orchestrator"] {
+  background: var(--bubble-orch-bg);
+  border-color: var(--bubble-orch-border);
+  color: var(--bubble-orch-accent);
+}
+
+.bf-job-pill[data-role="team_lead"] {
+  background: var(--bubble-lead-bg);
+  border-color: var(--bubble-lead-border);
+  color: var(--bubble-lead-accent);
+}
+
+.bf-job-pill[data-role="builder"] {
+  background: var(--bubble-builder-bg);
+  border-color: var(--bubble-builder-border);
+  color: var(--bubble-builder-accent);
+}
+
+.bf-job-pill[data-role="artist_3d"] {
+  background: var(--bubble-artist-bg);
+  border-color: var(--bubble-artist-border);
+  color: var(--bubble-artist-accent);
+}
+
+.bf-job-pill[data-role="research"] {
+  background: var(--bubble-research-bg);
+  border-color: var(--bubble-research-border);
+  color: var(--bubble-research-accent);
+}
+
+.bf-job-pill[data-role="verifier"] {
+  background: var(--bubble-verifier-bg);
+  border-color: var(--bubble-verifier-border);
+  color: var(--bubble-verifier-accent);
+}
+
+.bf-job-pill[data-role="cub"] {
+  background: var(--bubble-cub-bg);
+  border-color: var(--bubble-cub-border);
+  border-style: dashed;
+  color: var(--bubble-cub-accent);
+}
+
+.bf-group-cluster {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  flex-shrink: 0;
+}
+
+.bf-group-cluster-single,
+.bf-group-cluster-pair {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bf-group-empty-cell {
+  display: block;
+  background: transparent;
+  border: 0;
+}
+
+.bf-group-overflow-cell {
+  display: grid;
+  place-items: center;
+  background: var(--studio-selected);
+  color: var(--ink-primary);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+

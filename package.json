@@ -13,8 +13,8 @@
     "build:web": "bun run --cwd apps/web build",
     "start": "bun apps/daemon/src/index.ts",
     "doctor": "bun apps/daemon/src/cli/doctor.ts",
-    "typecheck": "bun x tsc --noEmit",
-    "lint": "bun x biome check packages apps tests",
+    "typecheck": "bun x tsc --noEmit -p packages/shared/tsconfig.json && bun x tsc --noEmit -p apps/daemon/tsconfig.json && bun x tsc --noEmit -p apps/web/tsconfig.json && bun x tsc --noEmit -p tests/tsconfig.json",
+    "lint": "bun x biome check --error-on-warnings packages apps tests",
     "test": "bun test tests",
     "check": "bun run typecheck && bun run lint && bun test tests && bun run build:web"
   },

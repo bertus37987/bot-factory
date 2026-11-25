@@ -23,6 +23,9 @@ interface CodeToken {
 const CODE_TOKEN_RE =
   /(\/\/.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\b(?:const|let|var|function|return|if|elif|else|for|while|import|export|from|as|type|interface|class|extends|implements|new|await|async|try|catch|finally|throw|switch|case|default|break|continue|do|in|of|typeof|instanceof|void|delete|yield|static|get|set|this|super|readonly|public|private|protected|def|lambda|None|True|False|and|or|not|is|global|nonlocal|pass|raise|with|local|end|then|repeat|until|self|nil|fn|pub|use|mod|struct|enum|impl|trait|match|mut|ref|where|crate|SELECT|INSERT|UPDATE|DELETE|FROM|WHERE|JOIN|CREATE|TABLE|print|echo)\b)|(\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\/\*.*?\*\/)/g;
 
+const LARGE_FILE_THRESHOLD = 1500;
+const LINE_PAGE_SIZE = 1000;
+
 const CODE_TOKEN_STYLE: Record<NonNullable<CodeToken["cls"]>, CSSProperties> = {
   comment: { color: "var(--ink-faint)", fontStyle: "italic" },
   string: { color: "var(--status-success-ink)" },
@@ -33,7 +36,7 @@ const CODE_TOKEN_STYLE: Record<NonNullable<CodeToken["cls"]>, CSSProperties> = {
 function tokenizeCodeLine(line: string): CodeToken[] {
   const tokens: CodeToken[] = [];
   const hashComment = /^\s*#/.exec(line);
-  const scanUpto = hashComment ? hashComment.index + (line.match(/^\s*/)![0].length) : line.length;
+  const scanUpto = hashComment ? hashComment.index + (line.match(/^\s*/)?.[0].length ?? 0) : line.length;
   let last = 0;
   CODE_TOKEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
@@ -123,6 +126,7 @@ export function CodeViewer({ projectId, agentId, filePath }: CodeViewerProps): J
   const [file, setFile] = useState<RepoFileContent | null>(null);
   const [error, setError] = useState<{ code: number; message: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [visibleLineCount, setVisibleLineCount] = useState(LINE_PAGE_SIZE);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fileUrl =
@@ -143,6 +147,7 @@ export function CodeViewer({ projectId, agentId, filePath }: CodeViewerProps): J
     setFile(null);
     setError(null);
     setCopied(false);
+    setVisibleLineCount(LINE_PAGE_SIZE);
     fetch(fileUrl)
       .then(async (r) => {
         if (!r.ok) {
@@ -163,9 +168,14 @@ export function CodeViewer({ projectId, agentId, filePath }: CodeViewerProps): J
   }, [fileUrl]);
 
   const tokenizedLines = useMemo(() => {
-    if (!file) return [];
+    if (!file?.content) return [];
     return file.content.split("\n").map((line) => (line.length === 0 ? [] : tokenizeCodeLine(line)));
-  }, [file]);
+  }, [file?.content]);
+  const isLargeFile = tokenizedLines.length > LARGE_FILE_THRESHOLD;
+  const visibleTokenizedLines = useMemo(
+    () => (isLargeFile ? tokenizedLines.slice(0, visibleLineCount) : tokenizedLines),
+    [tokenizedLines, isLargeFile, visibleLineCount],
+  );
 
   const copyContent = async () => {
     if (!file) return;
@@ -276,10 +286,33 @@ export function CodeViewer({ projectId, agentId, filePath }: CodeViewerProps): J
               color: "var(--ink-primary)",
             }}
           >
-            {tokenizedLines.map((tokens, i) => (
+            {visibleTokenizedLines.map((tokens, i) => (
               <CodeLineRow key={i} lineNumber={i + 1} tokens={tokens} />
             ))}
           </pre>
+          {isLargeFile && visibleLineCount < tokenizedLines.length && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                gap: 8,
+                padding: "8px 12px 12px",
+                borderTop: "1px solid var(--border-hairline)",
+                background: "var(--bg-surface)",
+              }}
+            >
+              <button
+                type="button"
+                className="btn xs"
+                onClick={() => setVisibleLineCount((count) => Math.min(tokenizedLines.length, count + LINE_PAGE_SIZE))}
+              >
+                Load 1000 more lines
+              </button>
+              <button type="button" className="btn xs ghost" onClick={() => setVisibleLineCount(tokenizedLines.length)}>
+                Show all {tokenizedLines.length.toLocaleString()} lines
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

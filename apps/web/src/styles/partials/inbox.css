@@ -1,0 +1,83 @@
+/* ==========================================================================
+   Escalation Inbox Popover
+   ========================================================================== */
+
+.escalation-inbox {
+  position: fixed;
+  top: 52px;
+  right: 18px;
+  width: min(420px, calc(100vw - 36px));
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  z-index: var(--z-modal);
+  overflow: hidden;
+}
+
+.escalation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 14px;
+  border-bottom: var(--hairline);
+  background: var(--bg-surface);
+}
+
+.escalation-scroll {
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.escalation-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.escalation-card {
+  border: var(--hairline);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.escalation-card.urgent {
+  background: var(--accent-orange-soft);
+  border-color: var(--accent-orange-border);
+}
+
+.escalation-cmd {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: var(--hairline);
+  color: var(--ink-primary);
+  word-break: break-all;
+}
+
+.escalation-countdown {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-orange-ink);
+}
+
+.escalation-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+

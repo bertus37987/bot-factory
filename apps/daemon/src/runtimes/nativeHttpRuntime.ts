@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
-import { SecretScrubber } from "../config";
+import type { SecretScrubber } from "../config";
 import type {
   AgentRuntime,
   NormalizedAgentEvent,
@@ -11,6 +11,7 @@ import type {
   ToolDefinition,
   TurnInput,
 } from "./types";
+import { expectDefined } from "../utils/assertions";
 
 interface ActiveNativeSession {
   spec: RuntimeSessionSpec;
@@ -345,9 +346,9 @@ export function resolveSafeWorktreePath(cwd: string, relPath: string): string {
 }
 
 function parseDataUrl(dataUrl: string | null | undefined): { mimeType: string; data: string } | null {
-  if (!dataUrl || !dataUrl.startsWith("data:")) return null;
+  if (!dataUrl?.startsWith("data:")) return null;
   const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-  if (!match || !match[1] || !match[2]) return null;
+  if (!match?.[1] || !match[2]) return null;
   return { mimeType: match[1], data: match[2] };
 }
 
@@ -956,7 +957,7 @@ export class NativeHttpRuntime implements AgentRuntime {
   public async embedText(providerName: string, modelId: string, text: string): Promise<number[] | null> {
     if (process.env.BOT_FACTORY_OFFLINE_MOCK === "1") return null;
     const providerCfg = this.config.providers[providerName] as ExtendedProviderConfig | undefined;
-    if (!providerCfg || !providerCfg.baseUrl) return null;
+    if (!providerCfg?.baseUrl) return null;
 
     const apiKey =
       providerCfg.apiKeyEnv && providerCfg.apiKeyEnv.toUpperCase() !== "BOT_FACTORY_TOKEN"
@@ -1179,7 +1180,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           throw new Error(`HTTP ${res.status}: ${errText.slice(0, 400)}`);
         }
 
-        if (!res || !res.ok) {
+        if (!res?.ok) {
           throw new Error("HTTP request failed");
         }
 
@@ -1379,7 +1380,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           hasToolHistoryInTurn = true;
 
           for (let i = 0; i < toolResults.length; i++) {
-            const r = toolResults[i]!;
+            const r = expectDefined(toolResults[i]);
             let bounded = boundToolOutputForContext(r.output, MAX_TOOL_OUTPUT_CONTEXT_CHARS);
             if (consecErrReason && i === toolResults.length - 1 && !bounded.includes("[Loop Breaker]")) {
               bounded = `${bounded}\n\n${consecErrReason}`;
@@ -1521,7 +1522,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 400)}`);
         }
 
-        if (!res || !res.ok) {
+        if (!res?.ok) {
           throw new Error("Gemini HTTP request failed");
         }
 
@@ -1623,7 +1624,7 @@ export class NativeHttpRuntime implements AgentRuntime {
 
           const responseParts: Array<Record<string, unknown>> = [];
           for (let i = 0; i < toolResults.length; i++) {
-            const r = toolResults[i]!;
+            const r = expectDefined(toolResults[i]);
             let bounded = boundToolOutputForContext(r.output, MAX_TOOL_OUTPUT_CONTEXT_CHARS);
             if (consecErrReason && i === toolResults.length - 1 && !bounded.includes("[Loop Breaker]")) {
               bounded = `${bounded}\n\n${consecErrReason}`;
@@ -1795,7 +1796,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           throw new Error(`Anthropic HTTP ${res.status}: ${errText.slice(0, 400)}`);
         }
 
-        if (!res || !res.ok) {
+        if (!res?.ok) {
           throw new Error("Anthropic HTTP request failed");
         }
 
@@ -1907,7 +1908,7 @@ export class NativeHttpRuntime implements AgentRuntime {
             }
             const contentBlocks = data.content ?? [];
             for (let idx = 0; idx < contentBlocks.length; idx++) {
-              const block = contentBlocks[idx]!;
+              const block = expectDefined(contentBlocks[idx]);
               if (block.type === "thinking" && block.thinking) {
                 yield { type: "thought", text: this.scrubber.scrub(block.thinking) };
                 blockBuilders.set(idx, {
@@ -1986,7 +1987,7 @@ export class NativeHttpRuntime implements AgentRuntime {
 
           const resultBlocks: Array<Record<string, unknown>> = [];
           for (let i = 0; i < toolResults.length; i++) {
-            const r = toolResults[i]!;
+            const r = expectDefined(toolResults[i]);
             let bounded = boundToolOutputForContext(r.output, MAX_TOOL_OUTPUT_CONTEXT_CHARS);
             if (consecErrReason && i === toolResults.length - 1 && !bounded.includes("[Loop Breaker]")) {
               bounded = `${bounded}\n\n${consecErrReason}`;
@@ -2077,7 +2078,7 @@ export class NativeHttpRuntime implements AgentRuntime {
       const matchedCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
       let m: RegExpExecArray | null;
       while ((m = mockToolRegex.exec(userText)) !== null) {
-        const toolName = m[1]!;
+        const toolName = expectDefined(m[1]);
         if (!input.tools.some((t) => t.name === toolName)) continue;
         let args: Record<string, unknown> = {};
         if (m[2]) {

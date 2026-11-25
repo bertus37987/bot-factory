@@ -97,6 +97,11 @@ function mergeGoals(existing: TeamGoalRecord[], incoming: TeamGoalRecord[]): Tea
   return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+function topicEntityId(topic: string): string | undefined {
+  const segments = topic.split(":");
+  return segments.length > 1 ? segments[1] : undefined;
+}
+
 export function useBotFactory() {
   const wsRef = useRef<WebSocket | null>(null);
   const pendingAcks = useRef(
@@ -174,14 +179,15 @@ export function useBotFactory() {
         setAuthRequired(true);
         return;
       }
-      if (filesRes && filesRes.ok) {
+      if (filesRes?.ok) {
         const data = (await filesRes.json()) as { files?: RepoFileEntry[] };
         if (!isCurrentRequest() || controller.signal.aborted) return;
-        if (Array.isArray(data.files)) {
-          setRepoFilesByProject((prev) => ({ ...prev, [projectId]: data.files! }));
+        const files = data.files;
+        if (Array.isArray(files)) {
+          setRepoFilesByProject((prev) => ({ ...prev, [projectId]: files }));
         }
       }
-      if (diffRes && diffRes.ok) {
+      if (diffRes?.ok) {
         const diff = (await diffRes.json()) as GitDiffResponse;
         if (!isCurrentRequest() || controller.signal.aborted) return;
         if (diff && typeof diff.filesChanged === "number") {
@@ -624,7 +630,7 @@ export function useBotFactory() {
               const grouped: Record<string, TeamGoalRecord[]> = {};
               for (const g of snap.goals) {
                 grouped[g.projectId] = grouped[g.projectId] ?? [];
-                grouped[g.projectId]!.push(g);
+                grouped[g.projectId]?.push(g);
               }
               setGoalsByProject(grouped);
             }
@@ -638,32 +644,37 @@ export function useBotFactory() {
               setChatCards(snap.cards);
             }
           } else if (msg.topic.endsWith(":board")) {
-            const projectId = msg.topic.split(":")[1]!;
+            const projectId = topicEntityId(msg.topic);
+            if (projectId === undefined) return;
             const snap = msg.data as {
               tasks?: TaskRecord[];
               agents?: AgentRecord[];
               goals?: TeamGoalRecord[];
             };
             setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
-            if (Array.isArray(snap.agents)) {
+            const snapshotAgents = snap.agents;
+            if (Array.isArray(snapshotAgents)) {
               setAgents((prev) => {
                 const others = prev.filter((a) => a.projectId !== projectId);
-                return [...others, ...snap.agents!];
+                return [...others, ...snapshotAgents];
               });
             }
-            if (Array.isArray(snap.goals)) {
+            const snapshotGoals = snap.goals;
+            if (Array.isArray(snapshotGoals)) {
               setGoalsByProject((prev) => ({
                 ...prev,
-                [projectId]: mergeGoals(prev[projectId] ?? [], snap.goals!),
+                [projectId]: mergeGoals(prev[projectId] ?? [], snapshotGoals),
               }));
             }
           } else if (msg.topic.endsWith(":previews")) {
-            const projectId = msg.topic.split(":")[1]!;
+            const projectId = topicEntityId(msg.topic);
+            if (projectId === undefined) return;
             const snap = msg.data as { artifacts: ArtifactEntry[]; annotations: AnnotationRecord[] };
             setArtifactsByProject((prev) => ({ ...prev, [projectId]: snap.artifacts ?? [] }));
             setAnnotationsByProject((prev) => ({ ...prev, [projectId]: snap.annotations ?? [] }));
           } else if (msg.topic.endsWith(":debates")) {
-            const projectId = msg.topic.split(":")[1]!;
+            const projectId = topicEntityId(msg.topic);
+            if (projectId === undefined) return;
             const snap = msg.data as {
               debates: DebateRecord[];
               messagesByDebate: Record<string, DebateMessageRecord[]>;
@@ -678,7 +689,8 @@ export function useBotFactory() {
             const snap = msg.data as { proposals: SelfModProposalRecord[] };
             setSelfModProposals(snap.proposals ?? []);
           } else if (msg.topic.endsWith(":timeline")) {
-            const agentId = msg.topic.split(":")[1]!;
+            const agentId = topicEntityId(msg.topic);
+            if (agentId === undefined) return;
             const snap = msg.data as { timeline: TimelineItem[] };
             resetAgentStreamingBuffers(agentId);
             setTimelinesByAgent((prev) => ({ ...prev, [agentId]: snap.timeline ?? [] }));
@@ -699,10 +711,11 @@ export function useBotFactory() {
               if (Array.isArray(nextStatus.pendingPermissions)) {
                 setPendingPermissions(nextStatus.pendingPermissions);
               }
-              if (Array.isArray(nextStatus.activeGoals)) {
+              const activeGoals = nextStatus.activeGoals;
+              if (Array.isArray(activeGoals)) {
                 setGoalsByProject((prev) => {
                   const next = { ...prev };
-                  for (const g of nextStatus.activeGoals!) {
+                  for (const g of activeGoals) {
                     next[g.projectId] = mergeGoals(next[g.projectId] ?? [], [g]);
                   }
                   return next;
@@ -710,11 +723,13 @@ export function useBotFactory() {
               }
             } else if (msg.eventType === "project.created") {
               const payload = msg.data as { project?: ProjectRecord; projectManager?: AgentRecord };
-              if (payload.project) {
-                setProjects((prev) => upsertById(prev, payload.project!));
+              const createdProject = payload.project;
+              if (createdProject) {
+                setProjects((prev) => upsertById(prev, createdProject));
               }
-              if (payload.projectManager) {
-                setAgents((prev) => upsertById(prev, payload.projectManager!));
+              const createdProjectManager = payload.projectManager;
+              if (createdProjectManager) {
+                setAgents((prev) => upsertById(prev, createdProjectManager));
               }
             } else if (msg.eventType === "project.updated") {
               const proj = msg.data as ProjectRecord;
@@ -764,16 +779,17 @@ export function useBotFactory() {
               }
             } else if (msg.eventType === "memory.l1.updated") {
               const info = msg.data as { target?: string; usedChars?: number; maxChars?: number };
-              if (info?.target) {
+              const memoryTarget = info?.target;
+              if (memoryTarget) {
                 setL1Memory((prev) => {
-                  const existing = prev[info.target!];
+                  const existing = prev[memoryTarget];
                   if (!existing) return prev;
                   const usedChars = info.usedChars ?? existing.usedChars;
                   const maxChars = info.maxChars ?? existing.maxChars;
                   const pct = maxChars > 0 ? Math.min(100, Math.round((usedChars / maxChars) * 100)) : 0;
                   return {
                     ...prev,
-                    [info.target!]: {
+                    [memoryTarget]: {
                       ...existing,
                       usedChars,
                       maxChars,
@@ -811,7 +827,8 @@ export function useBotFactory() {
               setChatCards((prev) => (prev.some((c) => c.id === card.id) ? prev : [...prev, card]));
             }
           } else if (msg.topic.endsWith(":board")) {
-            const projectId = msg.topic.split(":")[1]!;
+            const projectId = topicEntityId(msg.topic);
+            if (projectId === undefined) return;
             if (msg.eventType === "task.created" || msg.eventType === "task.updated") {
               const task = msg.data as TaskRecord;
               setTasksByProject((prev) => {
@@ -828,16 +845,18 @@ export function useBotFactory() {
                 goals?: TeamGoalRecord[];
               };
               setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
-              if (Array.isArray(snap.agents)) {
+              const boardAgents = snap.agents;
+              if (Array.isArray(boardAgents)) {
                 setAgents((prev) => {
                   const others = prev.filter((a) => a.projectId !== projectId);
-                  return [...others, ...snap.agents!];
+                  return [...others, ...boardAgents];
                 });
               }
-              if (Array.isArray(snap.goals)) {
+              const boardGoals = snap.goals;
+              if (Array.isArray(boardGoals)) {
                 setGoalsByProject((prev) => ({
                   ...prev,
-                  [projectId]: mergeGoals(prev[projectId] ?? [], snap.goals!),
+                  [projectId]: mergeGoals(prev[projectId] ?? [], boardGoals),
                 }));
               }
               if (activeCodeContextRef.current.projectId === projectId) {
@@ -857,12 +876,13 @@ export function useBotFactory() {
                 verifiedTaskIds?: string[];
                 reportedAt?: number;
               };
-              if (report.goalId) {
+              const reportGoalId = report.goalId;
+              if (reportGoalId) {
                 setGoalsByProject((prev) => {
                   const current = prev[projectId] ?? [];
-                  const existing = current.find((g) => g.goalId === report.goalId);
+                  const existing = current.find((g) => g.goalId === reportGoalId);
                   const nextGoal: TeamGoalRecord = {
-                    goalId: report.goalId!,
+                    goalId: reportGoalId,
                     projectId,
                     goal: existing?.goal ?? report.summary,
                     status:
@@ -894,7 +914,8 @@ export function useBotFactory() {
               });
             }
           } else if (msg.topic.endsWith(":previews")) {
-            const projectId = msg.topic.split(":")[1]!;
+            const projectId = topicEntityId(msg.topic);
+            if (projectId === undefined) return;
             if (msg.eventType === "annotation.created" || msg.eventType === "annotation.updated") {
               const ann = msg.data as AnnotationRecord;
               setAnnotationsByProject((prev) => {
@@ -903,7 +924,8 @@ export function useBotFactory() {
               });
             }
           } else if (msg.topic.endsWith(":debates")) {
-            const projectId = msg.topic.split(":")[1]!;
+            const projectId = topicEntityId(msg.topic);
+            if (projectId === undefined) return;
             if (msg.eventType === "debate.updated") {
               const debate = msg.data as DebateRecord;
               setDebatesByProject((prev) => {
@@ -926,7 +948,8 @@ export function useBotFactory() {
               });
             }
           } else if (msg.topic.endsWith(":timeline")) {
-            const agentId = msg.topic.split(":")[1]!;
+            const agentId = topicEntityId(msg.topic);
+            if (agentId === undefined) return;
             if (msg.eventType === "timeline.delta") {
               const delta = msg.data as { kind?: string; text?: string };
               if (typeof delta?.text === "string") {

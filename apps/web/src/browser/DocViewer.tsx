@@ -71,6 +71,10 @@ function isBlockStarter(line: string, nextLine?: string): boolean {
   return false;
 }
 
+function lineAt(lines: string[], index: number): string | undefined {
+  return index >= 0 && index < lines.length ? lines[index] : undefined;
+}
+
 function parseMarkdownBlocks(markdown: string): MdBlock[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const blocks: MdBlock[] = [];
@@ -94,7 +98,11 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
   };
 
   while (i < lines.length) {
-    const line = lines[i]!;
+    const line = lineAt(lines, i);
+    if (line === undefined) {
+      i += 1;
+      continue;
+    }
     if (/^\s*$/.test(line)) {
       i += 1;
       continue;
@@ -102,15 +110,21 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
 
     const fenceMatch = /^\s*(```+|~~~+)\s*([a-zA-Z0-9_+-]*).*$/.exec(line);
     if (fenceMatch) {
-      const fence = fenceMatch[1]!;
-      const fenceChar = fence[0]!;
+      const fence: string | undefined = fenceMatch[1];
+      const fenceChar: string | undefined = fence?.[0];
+      if (!fence || fenceChar === undefined) {
+        i += 1;
+        continue;
+      }
       const closeFenceRe = new RegExp(`^\\s*${fenceChar}{${fence.length},}\\s*$`);
       const lang = fenceMatch[2] ?? "";
       const start = i;
       i += 1;
       const codeLines: string[] = [];
-      while (i < lines.length && !closeFenceRe.test(lines[i]!)) {
-        codeLines.push(lines[i]!);
+      while (i < lines.length) {
+        const codeLine = lineAt(lines, i);
+        if (codeLine === undefined || closeFenceRe.test(codeLine)) break;
+        codeLines.push(codeLine);
         i += 1;
       }
       if (i < lines.length) i += 1;
@@ -121,11 +135,15 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
 
     const headingMatch = /^(#{1,6})\s+(.*)$/.exec(line);
     if (headingMatch) {
-      pushBlock(line, {
-        kind: "heading",
-        level: headingMatch[1]!.length,
-        text: headingMatch[2]!.trim(),
-      });
+      const headingMarks = headingMatch[1];
+      const headingText = headingMatch[2];
+      if (headingMarks !== undefined && headingText !== undefined) {
+        pushBlock(line, {
+          kind: "heading",
+          level: headingMarks.length,
+          text: headingText.trim(),
+        });
+      }
       i += 1;
       continue;
     }
@@ -136,14 +154,17 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
       continue;
     }
 
-    if (line.includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]!)) {
+    const dividerLine = lineAt(lines, i + 1);
+    if (line.includes("|") && dividerLine !== undefined && TABLE_SEP_RE.test(dividerLine)) {
       const start = i;
       const headers = splitTableCells(line);
-      const alignments = parseTableAlignments(lines[i + 1]!);
+      const alignments = parseTableAlignments(dividerLine);
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && lines[i]!.includes("|") && !/^\s*$/.test(lines[i]!)) {
-        rows.push(splitTableCells(lines[i]!));
+      while (i < lines.length) {
+        const rowLine = lineAt(lines, i);
+        if (rowLine === undefined || !rowLine.includes("|") || /^\s*$/.test(rowLine)) break;
+        rows.push(splitTableCells(rowLine));
         i += 1;
       }
       pushBlock(lines.slice(start, i).join("\n"), {
@@ -158,8 +179,10 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
     if (/^\s*>/.test(line)) {
       const start = i;
       const quoteLines: string[] = [];
-      while (i < lines.length && /^\s*>/.test(lines[i]!)) {
-        quoteLines.push(lines[i]!.replace(/^\s*>\s?/, ""));
+      while (i < lines.length) {
+        const quoteLine = lineAt(lines, i);
+        if (quoteLine === undefined || !/^\s*>/.test(quoteLine)) break;
+        quoteLines.push(quoteLine.replace(/^\s*>\s?/, ""));
         i += 1;
       }
       pushBlock(lines.slice(start, i).join("\n"), {
@@ -175,23 +198,32 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
       const itemRe = ordered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
       const start = i;
       const items: Array<{ text: string; checked?: boolean }> = [];
-      while (i < lines.length && itemRe.test(lines[i]!)) {
-        const m = itemRe.exec(lines[i]!)!;
-        let itemText = m[1]!;
+      while (i < lines.length) {
+        const itemLine = lineAt(lines, i);
+        if (itemLine === undefined || !itemRe.test(itemLine)) break;
+        const m = itemRe.exec(itemLine);
+        if (!m) break;
+        const itemBody: string | undefined = m[1];
+        if (itemBody === undefined) break;
+        let itemText = itemBody;
         let checked: boolean | undefined;
         const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(itemText);
         if (taskMatch) {
-          checked = taskMatch[1]!.toLowerCase() === "x";
-          itemText = taskMatch[2]!;
+          checked = taskMatch[1]?.toLowerCase() === "x";
+          itemText = taskMatch[2] ?? "";
         }
         i += 1;
-        while (
-          i < lines.length &&
-          !/^\s*$/.test(lines[i]!) &&
-          !itemRe.test(lines[i]!) &&
-          !isBlockStarter(lines[i]!, lines[i + 1])
-        ) {
-          itemText += ` ${lines[i]!.trim()}`;
+        while (i < lines.length) {
+          const continuationLine = lineAt(lines, i);
+          if (
+            continuationLine === undefined ||
+            /^\s*$/.test(continuationLine) ||
+            itemRe.test(continuationLine) ||
+            isBlockStarter(continuationLine, lineAt(lines, i + 1))
+          ) {
+            break;
+          }
+          itemText += ` ${continuationLine.trim()}`;
           i += 1;
         }
         items.push({ text: itemText, checked });
@@ -206,8 +238,10 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
 
     const start = i;
     const paraLines: string[] = [];
-    while (i < lines.length && !isBlockStarter(lines[i]!, lines[i + 1])) {
-      paraLines.push(lines[i]!.trim());
+    while (i < lines.length) {
+      const paraLine = lineAt(lines, i);
+      if (paraLine === undefined || isBlockStarter(paraLine, lineAt(lines, i + 1))) break;
+      paraLines.push(paraLine.trim());
       i += 1;
     }
     if (paraLines.length === 0) {
@@ -274,7 +308,8 @@ function renderInlineMarkdown(text: string, disableLinks: boolean): ReactNode[] 
     } else if (tok.startsWith("[")) {
       const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok);
       const label = linkMatch?.[1] ?? tok;
-      const safeHref = linkMatch ? sanitizeHref(linkMatch[2]!) : null;
+      const rawHref: string | undefined = linkMatch?.[2];
+      const safeHref = rawHref === undefined ? null : sanitizeHref(rawHref);
       if (safeHref) {
         out.push(
           <a
@@ -623,7 +658,9 @@ export function DocViewer({
   const pendingBgTextRef = useRef<string | null>(null);
   const [bgUpdateAvailable, setBgUpdateAvailable] = useState(false);
 
-  const artifactUrl = `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(filePath)}`;
+  const artifactUrl =
+    `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(filePath)}` +
+    (artifactVersion > 0 ? `&v=${artifactVersion}` : "");
 
   useEffect(() => {
     return () => {
@@ -655,7 +692,7 @@ export function DocViewer({
     return () => {
       alive = false;
     };
-  }, [artifactUrl, artifactVersion]);
+  }, [artifactUrl]);
 
   const prevFilePathRef = useRef(filePath);
   useEffect(() => {
@@ -693,6 +730,8 @@ export function DocViewer({
   const isDirty = isEditing && text !== null && draft !== text;
 
   useEffect(() => {
+    void focusNonce;
+    void blocks.length;
     if (!focusBlockId || !stageRef.current) return;
     const escaped =
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
@@ -1069,6 +1108,7 @@ export function DocViewer({
         )}
 
         {!isEditing && text !== null && !error && (
+          // biome-ignore lint/a11y/noStaticElementInteractions: selection capture and double-click edit are pointer conveniences; explicit Edit/comment controls remain keyboard accessible.
           <div
             ref={contentWrapRef}
             className="iab-doc-body"
@@ -1104,6 +1144,7 @@ export function DocViewer({
               const isHovered = hoveredBlockId === b.blockId;
 
               return (
+                // biome-ignore lint/a11y/noStaticElementInteractions: hover mirroring has focusCapture/blurCapture keyboard equivalents on the same block.
                 <div
                   key={b.blockId}
                   data-block-id={b.blockId}

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import type { HubConfig, MemoryFactRecord, MemoryKind } from "@bot-factory/shared";
-import { SecretScrubber } from "../config";
+import type { SecretScrubber } from "../config";
 import type { StateDatabase } from "../db/database";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { expectDefined } from "../utils/assertions";
 
 const SAFE_L1_FILENAME_RE = /^[A-Za-z0-9._-]+\.md$/;
 
@@ -80,7 +81,7 @@ function normalizeMemoryKind(kind: unknown, fallback: MemoryKind = "fact"): Memo
 export function l2Normalize(vector: number[]): number[] {
   let sumSq = 0;
   for (let i = 0; i < vector.length; i += 1) {
-    const v = vector[i]!;
+    const v = expectDefined(vector[i]);
     if (Number.isFinite(v)) sumSq += v * v;
   }
   const norm = Math.sqrt(sumSq);
@@ -94,8 +95,8 @@ export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): nu
   let normA = 0;
   let normB = 0;
   for (let i = 0; i < a.length; i += 1) {
-    const va = a[i]!;
-    const vb = b[i]!;
+    const va = expectDefined(a[i]);
+    const vb = expectDefined(b[i]);
     dot += va * vb;
     normA += va * va;
     normB += vb * vb;
@@ -337,7 +338,7 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       for (let i = 0; i < chunks.length; i += 1) {
         this.db.db
           .query("INSERT INTO chunks (doc_id, namespace, position, text) VALUES (?, ?, ?, ?)")
-          .run(params.docId, params.namespace, i, chunks[i]!);
+          .run(params.docId, params.namespace, i, expectDefined(chunks[i]));
       }
     });
 
@@ -611,7 +612,7 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     const fusedMap = new Map<string, { score: number; vecSim: number; fact?: MemoryFactRecord }>();
 
     for (let i = 0; i < ftsHits.length; i += 1) {
-      const fact = ftsHits[i]!;
+      const fact = expectDefined(ftsHits[i]);
       const prev = fusedMap.get(fact.id);
       const rrf = 1 / (RRF_K + i + 1);
       if (prev) {
@@ -623,7 +624,7 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     }
 
     for (let i = 0; i < vecHits.length; i += 1) {
-      const hit = vecHits[i]!;
+      const hit = expectDefined(vecHits[i]);
       const prev = fusedMap.get(hit.factId);
       const rrf = 1 / (RRF_K + i + 1);
       if (prev) {

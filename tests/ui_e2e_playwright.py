@@ -364,6 +364,26 @@ def main() -> int:
         expect(model_btn).to_be_focused()
         expect(model_btn).to_have_attribute("aria-expanded", "false")
 
+        # Reopen and exercise real model selection: the popover must close cleanly,
+        # the compact model pill must remain populated, and selection must not raise
+        # page or console errors (asserted globally at the end of this E2E).
+        initial_model_label = (model_btn.locator(".pc-model-label").inner_text() or "").strip()
+        assert initial_model_label
+        model_btn.click()
+        expect(model_btn).to_have_attribute("aria-expanded", "true")
+        expect(model_pop).to_be_visible()
+        alternate_options = model_pop.locator('[role="option"][aria-selected="false"]')
+        selected_option = alternate_options.first if alternate_options.count() > 0 else model_pop.get_by_role("option").first
+        selected_model_name = (selected_option.locator(".pc-model-name").inner_text() or "").strip()
+        assert selected_model_name
+        selected_option.click()
+        expect(model_pop).to_have_count(0)
+        expect(model_btn).to_have_attribute("aria-expanded", "false")
+        updated_model_label = (model_btn.locator(".pc-model-label").inner_text() or "").strip()
+        assert updated_model_label
+        if alternate_options.count() > 0:
+            assert updated_model_label == selected_model_name
+
         chat_input = chat_pane.locator("textarea.pc-input")
         user_prompt = "Hello Main Agent, verify workspace status for Playwright."
         chat_input.fill(user_prompt)

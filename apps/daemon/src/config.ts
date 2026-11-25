@@ -1,16 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { HubConfigSchema, type HubConfig } from "@bot-factory/shared";
 import { validateOpenByosConfigPatch } from "./phase3/selfMod";
+import { atomicWriteFile, expandHome } from "./utils/fsUtil";
 
-export function expandHome(inputPath: string): string {
-  if (inputPath === "~") return homedir();
-  if (inputPath.startsWith("~/") || inputPath.startsWith("~\\")) {
-    return join(homedir(), inputPath.slice(2));
-  }
-  return resolve(inputPath);
-}
+export { expandHome } from "./utils/fsUtil";
 
 export type ConfigSourceKind = "primary" | "system_example" | "bundled_example" | "inline_defaults";
 export type SecretSource = "secrets_env" | "process_env" | "none";
@@ -57,39 +51,6 @@ export interface ResolvedHubConfigInspection {
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_LINE_RE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/;
-
-function renameSyncWithRetry(src: string, dst: string, maxRetries = 4, backoffMs = 50): void {
-  const sab = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(src, dst);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if ((code === "EPERM" || code === "EBUSY") && attempt < maxRetries) {
-        Atomics.wait(sab, 0, 0, backoffMs);
-        continue;
-      }
-      throw err;
-    }
-  }
-}
-
-function atomicWriteFile(targetPath: string, content: string, mode = 0o600): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  const tmp = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
-  try {
-    writeFileSync(tmp, content, { encoding: "utf8", mode });
-    renameSyncWithRetry(tmp, targetPath);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
-}
 
 /** Validate and atomically persist a HubConfig JSON file to disk. */
 export function saveHubConfig(configPath: string, config: HubConfig): HubConfig {

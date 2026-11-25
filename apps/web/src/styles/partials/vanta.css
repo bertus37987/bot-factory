@@ -1,0 +1,160 @@
+/* ==========================================================================
+   Vanta Black Studio Surface System (Monochrome Hairlines + Burnt-Orange Focus)
+   Backdrop blur is reserved strictly for floating overlays/popovers/modals.
+   ========================================================================== */
+
+[data-theme="vanta"] .app-shell-v3 {
+  background: #000000;
+}
+
+[data-theme="vanta"] .icon-rail,
+[data-theme="vanta"] .side-drawer,
+[data-theme="vanta"] .browser-chrome-tabs,
+[data-theme="vanta"] .browser-chrome-nav,
+[data-theme="vanta"] .modal-header,
+[data-theme="vanta"] .modal-footer,
+[data-theme="vanta"] .escalation-header {
+  background: var(--studio-panel);
+  border-color: var(--border-hairline);
+}
+
+[data-theme="vanta"] .chat-root,
+[data-theme="vanta"] .bots-center-shell,
+[data-theme="vanta"] .iab-shell {
+  background: var(--bg-canvas);
+}
+
+[data-theme="vanta"] :is(
+  .drawer-new-btn,
+  .drawer-item.active,
+  .drawer-thread-item.active,
+  .bot-roster-row.active,
+  .goal-banner,
+  .kanban-col,
+  .task-card,
+  .debate-msg,
+  .subview-tabs,
+  .browser-tab.active,
+  .delivery-card,
+  .chat-thinking-row,
+  .chat-memory-badge,
+  .chat-thought-pill
+) {
+  background: var(--studio-panel);
+  border-color: var(--border-hairline);
+}
+
+[data-theme="vanta"] :is(
+  .drawer-item.active,
+  .drawer-thread-item.active,
+  .bot-roster-row.active,
+  .browser-tab.active
+) {
+  background: var(--studio-selected);
+  border-color: var(--border-strong);
+}
+
+[data-theme="vanta"] :is(
+  .drawer-item:hover,
+  .drawer-thread-item:hover,
+  .bot-roster-row:hover,
+  .browser-tab:hover,
+  .rail-mode-btn:hover,
+  .rail-util-btn:hover
+) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+[data-theme="vanta"] .drawer-item,
+[data-theme="vanta"] .drawer-thread-item,
+[data-theme="vanta"] .browser-tab {
+  border-color: transparent;
+}
+
+[data-theme="vanta"] .pc-card,
+[data-theme="vanta"] .pc-diff-tray {
+  background: var(--studio-panel);
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+
+[data-theme="vanta"] .chat-root .pc-card {
+  background: var(--studio-panel);
+  border-color: var(--border-strong);
+}
+
+[data-theme="vanta"] .pc-card:focus-within {
+  border-color: var(--accent-orange-border);
+  box-shadow:
+    0 0 0 1px var(--accent-orange-soft),
+    0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* Floating overlays/popovers/modals only: subtle translucent surface */
+[data-theme="vanta"] .pc-pop,
+[data-theme="vanta"] .palette-card,
+[data-theme="vanta"] .modal-card,
+[data-theme="vanta"] .escalation-inbox {
+  background: rgba(12, 12, 16, 0.94);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+[data-theme="vanta"] .pc-model-btn,
+[data-theme="vanta"] .pc-btn,
+[data-theme="vanta"] .pc-context-ring,
+[data-theme="vanta"] .pc-diff-btn,
+[data-theme="vanta"] .btn:not(.primary):not(.accent):not(.danger):not(.ghost):not(.active-outline),
+[data-theme="vanta"] .pc-model-search,
+[data-theme="vanta"] .field-input,
+[data-theme="vanta"] .field-textarea {
+  background: var(--bg-surface-subtle);
+  border-color: var(--border-hairline);
+}
+
+[data-theme="vanta"] .pc-model-btn:hover:not(:disabled),
+[data-theme="vanta"] .pc-btn:hover:not(:disabled),
+[data-theme="vanta"] .btn:not(.primary):not(.accent):not(.danger):not(.ghost):not(.active-outline):hover:not(:disabled),
+[data-theme="vanta"] .pc-model-search:focus,
+[data-theme="vanta"] .field-input:focus,
+[data-theme="vanta"] .field-textarea:focus {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+[data-theme="vanta"] .chat-root .chat-prose-assistant.role-orchestrator,
+[data-theme="vanta"] .chat-root :is(.inline-preview-card, .delivery-card),
+[data-theme="vanta"] .bcs-root .bcs-artifact {
+  background: var(--studio-message);
+  border: 1px solid var(--border-hairline);
+  box-shadow: none;
+}
+
+[data-theme="vanta"] .bcs-bubble.bot,
+[data-theme="vanta"] .chat-bubble-human {
+  box-shadow: none;
+}
+
+[data-theme="vanta"] .bot-roster-row {
+  margin-bottom: 2px;
+}
+
+[data-theme="vanta"] .modal-backdrop {
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+[data-theme="vanta"] .pc-model-option.on,
+[data-theme="vanta"] .pc-pop-item.on,
+[data-theme="vanta"] .palette-item.selected {
+  background: var(--studio-selected);
+  box-shadow: inset 2px 0 0 var(--accent-orange);
+}
+
+[data-theme="vanta"] .pc-model-provider-head {
+  background: rgba(12, 12, 16, 0.96);
+}

@@ -15,13 +15,14 @@ import {
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import type { StateDatabase } from "../db/database";
 import { computeWorkspaceGitDiff } from "../git/worktrees";
-import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
+
 import type { AcpSubprocessRuntime } from "../runtimes/acpSubprocessRuntime";
 import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, ResolvedRoute, RuntimeSessionHandle, RuntimeSessionSpec } from "../runtimes/types";
+import { expectDefined } from "../utils/assertions";
 
 /**
  * Independent Verifier (Phase 3).
@@ -202,12 +203,12 @@ function tryParseDirectArgv(cmd: string): string[] | null {
   let cur = "";
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < cmd.length; i++) {
-    const ch = cmd[i]!;
+    const ch = expectDefined(cmd[i]);
     if (quote) {
       if (ch === quote) {
         quote = null;
       } else if (ch === "\\" && quote === '"' && i + 1 < cmd.length && (cmd[i + 1] === '"' || cmd[i + 1] === "\\")) {
-        cur += cmd[i + 1]!;
+        cur += expectDefined(cmd[i + 1]);
         i += 1;
       } else {
         cur += ch;
@@ -534,7 +535,6 @@ export class IndependentVerifier {
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
     private readonly db: StateDatabase,
-    private readonly memory: LocalSuperHermesMemory,
     private readonly router: ModelRouter,
     private readonly nativeRuntime: NativeHttpRuntime,
     private readonly acpRuntime: AcpSubprocessRuntime,
@@ -830,6 +830,7 @@ export class IndependentVerifier {
     const candidates = new Set<string>([
       ...(annotation?.targetType === "doc" && annPathNorm ? [annPathNorm] : []),
       ...specDocPaths,
+      ...handoffChangedFiles,
     ]);
     if (handoffRelNorm) candidates.delete(handoffRelNorm);
     if (handoffJsonNorm) candidates.delete(handoffJsonNorm);

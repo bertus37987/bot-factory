@@ -279,7 +279,7 @@ function parseFlags(argv: string[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (!a.startsWith("--")) continue;
+    if (a === undefined || !a.startsWith("--")) continue;
     const eq = a.indexOf("=");
     if (eq !== -1) {
       out[a.slice(2, eq)] = a.slice(eq + 1);
@@ -297,9 +297,9 @@ export function resolveConfig(argv: string[], env: Record<string, string | undef
   const flags = parseFlags(argv);
   return {
     daemonUrl: flags["daemon-url"] || env.BOT_FACTORY_DAEMON_URL || DEFAULT_DAEMON_URL,
-    token: flags["token"] || env.BOT_FACTORY_TOKEN || "",
-    projectId: flags["project"] || env.BOT_FACTORY_PROJECT_ID || "",
-    agentId: flags["agent"] || env.BOT_FACTORY_AGENT_ID || "",
+    token: flags.token || env.BOT_FACTORY_TOKEN || "",
+    projectId: flags.project || env.BOT_FACTORY_PROJECT_ID || "",
+    agentId: flags.agent || env.BOT_FACTORY_AGENT_ID || "",
   };
 }
 
@@ -480,7 +480,7 @@ export function startStdioLoop(callTool: CallToolFn, opts?: { exitOnEnd?: boolea
     const task = handleMcpJsonRpcRequest(req, callTool)
       .then((resp) => {
         if (resp !== null) {
-          process.stdout.write(JSON.stringify(resp) + "\n");
+          process.stdout.write(`${JSON.stringify(resp)}\n`);
         }
       })
       .catch((err: unknown) => {

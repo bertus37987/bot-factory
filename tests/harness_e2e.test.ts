@@ -7,6 +7,7 @@ import { captureCheckpoint, createBotWorktree, restoreCheckpoint } from "../apps
 import { resolveSafeProjectFile } from "../apps/daemon/src/rpc/server";
 import { buildMinimalAcpEnv, resolveAcpPermission } from "../apps/daemon/src/runtimes/acpSubprocessRuntime";
 import { resolveSafeWorktreePath } from "../apps/daemon/src/runtimes/nativeHttpRuntime";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -118,7 +119,7 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
     expect(kinds.has("image")).toBe(true);
     expect(kinds.has("model_3d")).toBe(true);
 
-    const glbEntry = previews.artifacts.find((a) => a.kind === "model_3d")!;
+    const glbEntry = expectDefined(previews.artifacts.find((a) => a.kind === "model_3d"));
     const glbBytes = readFileSync(join(created.project.rootPath, glbEntry.relativePath));
     expect(glbBytes.subarray(0, 4).toString("ascii")).toBe("glTF");
 
@@ -150,7 +151,7 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ token: daemonToken }),
     });
-    const cookieVal = (authRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const cookieVal = expectDefined((authRes.headers.get("set-cookie") ?? "").split(";")[0]);
     const csrfPostRes = await fetch(`${app.url}/api/command`, {
       method: "POST",
       headers: {
@@ -219,12 +220,12 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
     runningApps.push(app);
 
     const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
-    const wsUrl = app.url.replace("http://", "ws://") + "/ws";
+    const wsUrl = `${app.url.replace("http://", "ws://")}/ws`;
     const chatClient = openAuthedWs(wsUrl, token);
     const botClient = openAuthedWs(wsUrl, token);
 
     const chatReceived: Array<{ topic: string; eventType?: string; kind: string }> = [];
-    const botReceived: Array<{ topic: string; eventType?: string; kind: string; data?: any }> = [];
+    const botReceived: Array<{ topic: string; eventType?: string; kind: string; data?: unknown }> = [];
 
     await Promise.all([
       new Promise<void>((res) => (chatClient.onopen = () => res())),
@@ -285,12 +286,12 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
     // Verify Fix-Task moved to in_review, Handoff file created, Annotation moved to resolved_pending_review
     const outbox = app.db.db.query("SELECT effect_type, status, last_error FROM outbox_effects").all();
     expect(outbox).toEqual([{ effect_type: "task.run", status: "done", last_error: null }]);
-    const updatedTask = app.db.getTask(annRes.fixTask.id)!;
+    const updatedTask = expectDefined(app.db.getTask(annRes.fixTask.id));
     expect(updatedTask.status).toBe("in_review");
     expect(updatedTask.handoffPath).toBeTruthy();
-    expect(existsSync(join(projRes.project.rootPath, updatedTask.handoffPath!))).toBe(true);
+    expect(existsSync(join(projRes.project.rootPath, expectDefined(updatedTask.handoffPath)))).toBe(true);
 
-    const updatedAnn = app.db.getAnnotation(annRes.annotation.id)!;
+    const updatedAnn = expectDefined(app.db.getAnnotation(annRes.annotation.id));
     expect(updatedAnn.status).toBe("resolved_pending_review");
 
     // Verify ZERO tool_call events ever leaked onto chat:meta!
@@ -318,8 +319,8 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
   it("handles crash recovery (retires previous-epoch effects, marks started admissions unknown) and FTS5 detach fallback", () => {
     const rootDir = makeTempRoot();
     const app1 = startBotFactoryDaemon({ rootDir, port: 0 });
-    const meta = app1.db.getAgent(app1.engine.metaAgentId)!;
-    const adm = app1.db.runAtomicWrite(() => app1.db.enqueueAdmission(meta.activeSessionId!, "in-flight turn"));
+    const meta = expectDefined(app1.db.getAgent(app1.engine.metaAgentId));
+    const adm = app1.db.runAtomicWrite(() => app1.db.enqueueAdmission(expectDefined(meta.activeSessionId), "in-flight turn"));
     app1.db.runAtomicWrite(() => app1.db.updateAdmissionStatus(adm.id, "started"));
     app1.db.runAtomicWrite(() => app1.db.enqueueOutboxEffect("meta.chat.turn", { text: "orphaned" }));
     const dbPath = join(rootDir, "system", "state.db");
@@ -337,7 +338,7 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
     expect(admRow.status).toBe("unknown");
 
     // New admission MUST be blocked until unknown admission is explicitly resolved!
-    expect(() => app2.db.enqueueAdmission(meta.activeSessionId!, "follower")).toThrow("session_blocked_by_unknown_admission");
+    expect(() => app2.db.enqueueAdmission(expectDefined(meta.activeSessionId), "follower")).toThrow("session_blocked_by_unknown_admission");
 
     // Wrong generation fails with stale_generation; matching generation resolves cleanly via production RPC command
     expect(() =>
@@ -354,7 +355,7 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
       admissionId: adm.id,
       expectedGeneration: admRow.execution_generation,
     });
-    expect(() => app2.db.enqueueAdmission(meta.activeSessionId!, "follower")).not.toThrow();
+    expect(() => app2.db.enqueueAdmission(expectDefined(meta.activeSessionId), "follower")).not.toThrow();
 
     // Detach FTS5 triggers -> search gracefully falls back to LIKE without crashing
     app2.db.detachFtsTriggers();
@@ -482,10 +483,10 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
 
     // Set a PID on peerB, then hard-stop -> PID must be cleared to null and dispatch refused
     app.db.runAtomicWrite(() => app.db.updateAgentStatus(peerB.id, "working", { pid: 42424 }));
-    expect(app.db.getAgent(peerB.id)!.pid).toBe(42424);
+    expect(expectDefined(app.db.getAgent(peerB.id)).pid).toBe(42424);
     app.engine.executeCommand({ commandId: "cmd_stop_b", type: "bot.stop", agentId: peerB.id });
-    expect(app.db.getAgent(peerB.id)!.status).toBe("stopped");
-    expect(app.db.getAgent(peerB.id)!.pid).toBeNull();
+    expect(expectDefined(app.db.getAgent(peerB.id)).status).toBe("stopped");
+    expect(expectDefined(app.db.getAgent(peerB.id)).pid).toBeNull();
 
     const taskB = (
       app.engine.executeCommand({
@@ -572,7 +573,7 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
     expect(app.server.getSubscriberCount("chat:meta")).toBe(0);
 
     // 7. Stale lock recovery: after clean stop, writing a dead PID lock file still lets a new daemon boot
-    runningApps.pop()!.stop();
+    expectDefined(runningApps.pop()).stop();
     writeFileSync(`${dbPath}.writer.lock`, JSON.stringify({ pid: 999999, startedAt: Date.now() }), "utf8");
     const appRecovered = startBotFactoryDaemon({ rootDir, dbPath, port: 0 });
     runningApps.push(appRecovered);

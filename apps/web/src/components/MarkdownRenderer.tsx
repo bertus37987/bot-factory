@@ -51,8 +51,9 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       );
     } else if (token.startsWith("[")) {
       const linkMatch = /^\[([^\]]+)\]\((.+)\)$/.exec(token);
-      if (linkMatch && isSafeLink(linkMatch[2]!)) {
-        const href = linkMatch[2]!.trim();
+      const rawHref: string | undefined = linkMatch?.[2];
+      if (linkMatch && rawHref !== undefined && isSafeLink(rawHref)) {
+        const href = rawHref.trim();
         const isInternal = href.startsWith("/") || href.startsWith("#");
         out.push(
           <a
@@ -106,13 +107,21 @@ function isTableDivider(line: string): boolean {
   return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
 }
 
+function lineAt(lines: string[], index: number): string | undefined {
+  return index >= 0 && index < lines.length ? lines[index] : undefined;
+}
+
 function parseMarkdown(source: string): MdBlock[] {
   const lines = source.replace(/\r\n/g, "\n").split("\n");
   const blocks: MdBlock[] = [];
   let i = 0;
 
   while (i < lines.length) {
-    const line = lines[i]!;
+    const line = lineAt(lines, i);
+    if (line === undefined) {
+      i += 1;
+      continue;
+    }
     const trimmed = line.trim();
 
     if (!trimmed) {
@@ -122,13 +131,19 @@ function parseMarkdown(source: string): MdBlock[] {
 
     const fenceMatch = /^(`{3,})([^\s`]*)\s*$/.exec(trimmed);
     if (fenceMatch) {
-      const fence = fenceMatch[1]!;
+      const fence: string | undefined = fenceMatch[1];
+      if (!fence) {
+        i += 1;
+        continue;
+      }
       const lang = fenceMatch[2] ?? "";
       const closeRe = new RegExp(`^\`{${fence.length},}\\s*$`);
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !closeRe.test(lines[i]!.trim())) {
-        codeLines.push(lines[i]!);
+      while (i < lines.length) {
+        const codeLine = lineAt(lines, i);
+        if (codeLine === undefined || closeRe.test(codeLine.trim())) break;
+        codeLines.push(codeLine);
         i += 1;
       }
       if (i < lines.length) i += 1;
@@ -144,31 +159,41 @@ function parseMarkdown(source: string): MdBlock[] {
 
     const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
-      blocks.push({
-        kind: "heading",
-        level: headingMatch[1]!.length as 1 | 2 | 3 | 4,
-        text: headingMatch[2]!.trim(),
-      });
+      const headingMarks = headingMatch[1];
+      const headingText = headingMatch[2];
+      const level = headingMarks?.length;
+      if ((level === 1 || level === 2 || level === 3 || level === 4) && headingText !== undefined) {
+        blocks.push({
+          kind: "heading",
+          level,
+          text: headingText.trim(),
+        });
+      }
       i += 1;
       continue;
     }
 
     if (trimmed.startsWith(">")) {
       const quoteLines: string[] = [];
-      while (i < lines.length && lines[i]!.trim().startsWith(">")) {
-        quoteLines.push(lines[i]!.trim().replace(/^>\s?/, ""));
+      while (i < lines.length) {
+        const quoteLine = lineAt(lines, i);
+        if (quoteLine === undefined || !quoteLine.trim().startsWith(">")) break;
+        quoteLines.push(quoteLine.trim().replace(/^>\s?/, ""));
         i += 1;
       }
       blocks.push({ kind: "blockquote", lines: quoteLines });
       continue;
     }
 
-    if (line.includes("|") && i + 1 < lines.length && isTableDivider(lines[i + 1]!)) {
+    const dividerLine = lineAt(lines, i + 1);
+    if (line.includes("|") && dividerLine !== undefined && isTableDivider(dividerLine)) {
       const headers = splitTableRow(line);
       const rows: string[][] = [];
       i += 2;
-      while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim() !== "") {
-        rows.push(splitTableRow(lines[i]!));
+      while (i < lines.length) {
+        const rowLine = lineAt(lines, i);
+        if (rowLine === undefined || !rowLine.includes("|") || rowLine.trim() === "") break;
+        rows.push(splitTableRow(rowLine));
         i += 1;
       }
       blocks.push({ kind: "table", headers, rows });
@@ -181,13 +206,14 @@ function parseMarkdown(source: string): MdBlock[] {
       const ordered = Boolean(olMatch);
       const items: { text: string; checked?: boolean }[] = [];
       while (i < lines.length) {
-        const cur = lines[i]!;
+        const cur = lineAt(lines, i);
+        if (cur === undefined) break;
         const m = ordered ? /^\s*\d+\.\s+(.*)$/.exec(cur) : /^\s*[-*+]\s+(.*)$/.exec(cur);
         if (!m) break;
-        const body = m[1]!;
+        const body = m[1] ?? "";
         const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(body);
         if (!ordered && taskMatch) {
-          items.push({ checked: taskMatch[1]!.toLowerCase() === "x", text: taskMatch[2]! });
+          items.push({ checked: taskMatch[1]?.toLowerCase() === "x", text: taskMatch[2] ?? "" });
         } else {
           items.push({ text: body });
         }
@@ -199,8 +225,10 @@ function parseMarkdown(source: string): MdBlock[] {
 
     const paraLines: string[] = [];
     while (i < lines.length) {
-      const cur = lines[i]!;
+      const cur = lineAt(lines, i);
+      if (cur === undefined) break;
       const curTrim = cur.trim();
+      const nextLine = lineAt(lines, i + 1);
       if (
         !curTrim ||
         /^```/.test(curTrim) ||
@@ -209,7 +237,7 @@ function parseMarkdown(source: string): MdBlock[] {
         /^([-*_])\1{2,}\s*$/.test(curTrim) ||
         /^\s*[-*+]\s+/.test(cur) ||
         /^\s*\d+\.\s+/.test(cur) ||
-        (cur.includes("|") && i + 1 < lines.length && isTableDivider(lines[i + 1]!))
+        (cur.includes("|") && nextLine !== undefined && isTableDivider(nextLine))
       ) {
         break;
       }

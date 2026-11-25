@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -16,10 +17,10 @@ function makeTempRoot(): string {
 
 afterEach(() => {
   while (runningApps.length > 0) {
-    runningApps.pop()!.stop();
+    expectDefined(runningApps.pop()).stop();
   }
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
+    const dir = expectDefined(tempDirs.pop());
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {

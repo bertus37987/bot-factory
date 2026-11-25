@@ -22,6 +22,7 @@ import {
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { loadActivePluginBlocks } from "../phase3/selfMod";
 import type { ModelRouter } from "../runtimes/router";
+import { expectDefined } from "../utils/assertions";
 
 export interface SubagentEngineCallbacks {
   getQuietStatusProjection: () => QuietStatusProjection;
@@ -95,11 +96,18 @@ export class SubagentManager {
     return next;
   }
 
+  private evictSubagentMetadata(subagentId: string): void {
+    this.pendingTurns.delete(subagentId);
+    this.lastTurnErrors.delete(subagentId);
+    this.cachedDiffSummaries.delete(subagentId);
+    this.waiters.delete(subagentId);
+  }
+
   private assertOwnedSidekick(parentAgentId: string, subagentId: string): { parent: AgentRecord; subagent: AgentRecord } {
     const parent = this.db.getAgent(parentAgentId);
     if (!parent) throw new Error("agent_not_found");
     const subagent = this.db.getAgent(subagentId);
-    if (!subagent || subagent.scope !== "sidekick") {
+    if (subagent?.scope !== "sidekick") {
       throw new Error("subagent_not_found");
     }
     if (subagent.parentAgentId !== parent.id || subagent.projectId !== parent.projectId) {
@@ -111,7 +119,7 @@ export class SubagentManager {
   private getLatestAssistantOutput(subagentId: string): string | null {
     const items = this.db.listAgentTimeline(subagentId, 25);
     for (let i = items.length - 1; i >= 0; i -= 1) {
-      const item = items[i]!;
+      const item = expectDefined(items[i]);
       if (item.kind === "message" && item.role === "assistant") {
         return item.content;
       }
@@ -124,7 +132,7 @@ export class SubagentManager {
     if (cached) return cached;
     const items = this.db.listAgentTimeline(subagentId, 25);
     for (let i = items.length - 1; i >= 0; i -= 1) {
-      const item = items[i]!;
+      const item = expectDefined(items[i]);
       if (item.kind === "status" && /failed|error/i.test(item.title ?? "")) {
         return item.content;
       }
@@ -431,7 +439,7 @@ export class SubagentManager {
       }
 
       const parent = this.db.getAgent(payload.parentAgentId);
-      if (parent && parent.activeSessionId) {
+      if (parent?.activeSessionId) {
         const item: TimelineItem = {
           id: newId("msg"),
           agentId: parent.id,
@@ -504,6 +512,7 @@ export class SubagentManager {
     const isDone = (): boolean => {
       const cur = this.db.getAgent(subagentId);
       if (!cur) return true;
+      if (cur.status === "stopped") return true;
       return cur.status !== "working" && (this.pendingTurns.get(subagentId) ?? 0) === 0;
     };
 
@@ -659,7 +668,6 @@ export class SubagentManager {
       if (process.platform === "win32" && subagent.pid) {
         await new Promise((r) => setTimeout(r, 50));
       }
-      this.pendingTurns.delete(subagent.id);
       try {
         await cleanupSubagentWorktree({
           repoPath: project.repoPath,
@@ -720,6 +728,7 @@ export class SubagentManager {
       this.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", this.callbacks.getProjectBoardSnapshot(project.id));
       this.core.emitDirectEvent("global:status", "status.updated", this.callbacks.getQuietStatusProjection());
       this.notifyWaiters(subagent.id);
+      this.evictSubagentMetadata(subagent.id);
     } else if (parent.activeSessionId) {
       const errItem: TimelineItem = {
         id: newId("msg"),
@@ -766,7 +775,6 @@ export class SubagentManager {
     reason: string,
   ): Promise<void> {
     this.callbacks.revokeMcpTokensForAgent(subagent.id);
-    this.pendingTurns.delete(subagent.id);
     await this.callbacks.abortAndCloseAgentSession(subagent, "hard_stop");
     if (process.platform === "win32" && subagent.pid) {
       await new Promise((r) => setTimeout(r, 50));
@@ -817,5 +825,6 @@ export class SubagentManager {
     }
     this.core.emitDirectEvent("global:status", "status.updated", this.callbacks.getQuietStatusProjection());
     this.notifyWaiters(subagent.id);
+    this.evictSubagentMetadata(subagent.id);
   }
 }

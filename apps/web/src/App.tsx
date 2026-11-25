@@ -2,20 +2,17 @@ import {
   Bell,
   ChevronDown,
   ChevronRight,
-  Folder,
   FolderPlus,
   GitBranch,
   Kanban,
   Layers,
-  Lock,
   PanelLeftOpen,
   Plus,
-  Search,
   WifiOff,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentRecord, ArtifactEntry, RepoFileEntry } from "@bot-factory/shared";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ArtifactEntry } from "@bot-factory/shared";
 import { BotsTab, type BotsSubView } from "./bots/BotsTab";
 import { TeamSwitcher } from "./bots/TeamSwitcher";
 import { BrowserWorkspaceShell } from "./browser/BrowserWorkspaceShell";
@@ -23,104 +20,47 @@ import { InAppBrowser, type BrowserTab, type BrowserTabKind } from "./browser/In
 import type { AttachmentDestination, BrowserDockMode, ComposerAttachment } from "./browser/types";
 import { ChatTab } from "./chat/ChatTab";
 import { useBotFactory } from "./client/useBotFactory";
+import { AuthUnlockGate, HydrationShell } from "./AuthGate";
+import { DestinationRail } from "./DestinationRail";
 import { AgentProfile } from "./components/AgentProfile";
 import { BotAvatar, GroupAvatarCluster, JobTitlePill, resolveBotRole } from "./components/BotAvatars";
 import {
-  AgentChatApertureIcon,
-  BotsLatticeIcon,
-  BrowserPaneIcon,
-  CodeTabIcon,
-  InboxSignalIcon,
-  MemoryCoreIcon,
-  SearchApertureIcon,
-  SettingsFactoryIcon,
-  ThemeEclipseIcon,
   Cube3DTabIcon,
   DiffBranchIcon,
   DocTabIcon,
   ImageTabIcon,
 } from "./components/BotFactoryIcons";
-import { BotThinkingOrb } from "./components/BotThinkingOrb";
-import { ModalDialog } from "./components/ModalDialog";
+import { CommandPalette, type PaletteEntry } from "./components/CommandPalette";
 import type { AutonomyLevel, ModelTargetSelection } from "./components/PrecisionComposer";
 import type { ReasoningEffort } from "./components/ReasoningEffortSlider";
 import { ResizeSplitter } from "./components/ResizeSplitter";
+import { ToastStack, type ToastItem } from "./components/ToastStack";
+import {
+  artifactKindToTabKind,
+  clampDrawerWidth,
+  LS_BROWSER_DOCK,
+  LS_DRAWER_W,
+  LS_THEME,
+  makeTabId,
+  readStoredDockMode,
+  readStoredNumber,
+  readStoredTheme,
+  writeStoredNumber,
+  type ThemeMode,
+} from "./appUtils";
 import { BotSpawnModal } from "./studio/BotSpawnModal";
 import { EscalationInbox } from "./studio/EscalationInbox";
-import { MemoryL1Studio } from "./studio/MemoryL1Studio";
 import { ProjectModal } from "./studio/ProjectModal";
-import { SettingsView } from "./studio/SettingsView";
 
-type ThemeMode = "vanta" | "light";
-
-const LS_THEME = "bf_theme";
-const LS_DRAWER_W = "bf_drawer_w";
-const LS_BROWSER_DOCK = "bf_browser_dock";
-
-function readStoredTheme(): ThemeMode {
-  try {
-    const raw = localStorage.getItem(LS_THEME);
-    return raw === "light" ? "light" : "vanta";
-  } catch {
-    return "vanta";
-  }
-}
-
-function readStoredNumber(key: string, fallback: number): number {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeStoredNumber(key: string, value: number): void {
-  try {
-    localStorage.setItem(key, String(Math.round(value)));
-  } catch {
-    // Ignore storage write errors.
-  }
-}
-
-function readStoredDockMode(): BrowserDockMode {
-  try {
-    const raw = localStorage.getItem(LS_BROWSER_DOCK);
-    if (raw === "right" || raw === "bottom" || raw === "float") return raw;
-    return "right";
-  } catch {
-    return "right";
-  }
-}
-
-const clampDrawerWidth = (w: number) => Math.max(180, Math.min(420, Math.round(w)));
+const SettingsView = lazy(() =>
+  import("./studio/SettingsView").then((module) => ({ default: module.SettingsView })),
+);
+const MemoryL1Studio = lazy(() =>
+  import("./studio/MemoryL1Studio").then((module) => ({ default: module.MemoryL1Studio })),
+);
 
 if (typeof document !== "undefined") {
   document.documentElement.dataset.theme = readStoredTheme();
-}
-
-interface ToastItem {
-  id: string;
-  tone: "info" | "success" | "error";
-  message: string;
-}
-
-type PaletteEntry =
-  | { kind: "bot"; id: string; title: string; subtitle: string; agent: AgentRecord }
-  | { kind: "project"; id: string; title: string; subtitle: string; projectId: string }
-  | { kind: "artifact"; id: string; title: string; subtitle: string; projectId: string; artifact: ArtifactEntry }
-  | { kind: "file"; id: string; title: string; subtitle: string; projectId: string; file: RepoFileEntry };
-
-function artifactKindToTabKind(kind: ArtifactEntry["kind"]): BrowserTabKind {
-  if (kind === "image") return "image";
-  if (kind === "model_3d") return "model_3d";
-  return "doc";
-}
-
-function makeTabId(): string {
-  return `tab_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export function App() {
@@ -161,7 +101,6 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
-  const paletteInputRef = useRef<HTMLInputElement>(null);
 
   const [inboxOpen, setInboxOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
@@ -296,27 +235,30 @@ export function App() {
   }, [bf.lastMergeFailure, pushToast]);
 
   // Keep active project previews, board (for Main Agent verified merge CTA), and code context hydrated
+  const activeProjectId = activeProject?.id ?? null;
   useEffect(() => {
-    if (!activeProject) return;
-    const previewsTopic = `project:${activeProject.id}:previews` as const;
-    const boardTopic = `project:${activeProject.id}:board` as const;
+    if (!activeProjectId) return;
+    const previewsTopic = `project:${activeProjectId}:previews` as const;
+    const boardTopic = `project:${activeProjectId}:board` as const;
     bf.subscribe(previewsTopic);
     bf.subscribe(boardTopic);
-    void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
+    void bf.refreshProjectCodeContext(activeProjectId, activeCodeAgentId);
     return () => {
       bf.unsubscribe(previewsTopic);
       bf.unsubscribe(boardTopic);
     };
-  }, [activeProject?.id, activeCodeAgentId, bf.subscribe, bf.unsubscribe, bf.refreshProjectCodeContext]);
+  }, [activeProjectId, activeCodeAgentId, bf.subscribe, bf.unsubscribe, bf.refreshProjectCodeContext]);
 
   // Keep BotsTab subscriptions active while the Bots world is mounted.
   const botsVisible = world === "bots";
   const projectAgentIdsKey = projectAgents.map((a) => a.id).join(",");
   useEffect(() => {
-    if (!botsVisible || !activeProject) return;
-    const debatesTopic = `project:${activeProject.id}:debates` as const;
+    if (!botsVisible || !activeProjectId) return;
+    const debatesTopic = `project:${activeProjectId}:debates` as const;
     const selfModTopic = "global:selfmod" as const;
-    const timelineTopics = projectAgents.map((a) => `bot:${a.id}:timeline` as const);
+    const timelineTopics = projectAgentIdsKey
+      ? projectAgentIdsKey.split(",").map((agentId) => `bot:${agentId}:timeline` as const)
+      : [];
     bf.subscribe(debatesTopic);
     bf.subscribe(selfModTopic);
     for (const topic of timelineTopics) {
@@ -329,7 +271,7 @@ export function App() {
         bf.unsubscribe(topic);
       }
     };
-  }, [botsVisible, activeProject?.id, projectAgentIdsKey, bf.subscribe, bf.unsubscribe]);
+  }, [botsVisible, activeProjectId, projectAgentIdsKey, bf.subscribe, bf.unsubscribe]);
 
   // Responsive <1000px drawer auto-collapse
   useEffect(() => {
@@ -391,8 +333,9 @@ export function App() {
         setActiveTabIdByProject((prev) => {
           const updated = { ...prev };
           if (updated[targetTab.projectId] === tabId) {
-            if (remainingForProject.length > 0) {
-              updated[targetTab.projectId] = remainingForProject[remainingForProject.length - 1]!.id;
+            const nextActiveTab = remainingForProject[remainingForProject.length - 1];
+            if (nextActiveTab !== undefined) {
+              updated[targetTab.projectId] = nextActiveTab.id;
             } else {
               delete updated[targetTab.projectId];
             }
@@ -748,212 +691,70 @@ export function App() {
 
   if (bf.authRequired) {
     return (
-      <div className="auth-gate-backdrop">
-        <div className="auth-gate-card" role="dialog" aria-label="Unlock Bot-Factory Studio">
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <BotAvatar role="orchestrator" size={40} />
-            <div>
-              <h1 style={{ margin: 0, fontSize: "var(--text-lg)", fontWeight: 600 }}>
-                Unlock Bot-Factory Studio
-              </h1>
-              <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
-                Local loopback authentication required (127.0.0.1)
-              </div>
-            </div>
-          </div>
-          <p style={{ margin: 0, fontSize: "var(--text-xs)", color: "var(--ink-secondary)", lineHeight: 1.5 }}>
-            Paste your session token from <code className="md-inline-code">~/bot-factory/system/.daemon-token</code>{" "}
-            or launch via <code className="md-inline-code">bun run dev</code> to authenticate automatically.
-          </p>
-          {unlockError && <div className="inline-error">{unlockError}</div>}
-          <form
-            className="auth-gate-form"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (unlockBusy) return;
-              setUnlockBusy(true);
-              setUnlockError(null);
-              try {
-                await bf.unlockWithToken(unlockToken);
-                setUnlockToken("");
-              } catch (err) {
-                setUnlockError(err instanceof Error ? err.message : String(err));
-              } finally {
-                setUnlockBusy(false);
-              }
-            }}
-          >
-            <input
-              type="password"
-              className="field-input"
-              placeholder="bf_…"
-              autoFocus
-              value={unlockToken}
-              onChange={(e) => setUnlockToken(e.target.value)}
-            />
-            <button type="submit" className="btn primary" disabled={unlockBusy || !unlockToken.trim()}>
-              <Lock size={13} strokeWidth={1.7} />
-              <span>{unlockBusy ? "Unlocking…" : "Unlock Studio"}</span>
-            </button>
-          </form>
-        </div>
-      </div>
+      <AuthUnlockGate
+        unlockToken={unlockToken}
+        unlockBusy={unlockBusy}
+        unlockError={unlockError}
+        onTokenChange={setUnlockToken}
+        onBusyChange={setUnlockBusy}
+        onErrorChange={setUnlockError}
+        onUnlock={bf.unlockWithToken}
+      />
     );
   }
 
   if (!bf.hydrated) {
-    return (
-      <div className="app-shell-v3">
-        <div className="hydration-shell">
-          <BotThinkingOrb activity="connecting" size={32} label="Connecting to local daemon…" />
-          <div style={{ fontWeight: 500, color: "var(--ink-primary)" }}>
-            Connecting to Bot-Factory Daemon…
-          </div>
-          <div className="skeleton-stack" aria-hidden="true">
-            <div className="skeleton-bar" style={{ width: "86%" }} />
-            <div className="skeleton-bar" style={{ width: "68%" }} />
-            <div className="skeleton-bar" style={{ width: "74%" }} />
-          </div>
-        </div>
-      </div>
-    );
+    return <HydrationShell />;
   }
 
   return (
     <div className={`app-shell-v3${world === "bots" ? " bots-inbox-active" : ""}${browserOpen ? " workspace-browser-open" : ""}`}>
       {/* Destination Rail */}
-      <nav className="icon-rail" aria-label="Primary navigation">
-        <div className="icon-rail-top">
-          <button
-            type="button"
-            className={`rail-mode-btn ${world === "chat" ? "active" : ""}`}
-            onClick={() => {
-              setWorld("chat");
-              exitBrowserFullscreen();
-              setDrawerOpen(true);
-            }}
-            title="Main Agent (Ctrl+E)"
-            aria-label="Main Agent"
-            aria-current={world === "chat" ? "page" : undefined}
-          >
-            <AgentChatApertureIcon size={17} />
-            <span className="rail-label">Main</span>
-          </button>
-
-          <button
-            type="button"
-            className={`rail-mode-btn ${world === "bots" && botsSubView !== "board" ? "active" : ""}`}
-            onClick={() => {
-              // Only default to the group chat when entering Teams from elsewhere; re-clicking the rail
-              // while already in Teams must not discard Board / Checkpoints / Self-Mod / bot views.
-              if (world !== "bots") handleSelectSubView("chat_group");
-              setWorld("bots");
-              exitBrowserFullscreen();
-              setDrawerOpen(true);
-            }}
-            title="Engineering Teams (Ctrl+E)"
-            aria-label="Engineering Teams"
-            aria-current={world === "bots" && botsSubView !== "board" ? "page" : undefined}
-          >
-            <BotsLatticeIcon size={17} />
-            <span className="rail-label">Teams</span>
-            {bf.quietStatus.runningBots > 0 && <span className="rail-badge">{bf.quietStatus.runningBots}</span>}
-          </button>
-
-
-          <button
-            type="button"
-            className={`rail-util-btn ${browserOpen ? "active" : ""}`}
-            onClick={toggleBrowserSidebar}
-            title="In-App Browser"
-            aria-label="Browser"
-            aria-pressed={browserOpen}
-          >
-            <BrowserPaneIcon size={15} />
-            <span className="rail-label">Browser</span>
-          </button>
-
-          <div className="rail-divider" />
-
-          <button
-            type="button"
-            className="rail-util-btn"
-            onClick={() => {
-              setPaletteOpen(true);
-              setPaletteQuery("");
-              setPaletteIndex(0);
-            }}
-            title="Quick Jump (Ctrl+K)"
-            aria-label="Quick Jump"
-          >
-            <SearchApertureIcon size={16} />
-            <span className="rail-label">Search</span>
-          </button>
-
-          <button
-            type="button"
-            data-inbox-trigger="true"
-            className={`rail-util-btn ${inboxOpen ? "active" : ""}`}
-            onClick={() => setInboxOpen((o) => !o)}
-            title="Escalation Inbox"
-            aria-label="Escalation Inbox"
-            aria-pressed={inboxOpen}
-          >
-            <InboxSignalIcon size={16} />
-            <span className="rail-label">Inbox</span>
-            {inboxAlertCount > 0 && (
-              <span className={`rail-badge ${bf.pendingPermissions.length > 0 ? "danger" : ""}`}>
-                {inboxAlertCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`rail-util-btn ${memoryStudioOpen ? "active" : ""}`}
-            onClick={() => {
-              setMemoryStudioOpen(true);
-              void bf.fetchMemoryStudio(activeProject?.id).catch((err) => {
-                pushToast(err instanceof Error ? err.message : String(err), "error");
-              });
-            }}
-            title="Memory Studio"
-            aria-label="Memory Studio"
-          >
-            <MemoryCoreIcon size={16} />
-            <span className="rail-label">Memory</span>
-          </button>
-        </div>
-
-        <div className="icon-rail-bottom">
-          <button
-            type="button"
-            className={`rail-util-btn ${settingsOpen ? "active" : ""}`}
-            onClick={() => {
-              setSettingsOpen(true);
-              void bf.fetchConfigAndSecrets().catch((err) => {
-                pushToast(err instanceof Error ? err.message : String(err), "error");
-              });
-            }}
-            title="Settings & BYOS Keys"
-            aria-label="Settings"
-          >
-            <SettingsFactoryIcon size={16} />
-            <span className="rail-label">Settings</span>
-          </button>
-          <button
-            type="button"
-            data-testid="theme-toggle-btn"
-            className="rail-util-btn"
-            onClick={() => setTheme((t) => (t === "vanta" ? "light" : "vanta"))}
-            title={theme === "vanta" ? "Switch to Light Mode" : "Switch to Vanta Black"}
-            aria-label={theme === "vanta" ? "Switch to Light theme" : "Switch to Vanta Black theme"}
-          >
-            <ThemeEclipseIcon size={16} />
-            <span className="rail-label">Theme</span>
-          </button>
-        </div>
-      </nav>
+      <DestinationRail
+        world={world}
+        botsSubView={botsSubView}
+        browserOpen={browserOpen}
+        inboxOpen={inboxOpen}
+        memoryStudioOpen={memoryStudioOpen}
+        settingsOpen={settingsOpen}
+        theme={theme}
+        runningBots={bf.quietStatus.runningBots}
+        inboxAlertCount={inboxAlertCount}
+        permissionsPending={bf.pendingPermissions.length > 0}
+        onOpenMain={() => {
+          setWorld("chat");
+          exitBrowserFullscreen();
+          setDrawerOpen(true);
+        }}
+        onOpenTeams={() => {
+          // Only default to the group chat when entering Teams from elsewhere; re-clicking the rail
+          // while already in Teams must not discard Board / Checkpoints / Self-Mod / bot views.
+          if (world !== "bots") handleSelectSubView("chat_group");
+          setWorld("bots");
+          exitBrowserFullscreen();
+          setDrawerOpen(true);
+        }}
+        onToggleBrowser={toggleBrowserSidebar}
+        onOpenPalette={() => {
+          setPaletteOpen(true);
+          setPaletteQuery("");
+          setPaletteIndex(0);
+        }}
+        onToggleInbox={() => setInboxOpen((o) => !o)}
+        onOpenMemoryStudio={() => {
+          setMemoryStudioOpen(true);
+          void bf.fetchMemoryStudio(activeProject?.id).catch((err) => {
+            pushToast(err instanceof Error ? err.message : String(err), "error");
+          });
+        }}
+        onOpenSettings={() => {
+          setSettingsOpen(true);
+          void bf.fetchConfigAndSecrets().catch((err) => {
+            pushToast(err instanceof Error ? err.message : String(err), "error");
+          });
+        }}
+        onToggleTheme={() => setTheme((t) => (t === "vanta" ? "light" : "vanta"))}
+      />
 
       {/* Secondary Resizable & Collapsible Contextual Drawer */}
       {drawerOpen && (
@@ -1646,136 +1447,57 @@ export function App() {
         }}
       />
 
-      <SettingsView
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        config={bf.configData}
-        projects={bf.projects}
-        activeProject={activeProject}
-        providers={bf.providers}
-        secretsPresence={bf.secretsPresence}
-        onRefresh={bf.fetchConfigAndSecrets}
-        onSaveSecret={bf.saveSecret}
-        onDeleteSecret={bf.deleteSecret}
-        onTestProvider={bf.testProviderConnection}
-        onSendCommand={bf.sendCommand}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsView
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            config={bf.configData}
+            projects={bf.projects}
+            activeProject={activeProject}
+            providers={bf.providers}
+            secretsPresence={bf.secretsPresence}
+            onRefresh={bf.fetchConfigAndSecrets}
+            onSaveSecret={bf.saveSecret}
+            onDeleteSecret={bf.deleteSecret}
+            onTestProvider={bf.testProviderConnection}
+            onSendCommand={bf.sendCommand}
+          />
+        </Suspense>
+      )}
 
-      <MemoryL1Studio
-        open={memoryStudioOpen}
-        onClose={() => setMemoryStudioOpen(false)}
-        projects={bf.projects}
-        activeProject={activeProject}
-        l1Memory={bf.l1Memory}
-        l2Facts={bf.l2Facts}
-        onRefreshMemory={bf.fetchMemoryStudio}
-        onSendCommand={bf.sendCommand}
-      />
+      {memoryStudioOpen && (
+        <Suspense fallback={null}>
+          <MemoryL1Studio
+            open={memoryStudioOpen}
+            onClose={() => setMemoryStudioOpen(false)}
+            projects={bf.projects}
+            activeProject={activeProject}
+            l1Memory={bf.l1Memory}
+            l2Facts={bf.l2Facts}
+            onRefreshMemory={bf.fetchMemoryStudio}
+            onSendCommand={bf.sendCommand}
+          />
+        </Suspense>
+      )}
 
       {/* Ctrl+K Quick-Jump Command Palette */}
-      <ModalDialog
+      <CommandPalette
         open={paletteOpen}
+        query={paletteQuery}
+        selectedIndex={paletteIndex}
+        entries={paletteEntries}
         onClose={() => setPaletteOpen(false)}
-        ariaLabel="Quick Jump Palette"
-        className="palette-card"
-        initialFocusRef={paletteInputRef}
-      >
-        <div className="palette-search-row">
-          <Search size={14} strokeWidth={1.6} color="var(--ink-muted)" />
-          <input
-            ref={paletteInputRef}
-            className="composer-input"
-            placeholder="Jump to bot, subagent, project, artifact, or repo file…"
-            aria-label="Search bots, projects, artifacts, and files"
-            value={paletteQuery}
-            onChange={(e) => {
-              setPaletteQuery(e.target.value);
-              setPaletteIndex(0);
-            }}
-            onKeyDown={(e) => {
-              if (paletteEntries.length === 0) return;
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setPaletteIndex((i) => (i + 1) % paletteEntries.length);
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setPaletteIndex((i) => (i - 1 + paletteEntries.length) % paletteEntries.length);
-              } else if (e.key === "Enter") {
-                e.preventDefault();
-                const picked = paletteEntries[paletteIndex] ?? paletteEntries[0];
-                if (picked) executePaletteEntry(picked);
-              }
-            }}
-          />
-          <span className="kbd-chip">Esc</span>
-        </div>
-        <div className="palette-list">
-          {paletteEntries.length === 0 && (
-            <div style={{ padding: "14px 10px", color: "var(--ink-muted)", fontSize: "var(--text-xs)" }}>
-              No matching projects, bots, artifacts, or files found.
-            </div>
-          )}
-          {paletteEntries.map((entry, idx) => {
-            const isSelected = idx === paletteIndex;
-            return (
-              <button
-                type="button"
-                key={entry.id}
-                className={`palette-item ${isSelected ? "selected" : ""}`}
-                onMouseEnter={() => setPaletteIndex(idx)}
-                onClick={() => executePaletteEntry(entry)}
-              >
-                <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-                  {entry.kind === "bot" ? (
-                    <BotAvatar
-                      role={resolveBotRole(entry.agent).role}
-                      size={24}
-                      active={entry.agent.status === "working"}
-                      agentStatus={entry.agent.status}
-                      seed={entry.agent.id}
-                    />
-                  ) : entry.kind === "project" ? (
-                    <Folder size={15} strokeWidth={1.6} color="var(--ink-muted)" />
-                  ) : entry.kind === "artifact" ? (
-                    entry.artifact.kind === "image" ? (
-                      <ImageTabIcon size={15} />
-                    ) : entry.artifact.kind === "model_3d" ? (
-                      <Cube3DTabIcon size={15} />
-                    ) : (
-                      <DocTabIcon size={15} />
-                    )
-                  ) : (
-                    <CodeTabIcon size={15} />
-                  )}
-                  <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {entry.title}
-                  </span>
-                </span>
-                <span className="mono-tag">{entry.subtitle}</span>
-              </button>
-            );
-          })}
-        </div>
-      </ModalDialog>
+        onQueryChange={(nextQuery) => {
+          setPaletteQuery(nextQuery);
+          setPaletteIndex(0);
+        }}
+        onSelectedIndexChange={setPaletteIndex}
+        onExecute={executePaletteEntry}
+      />
 
       {/* Unified Toast Stack */}
-      {toasts.length > 0 && (
-        <div className="toast-stack" aria-live="polite">
-          {toasts.map((toast) => (
-            <div key={toast.id} className={`toast-item ${toast.tone}`}>
-              <span>{toast.message}</span>
-              <button
-                type="button"
-                className="btn xs ghost"
-                onClick={() => dismissToast(toast.id)}
-                aria-label="Dismiss notification"
-              >
-                <X size={12} strokeWidth={1.6} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

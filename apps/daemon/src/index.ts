@@ -142,7 +142,7 @@ function createLlmDreamExtractor(params: {
     }
 
     const providerCfg = runtimeCfg.config.providers[route.provider];
-    if (!providerCfg || providerCfg.runtime !== "native_http") {
+    if (providerCfg?.runtime !== "native_http") {
       return defaultHeuristicDreamExtractor({ namespace, chunks, existingFacts });
     }
     if (providerCfg.apiKeyEnv && !runtimeCfg.secrets[providerCfg.apiKeyEnv]) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newId, type HubConfig, type TaskRecord, type VerificationReportRecord } from "@bot-factory/shared";
@@ -25,6 +25,7 @@ import {
 import { ModelRouter } from "../apps/daemon/src/runtimes/router";
 import type { NormalizedAgentEvent } from "../apps/daemon/src/runtimes/types";
 import { IndependentVerifier } from "../apps/daemon/src/phase3/verifier";
+import { expectDefined } from "../apps/daemon/src/utils/assertions";
 
 const tempDirs: string[] = [];
 const openDbs: StateDatabase[] = [];
@@ -37,6 +38,20 @@ function rememberEnv(key: string): void {
   if (!savedEnv.has(key)) {
     savedEnv.set(key, process.env[key]);
   }
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 3000, intervalMs = 15): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return;
+    if (performance.now() >= deadline) throw new Error("wait_until_timeout");
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+function cliProcessIsSettled(runtime: CliStreamRuntime, sessionId: string): boolean {
+  const internals = runtime as unknown as { sessions: Map<string, { proc: unknown | null }> };
+  return internals.sessions.get(sessionId)?.proc === null;
 }
 
 function makeTempDir(prefix = "bf-hu-"): string {
@@ -95,23 +110,23 @@ afterEach(() => {
   savedEnv.clear();
 
   while (runningApps.length > 0) {
-    runningApps.pop()!.stop();
+    expectDefined(runningApps.pop()).stop();
   }
   while (runtimesToClose.length > 0) {
-    runtimesToClose.pop()!.shutdownAllSync();
+    expectDefined(runtimesToClose.pop()).shutdownAllSync();
   }
   while (mockServers.length > 0) {
-    mockServers.pop()!.stop(true);
+    expectDefined(mockServers.pop()).stop(true);
   }
   while (openDbs.length > 0) {
     try {
-      openDbs.pop()!.close();
+      expectDefined(openDbs.pop()).close();
     } catch {
       // ignore close error
     }
   }
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
+    const dir = expectDefined(tempDirs.pop());
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -247,7 +262,7 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
 
     const activeHistory = db.listActiveSessionMessages(sessionId, 24);
     expect(activeHistory.length).toBe(5);
-    expect(activeHistory[0]!.title).toBe("Compaction Gen #2");
+    expect(expectDefined(activeHistory[0]).title).toBe("Compaction Gen #2");
     expect(activeHistory.slice(1).map((m) => m.content)).toEqual([
       "Conversation turn 0",
       "Conversation turn 1",
@@ -259,7 +274,7 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
     const timeline = db.listAgentTimeline(agentId, 100);
     const upsertedCompleted = timeline.filter((m) => m.toolCallId === "tc_0");
     expect(upsertedCompleted.length).toBe(1);
-    expect(upsertedCompleted[0]!.toolStatus).toBe("completed");
+    expect(expectDefined(upsertedCompleted[0]).toolStatus).toBe("completed");
   });
 
   it("maps Compaction Gen #N system summaries into Gemini, Anthropic, and OpenAI payloads without dropping them", async () => {
@@ -274,16 +289,16 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
 
     const gemContents = buildGeminiContents(history, "Confirm the invariant.");
     expect(gemContents.some((c) => c.role === "user" && JSON.stringify(c.parts).includes("SQLite WAL invariant"))).toBe(true);
-    expect(gemContents[0]!.role).toBe("user");
-    expect(gemContents[1]!.role).toBe("model");
+    expect(expectDefined(gemContents[0]).role).toBe("user");
+    expect(expectDefined(gemContents[1]).role).toBe("model");
 
     const antMsgs = buildAnthropicMessages(history, "Confirm the invariant.");
-    expect(antMsgs[0]!.role).toBe("user");
-    expect(String(antMsgs[0]!.content)).toContain("SQLite WAL invariant");
-    expect(antMsgs[1]!.role).toBe("assistant");
+    expect(expectDefined(antMsgs[0]).role).toBe("user");
+    expect(String(expectDefined(antMsgs[0]).content)).toContain("SQLite WAL invariant");
+    expect(expectDefined(antMsgs[1]).role).toBe("assistant");
 
     const oaiMsgs = buildOpenAiMessages("Frozen System", history, "Confirm the invariant.");
-    expect(oaiMsgs[0]!.role).toBe("system");
+    expect(expectDefined(oaiMsgs[0]).role).toBe("system");
     expect(oaiMsgs.slice(1).some((m) => m.role === "user" && String(m.content).includes("SQLite WAL invariant"))).toBe(true);
 
     // Live mock HTTP verification for Gemini + Anthropic prompt cache & compaction preservation
@@ -529,12 +544,12 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
     // 3rd identical call is blocked BEFORE executing onToolCall, then 4th request gets tool_choice: "none" and exits
     expect(oaiExecCount).toBe(2);
     expect(oaiStep).toBe(4);
-    const finalOaiReq = seenOaiBodies[3]!;
+    const finalOaiReq = expectDefined(seenOaiBodies[3]);
     expect(Array.isArray(finalOaiReq.tools)).toBe(true);
     expect(finalOaiReq.tool_choice).toBe("none");
 
     // Verify oversized tool output sent to LLM context was capped <= 12,000 chars while preserving head & tail
-    const toolContentInStep2 = String(seenOaiBodies[1]!.messages.find((m) => m.role === "tool")?.content ?? "");
+    const toolContentInStep2 = String(expectDefined(seenOaiBodies[1]).messages.find((m) => m.role === "tool")?.content ?? "");
     expect(toolContentInStep2.length).toBeLessThanOrEqual(12_000);
     expect(toolContentInStep2).toContain("HEAD_SENTINEL_");
     expect(toolContentInStep2).toContain("_TAIL_SENTINEL");
@@ -571,12 +586,12 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
     }
     expect(antExecCount).toBe(2);
     expect(antStep).toBe(4);
-    const step2AssistantBlocks = seenAntBodies[1]!.messages.find((m) => m.role === "assistant")?.content as Array<{
+    const step2AssistantBlocks = expectDefined(seenAntBodies[1]).messages.find((m) => m.role === "assistant")?.content as Array<{
       type: string;
     }>;
     expect(step2AssistantBlocks.some((b) => b.type === "thinking")).toBe(false);
-    expect(seenAntBodies[3]!.tools).toBeTruthy();
-    expect(seenAntBodies[3]!.tool_choice).toEqual({ type: "none" });
+    expect(expectDefined(seenAntBodies[3]).tools).toBeTruthy();
+    expect(expectDefined(seenAntBodies[3]).tool_choice).toEqual({ type: "none" });
     const antDone = antEvents.find((e) => e.type === "done") as { type: "done"; finalText: string };
     expect(antDone.finalText).toBe("Checking once.\n\nChecking twice.\n\nAnthropic wrapped up.");
   });
@@ -620,7 +635,6 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
     const scrubber = new SecretScrubber({});
     const core = new CommandCore(db);
     const router = new ModelRouter(loaded.config);
-    const memory = new LocalSuperHermesMemory(db, loaded.config, join(rootDir, "memory"), scrubber);
     const nativeRt = new NativeHttpRuntime(loaded.config, {}, scrubber);
     const acpRt = new AcpSubprocessRuntime(loaded.config, join(rootDir, "logs"), scrubber);
     runtimesToClose.push(nativeRt, acpRt);
@@ -682,11 +696,11 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
     };
     db.upsertTask(task);
 
-    const verifier = new IndependentVerifier(loaded, db, memory, router, nativeRt, acpRt, scrubber);
+    const verifier = new IndependentVerifier(loaded, db, router, nativeRt, acpRt, scrubber);
     const report = await verifier.verifyTask({ project, task });
 
     expect(report.verdict).toBe("fail");
-    const wtCheck = report.checks.find((c) => c.name === "worktree_evidence")!;
+    const wtCheck = expectDefined(report.checks.find((c) => c.name === "worktree_evidence"));
     expect(wtCheck.passed).toBe(true);
     // Committed branch file AND uncommitted worktree file BOTH visible!
     expect(wtCheck.detail).toContain("src/committed_feature.ts");
@@ -767,7 +781,7 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
         inboxNotices: [],
       }),
       getProjectBoardSnapshot: () => ({}),
-      spawnPeerBot: () => db.getAgent(peer2Id)!,
+      spawnPeerBot: () => expectDefined(db.getAgent(peer2Id)),
       dispatchTask: ({ taskId: tid }) => {
         dispatchedTasks.push(tid);
       },
@@ -780,7 +794,7 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
 
     // Retry attempt 1 receives full check diagnostics & preserves ORIGINAL_TASK_SPEC_HEAD
     autonomy.onVerificationCompleted(projectId, taskId, report);
-    const retriedTask = db.getTask(taskId)!;
+    const retriedTask = expectDefined(db.getTask(taskId));
     expect(retriedTask.autoRetryCount).toBe(1);
     expect(retriedTask.specMd.startsWith("ORIGINAL_TASK_SPEC_HEAD")).toBe(true);
     expect(retriedTask.specMd).toContain("cmd:custom_fail_tail");
@@ -790,10 +804,10 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
     db.upsertTask({ ...retriedTask, autoRetryCount: loaded.config.guardrails.maxTaskAutoRetries });
     db.updateAgentStatus(authorId, "error", { lastSummary: "Turn crashed" });
     autonomy.onPeerTaskFailed(projectId, taskId, "Fatal build error");
-    expect(db.getAgent(authorId)!.status).toBe("idle");
+    expect(expectDefined(db.getAgent(authorId)).status).toBe("idle");
 
     // Even though taskId exhausted and goal became blocked, Branch B passing MUST still dispatch Branch C!
-    db.upsertTask({ ...db.getTask(taskBId)!, status: "verified" });
+    db.upsertTask({ ...expectDefined(db.getTask(taskBId)), status: "verified" });
     const passReport: VerificationReportRecord = {
       ...report,
       id: newId("vr"),
@@ -926,16 +940,16 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
       }),
       getProjectBoardSnapshot: () => ({}),
       runAgentTurn: async (agentId) => {
-        const sub = db.getAgent(agentId)!;
+        const sub = expectDefined(db.getAgent(agentId));
         if (failNextSubTurn) {
           db.updateAgentStatus(agentId, "error", { lastSummary: "Subagent crashed cleanly" });
           return { ok: false, text: "", error: "simulated_subagent_boom" };
         }
-        writeFileSync(join(sub.worktreePath!, "src", "sub_added.ts"), "export const x = 42;\n", "utf8");
+        writeFileSync(join(expectDefined(sub.worktreePath), "src", "sub_added.ts"), "export const x = 42;\n", "utf8");
         db.appendMessage({
           id: newId("msg"),
           agentId,
-          sessionId: sub.activeSessionId!,
+          sessionId: expectDefined(sub.activeSessionId),
           seq: 0,
           kind: "message",
           role: "assistant",
@@ -1049,7 +1063,7 @@ process.stdin.on("end", () => {
     expect(t1.find((e) => e.type === "done")).toEqual({ type: "done", finalText: "Turn reply resume=false" });
     // Even immediately after turn.completed AND after subprocess exits, session MUST remain alive!
     expect(cliRt.isSessionAlive(handle.sessionId)).toBe(true);
-    await new Promise((r) => setTimeout(r, 150));
+    await waitUntil(() => cliProcessIsSettled(cliRt, handle.sessionId));
     expect(cliRt.isSessionAlive(handle.sessionId)).toBe(true);
 
     const t2: NormalizedAgentEvent[] = [];
@@ -1100,8 +1114,8 @@ process.stdin.on("end", () => {
     });
     await app.core.drainOutboxOnce();
 
-    // Wait briefly for Turn 1 subprocess exit to settle before sending Turn 2
-    await new Promise((r) => setTimeout(r, 150));
+    const firstSessionId = expectDefined(expectDefined(app.db.getAgent(agent.id)).activeSessionId);
+    await waitUntil(() => cliProcessIsSettled(app.cliStreamRuntime, firstSessionId));
 
     app.engine.executeCommand({
       commandId: "hu_msg_2",

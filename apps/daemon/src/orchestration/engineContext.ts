@@ -1,0 +1,126 @@
+import type {
+  AgentRecord,
+  AutonomyLevel,
+  HubConfig,
+  PermissionRequestRecord,
+  QuietStatusProjection,
+  ReasoningEffort,
+  RpcCommand,
+  SubscriptionTopic,
+} from "@bot-factory/shared";
+import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
+import type { CommandCore } from "../core/commandCore";
+import type { StateDatabase } from "../db/database";
+import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
+import type { SelfModManager } from "../phase3/selfMod";
+import type { IndependentVerifier } from "../phase3/verifier";
+import type { AcpSubprocessRuntime, PendingAcpPermissionRecord } from "../runtimes/acpSubprocessRuntime";
+import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
+import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
+import type { ModelRouter } from "../runtimes/router";
+import type { AgentRuntime, RuntimeSessionHandle } from "../runtimes/types";
+import type { AutonomyLoop } from "./autonomyLoop";
+import type { SubagentManager } from "./subagentManager";
+
+export interface RunAgentTurnOptions {
+  emitTopic: SubscriptionTopic;
+  namespace: string;
+  imageDataUrl?: string | null;
+  projectId?: string;
+  reasoningEffort?: ReasoningEffort;
+  autonomyLevel?: AutonomyLevel;
+}
+
+export interface RunAgentTurnResult {
+  ok: boolean;
+  text: string;
+  error?: string;
+  aborted?: boolean;
+}
+
+export interface RecordTurnFailureParams {
+  agentId: string;
+  projectId?: string;
+  emitTopic: SubscriptionTopic;
+  eventType: "chat.message" | "timeline.item";
+  itemKind: "message" | "status";
+  title: string;
+  error: string;
+  noticeLevel: "warn" | "action";
+  noticePrefix: string;
+}
+
+export interface ExecuteTaskMergeParams {
+  projectId: string;
+  taskId: string;
+  agentId: string | null;
+  worktreePath: string;
+  branch: string;
+  strategy: "squash" | "merge_commit";
+  commitMessage: string;
+}
+
+/**
+ * Internal operations surface shared by the extracted orchestration modules.
+ * The engine owns all state and constructs these callbacks once; extracted
+ * modules remain behavior-preserving implementations rather than parallel owners.
+ */
+export interface EngineOperations {
+  runtimeCfg: LoadedRuntimeConfig;
+  db: StateDatabase;
+  core: CommandCore;
+  memory: LocalSuperHermesMemory;
+  router: ModelRouter;
+  nativeRuntime: NativeHttpRuntime;
+  acpRuntime: AcpSubprocessRuntime;
+  cliRuntime?: CliStreamRuntime;
+  scrubber: SecretScrubber;
+  verifier: IndependentVerifier;
+  selfMod: SelfModManager;
+  subagentManager: SubagentManager;
+  autonomyLoop: AutonomyLoop;
+  metaAgentId: string;
+  sessionHandles: Map<string, RuntimeSessionHandle>;
+  agentTurnPrefs: Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>;
+  agentControlGen: Map<string, number>;
+
+  getBoundPort(): number | null;
+  getDaemonUrl(): string;
+  mintMcpToken(projectId: string, agentId: string, sessionId: string): string;
+  revokeMcpTokensForAgent(agentId: string): void;
+  getRuntime(kind: AgentRecord["runtimeType"]): AgentRuntime;
+  toPermissionRequestRecord(req: PendingAcpPermissionRecord): PermissionRequestRecord;
+  bumpActiveAgentTurns(agentId: string, delta: number): void;
+  evictAgentControlStateIfInactive(agentId: string): void;
+  abortAndCloseAgentSession(agent: AgentRecord, mode: "pause" | "hard_stop"): Promise<void>;
+
+  ensureMetaOrchestrator(): AgentRecord;
+  buildAgentSystemPrompt(
+    agent: Pick<AgentRecord, "scope" | "name" | "projectId" | "worktreePath" | "provider" | "model">,
+  ): { systemPrompt: string; hash: string };
+  buildConciseProjectSummary(projectId: string): string;
+  getScrubbedConfigSnapshot(): unknown;
+  getQuietStatusProjection(): QuietStatusProjection;
+  getProjectBoardSnapshot(projectId: string): unknown;
+
+  executeCommand(cmd: RpcCommand): unknown;
+  runAgentTurn(agentId: string, userText: string, opts: RunAgentTurnOptions): Promise<RunAgentTurnResult>;
+  recordTurnFailure(params: RecordTurnFailureParams): void;
+  cleanupUnusedWorktreeOnHardStop(agentId: string): Promise<void>;
+  executePeerTask(projectId: string, taskId: string, agentId: string): Promise<void>;
+  executeTaskVerification(projectId: string, taskId: string, checks?: string[]): Promise<void>;
+  executeDebatePmEscalation(projectId: string, debateId: string): Promise<void>;
+  executeSelfModVerification(proposalId: string): Promise<void>;
+  executeCheckpointRollback(projectId: string, agentId: string, currentCwd: string, checkpointId: string): Promise<void>;
+  executeTaskMerge(params: ExecuteTaskMergeParams): Promise<void>;
+
+  handleBotSpawn(cmd: Extract<RpcCommand, { type: "bot.spawn" }>): unknown;
+  handleDebatePost(cmd: Extract<RpcCommand, { type: "debate.post" }>): unknown;
+  findIdlePeerForRoute(
+    projectId: string,
+    intent: string,
+    route: { provider: string; model: string },
+  ): AgentRecord | undefined;
+  reloadConfig(newConfig: HubConfig): void;
+  reloadLiveConfigFromDisk(): void;
+}

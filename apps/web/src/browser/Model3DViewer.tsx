@@ -62,6 +62,40 @@ function computePresetPose(
   }
 }
 
+const MATERIAL_TEXTURE_KEYS = [
+  "map",
+  "normalMap",
+  "roughnessMap",
+  "metalnessMap",
+  "emissiveMap",
+  "aoMap",
+  "alphaMap",
+  "bumpMap",
+  "envMap",
+  "lightMap",
+  "displacementMap",
+  "specularMap",
+  "clearcoatMap",
+  "clearcoatNormalMap",
+  "clearcoatRoughnessMap",
+  "transmissionMap",
+  "thicknessMap",
+  "sheenColorMap",
+  "sheenRoughnessMap",
+  "iridescenceMap",
+  "iridescenceThicknessMap",
+] as const;
+
+function disposeMaterialTextures(material: THREE.Material): void {
+  const record = material as unknown as Record<string, unknown>;
+  for (const key of MATERIAL_TEXTURE_KEYS) {
+    const texture = record[key];
+    if (texture instanceof THREE.Texture) {
+      texture.dispose();
+    }
+  }
+}
+
 function disposeObjectTree(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -71,10 +105,13 @@ function disposeObjectTree(root: THREE.Object3D): void {
     const mat = mesh.material;
     if (Array.isArray(mat)) {
       for (const m of mat) {
-        if (m && typeof m.dispose === "function") m.dispose();
+        if (!m) continue;
+        disposeMaterialTextures(m);
+        if (typeof m.dispose === "function") m.dispose();
       }
-    } else if (mat && typeof mat.dispose === "function") {
-      mat.dispose();
+    } else if (mat) {
+      disposeMaterialTextures(mat);
+      if (typeof mat.dispose === "function") mat.dispose();
     }
   });
 }
@@ -141,6 +178,9 @@ export function Model3DViewer({
   const programmaticCameraRef = useRef(false);
 
   const [loadStatus, setLoadStatus] = useState("Loading 3D asset...");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [_reloadNonce, setReloadNonce] = useState(0);
+  const [contextLost, setContextLost] = useState(false);
   const [pendingHit, setPendingHit] = useState<PendingMeshHit | null>(null);
   const [commentText, setCommentText] = useState("");
   const commentInputRef = useRef<HTMLInputElement | null>(null);
@@ -161,6 +201,9 @@ export function Model3DViewer({
     const stage = stageRef.current;
     if (!host || !stage) return;
     let cancelled = false;
+    setLoadError(null);
+    setContextLost(false);
+    setLoadStatus("Loading 3D asset...");
 
     const scene = new THREE.Scene();
     sceneRef.current = scene;
@@ -232,6 +275,7 @@ export function Model3DViewer({
     let needsRender = false;
     let dampingFramesRemaining = 0;
     let inRenderFrame = false;
+    let glContextLost = false;
     const prevPos = new THREE.Vector3();
     const prevTarget = new THREE.Vector3();
 
@@ -251,7 +295,9 @@ export function Model3DViewer({
       controls.update();
       inRenderFrame = false;
 
-      renderer.render(scene, camera);
+      if (!glContextLost) {
+        renderer.render(scene, camera);
+      }
 
       const moved =
         prevPos.distanceToSquared(camera.position) > 1e-7 ||
@@ -276,6 +322,21 @@ export function Model3DViewer({
       scheduleRaf();
     };
     requestRenderRef.current = requestRender;
+
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      glContextLost = true;
+      setContextLost(true);
+      setLoadStatus("WebGL context lost — waiting for recovery");
+    };
+    const handleContextRestored = () => {
+      glContextLost = false;
+      setContextLost(false);
+      setLoadStatus("WebGL context restored");
+      requestRender(true);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", handleContextLost);
+    renderer.domElement.addEventListener("webglcontextrestored", handleContextRestored);
 
     const handleControlsChange = () => {
       if (inRenderFrame) return;
@@ -307,8 +368,13 @@ export function Model3DViewer({
         if (!box.isEmpty()) {
           const center = box.getCenter(new THREE.Vector3());
           const size = box.getSize(new THREE.Vector3());
+          const sphere = box.getBoundingSphere(new THREE.Sphere());
+          const radius = Math.max(sphere.radius, 0.01);
           const maxDim = Math.max(size.x, size.y, size.z, 1);
           const dist = maxDim * 2.15;
+          camera.near = Math.max(0.01, radius / 1000);
+          camera.far = Math.max(200, radius * 20);
+          camera.updateProjectionMatrix();
           boundsRef.current = { center: center.clone(), dist };
           const pose = computePresetPose("Iso", center, dist);
           programmaticCameraRef.current = true;
@@ -321,25 +387,18 @@ export function Model3DViewer({
         requestRender(false);
       },
       undefined,
-      () => {
+      (error) => {
         if (cancelled) return;
-        const fallback = new THREE.Mesh(
-          new THREE.BoxGeometry(1.2, 1.8, 1.2),
-          new THREE.MeshStandardMaterial({
-            color: 0x525252,
-            metalness: 0.15,
-            roughness: 0.55,
-            wireframe: wireframeRef.current,
-          }),
-        );
-        fallback.name = "FallbackMonolith";
-        fallback.position.y = 0.9;
-        modelGroup.add(fallback);
-        boundsRef.current = {
-          center: new THREE.Vector3(0, 0.9, 0),
-          dist: 5.2,
-        };
-        setLoadStatus("Fallback mesh active (GLB unavailable)");
+        while (modelGroup.children.length > 0) {
+          const child = modelGroup.children[0];
+          if (!child) break;
+          modelGroup.remove(child);
+          disposeObjectTree(child);
+        }
+        setPendingHit(null);
+        const detail = error instanceof Error ? error.message : "The GLB/GLTF asset could not be loaded.";
+        setLoadError(detail);
+        setLoadStatus("3D asset failed to load");
         requestRender(false);
       },
     );
@@ -369,7 +428,8 @@ export function Model3DViewer({
       const hits = raycaster.intersectObjects(modelGroup.children, true);
       if (hits.length === 0) return;
 
-      const hit = hits[0]!;
+      const hit = hits[0];
+      if (!hit) return;
       const normal = hit.face?.normal
         ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
         : new THREE.Vector3(0, 1, 0);
@@ -432,6 +492,8 @@ export function Model3DViewer({
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       renderer.domElement.removeEventListener("pointerup", handlePointerUp);
       renderer.domElement.removeEventListener("click", handleClick);
+      renderer.domElement.removeEventListener("webglcontextlost", handleContextLost);
+      renderer.domElement.removeEventListener("webglcontextrestored", handleContextRestored);
       controls.dispose();
       disposeObjectTree(scene);
       pinGeo.dispose();
@@ -454,7 +516,9 @@ export function Model3DViewer({
     const assets = pinAssetsRef.current;
     if (!group || !assets) return;
     while (group.children.length > 0) {
-      group.remove(group.children[0]!);
+      const child = group.children[0];
+      if (!child) break;
+      group.remove(child);
     }
     for (const ann of annotations) {
       if (ann.anchor.kind !== "model_3d") continue;
@@ -466,6 +530,7 @@ export function Model3DViewer({
       pin.renderOrder = 999;
       group.add(pin);
     }
+    void artifactUrl;
     requestRenderRef.current?.(false);
   }, [annotations, artifactUrl]);
 
@@ -479,6 +544,7 @@ export function Model3DViewer({
 
   // Apply camera preset from Row 2 chrome toolbar
   useEffect(() => {
+    void presetNonce;
     if (!activePreset || !cameraRef.current || !controlsRef.current) return;
     const { center, dist } = boundsRef.current;
     const pose = computePresetPose(activePreset, center, dist);
@@ -554,6 +620,43 @@ export function Model3DViewer({
           cursor: "grab",
         }}
       />
+
+      {(loadError || contextLost) && (
+        <div
+          role="alert"
+          style={{
+            position: "absolute",
+            left: "50%",
+            top: "50%",
+            transform: "translate(-50%, -50%)",
+            width: 340,
+            maxWidth: "calc(100% - 32px)",
+            background: "var(--bg-elevated, var(--bg-canvas))",
+            border: "1px solid var(--border-strong)",
+            borderRadius: "var(--radius-lg)",
+            boxShadow: "var(--shadow-modal)",
+            padding: 14,
+            zIndex: 15,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div style={{ fontSize: "var(--text-sm)", fontWeight: "var(--weight-semibold)", color: "var(--ink-primary)" }}>
+            {loadError ? "3D asset failed to load" : "WebGL context lost"}
+          </div>
+          <div style={{ fontSize: "var(--text-xs)", lineHeight: 1.5, color: "var(--ink-secondary)" }}>
+            {loadError ?? "The graphics context was lost. The viewer will recover automatically when the browser restores it."}
+          </div>
+          {loadError && (
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button type="button" className="btn xs primary" onClick={() => setReloadNonce((n) => n + 1)}>
+                Retry loading model
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div
         className="stage-3d-hud iab-3d-hud"
@@ -646,9 +749,9 @@ export function Model3DViewer({
             value={commentText}
             onChange={(e) => setCommentText(e.target.value)}
             onKeyDown={(e) => {
-              if (!destinations && e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if ((!destinations || destinations.length === 1) && e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                submitMeshComment();
+                submitMeshComment(destinations?.[0]?.key);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setPendingHit(null);
