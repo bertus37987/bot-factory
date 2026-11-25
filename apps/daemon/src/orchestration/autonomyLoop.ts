@@ -157,7 +157,59 @@ export class AutonomyLoop {
     private readonly core: CommandCore,
     private readonly scrubber: SecretScrubber,
     private readonly callbacks: AutonomyLoopCallbacks,
-  ) {}
+  ) {
+    this.rehydrateFromDb();
+  }
+
+  private rehydrateFromDb(): void {
+    try {
+      const savedGoals = this.db.listTeamGoals();
+      for (const row of savedGoals) {
+        this.goals.set(row.goalId, {
+          goalId: row.goalId,
+          projectId: row.projectId,
+          goal: row.goal,
+          status: row.status,
+          autonomyLevel: row.autonomyLevel,
+          reasoningEffort: row.reasoningEffort,
+          taskIds: [...row.taskIds],
+          reported: row.reported,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        });
+        for (const tid of row.taskIds) {
+          this.autonomousTaskIds.add(tid);
+        }
+        if (row.status === "active" && !this.activeGoalByProject.has(row.projectId)) {
+          this.activeGoalByProject.set(row.projectId, row.goalId);
+        }
+      }
+      for (const tid of this.db.listAutonomousTaskIds()) {
+        this.autonomousTaskIds.add(tid);
+      }
+    } catch {
+      // Best-effort rehydration on boot
+    }
+  }
+
+  private persistGoal(ctx: GoalContext): void {
+    try {
+      this.db.upsertTeamGoal({
+        goalId: ctx.goalId,
+        projectId: ctx.projectId,
+        goal: ctx.goal,
+        status: ctx.status,
+        autonomyLevel: ctx.autonomyLevel,
+        reasoningEffort: ctx.reasoningEffort,
+        taskIds: [...ctx.taskIds],
+        reported: ctx.reported,
+        createdAt: ctx.createdAt,
+        updatedAt: ctx.updatedAt,
+      });
+    } catch {
+      // Best-effort persistence during shutdown/quarantine
+    }
+  }
 
   public startGoal(params: {
     projectId: string;
@@ -181,6 +233,7 @@ export class AutonomyLoop {
     };
     this.goals.set(goalId, ctx);
     this.activeGoalByProject.set(params.projectId, goalId);
+    this.persistGoal(ctx);
     return ctx;
   }
 
@@ -216,10 +269,15 @@ export class AutonomyLoop {
   }
 
   public attachTasks(projectId: string, taskIds: string[], goalId?: string): GoalContext | null {
+    const goal = (goalId ? this.goals.get(goalId) : null) ?? this.getActiveGoalForProject(projectId);
     for (const tid of taskIds) {
       this.autonomousTaskIds.add(tid);
+      try {
+        this.db.markTaskAutonomousFlag(tid, goal?.goalId ?? goalId ?? null);
+      } catch {
+        // ignore if task not yet committed
+      }
     }
-    const goal = (goalId ? this.goals.get(goalId) : null) ?? this.getActiveGoalForProject(projectId);
     if (!goal) return null;
     const existing = new Set(goal.taskIds);
     for (const tid of taskIds) {
@@ -231,17 +289,22 @@ export class AutonomyLoop {
     goal.reported = false;
     goal.status = "active";
     goal.updatedAt = Date.now();
+    this.persistGoal(goal);
     return goal;
   }
 
   public markTaskAutonomous(taskId: string, projectId?: string): void {
     this.autonomousTaskIds.add(taskId);
-    if (projectId) {
-      const active = this.getActiveGoalForProject(projectId);
-      if (active && !active.taskIds.includes(taskId)) {
-        active.taskIds.push(taskId);
-        active.updatedAt = Date.now();
-      }
+    const active = projectId ? this.getActiveGoalForProject(projectId) : null;
+    try {
+      this.db.markTaskAutonomousFlag(taskId, active?.goalId ?? null);
+    } catch {
+      // ignore if task not yet committed
+    }
+    if (active && !active.taskIds.includes(taskId)) {
+      active.taskIds.push(taskId);
+      active.updatedAt = Date.now();
+      this.persistGoal(active);
     }
   }
 
@@ -263,6 +326,7 @@ export class AutonomyLoop {
       goal.reported = true;
     }
     goal.updatedAt = Date.now();
+    this.persistGoal(goal);
     return goal;
   }
 
@@ -393,6 +457,7 @@ export class AutonomyLoop {
     });
     this.core.emitDirectEvent(`bot:${author.id}:timeline`, "agent.status", { agentId: author.id, status: "idle" });
     this.core.emitDirectEvent("global:status", "status.updated", this.callbacks.getQuietStatusProjection());
+    this.dispatchUnblockedTasks(projectId);
   }
 
   private requeueTaskForRetry(projectId: string, task: TaskRecord, nextRetry: number, findingsText: string): void {
@@ -521,7 +586,8 @@ export class AutonomyLoop {
       });
     }
 
-    return idlePeers[0] ?? null;
+    // Never reuse a peer that still holds an unmerged verified/claimed/in_review worktree.
+    return null;
   }
 
   private checkGoalCompletion(projectId: string, goal: GoalContext): void {
@@ -536,6 +602,7 @@ export class AutonomyLoop {
 
     goal.status = "completed";
     goal.updatedAt = Date.now();
+    this.persistGoal(goal);
     if (!goal.reported) {
       this.enqueuePmGoalCheck(projectId, goal.goalId, "all_verified");
     }
@@ -584,63 +651,66 @@ export class AutonomyLoop {
     findings?: string[];
     checkKey?: string;
   }): Promise<void> {
-    if (payload.checkKey) {
-      this.pendingCheckKeys.delete(payload.checkKey);
-    }
-    const project = this.db.getProject(payload.projectId);
-    const goal = this.goals.get(payload.goalId);
-    if (!project || !goal || goal.reported) return;
+    try {
+      const project = this.db.getProject(payload.projectId);
+      const goal = this.goals.get(payload.goalId);
+      if (!project || !goal || goal.reported) return;
 
-    const tasks = goal.taskIds.map((id) => this.db.getTask(id)).filter((t): t is TaskRecord => Boolean(t));
-    const verifiedIds = tasks.filter((t) => t.status === "verified" || t.status === "merged").map((t) => t.id);
-    const blockedTasks = tasks.filter((t) => t.status === "blocked");
+      const tasks = goal.taskIds.map((id) => this.db.getTask(id)).filter((t): t is TaskRecord => Boolean(t));
+      const verifiedIds = tasks.filter((t) => t.status === "verified" || t.status === "merged").map((t) => t.id);
+      const blockedTasks = tasks.filter((t) => t.status === "blocked");
 
-    const statusLines = tasks.map((t) => `- [${t.status}] ${t.title} (${t.id})`).join("\n");
-    const findingsBlock =
-      payload.findings && payload.findings.length > 0
-        ? `\nFindings:\n${payload.findings.map((f) => `- ${this.scrubber.scrub(f)}`).join("\n")}`
-        : "";
+      const statusLines = tasks.map((t) => `- [${t.status}] ${t.title} (${t.id})`).join("\n");
+      const findingsBlock =
+        payload.findings && payload.findings.length > 0
+          ? `\nFindings:\n${payload.findings.map((f) => `- ${this.scrubber.scrub(f)}`).join("\n")}`
+          : "";
 
-    const prompt = [
-      `Autonomous Goal Check (${goal.goalId}) — outcome: ${payload.outcome}`,
-      `Goal: ${goal.goal}`,
-      `Tasks:\n${statusLines || "(none)"}`,
-      findingsBlock,
-      payload.outcome === "all_verified"
-        ? "All tasks passed independent verification! Call `bf_report_to_manager` with status='completed', verifiedTaskIds, and a concise verified summary."
-        : "A task is blocked or needs review. Inspect/resolve if possible, or call `bf_report_to_manager` with status='blocked' and blockedReasons.",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+      const prompt = [
+        `Autonomous Goal Check (${goal.goalId}) — outcome: ${payload.outcome}`,
+        `Goal: ${goal.goal}`,
+        `Tasks:\n${statusLines || "(none)"}`,
+        findingsBlock,
+        payload.outcome === "all_verified"
+          ? "All tasks passed independent verification! Call `bf_report_to_manager` with status='completed', verifiedTaskIds, and a concise verified summary."
+          : "A task is blocked or needs review. Inspect/resolve if possible, or call `bf_report_to_manager` with status='blocked' and blockedReasons.",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
 
-    await this.callbacks.runAgentTurn(payload.pmAgentId, prompt, {
-      emitTopic: `bot:${payload.pmAgentId}:timeline`,
-      namespace: `project:${project.slug}`,
-      autonomyLevel: goal.autonomyLevel,
-      reasoningEffort: goal.reasoningEffort,
-    });
-
-    // Deterministic safety net: if PM did not call bf_report_to_manager during its turn (e.g. offline mock),
-    // report cleanly so Main Manager still wakes and posts a verified/blocked Review card.
-    if (!goal.reported && (payload.outcome === "all_verified" || payload.outcome === "task_blocked")) {
-      const reportStatus = payload.outcome === "all_verified" && blockedTasks.length === 0 ? "completed" : "blocked";
-      const blockedReasons =
-        reportStatus === "blocked"
-          ? blockedTasks.map((t) => `${t.title} (${t.id}) blocked${payload.findings?.length ? `: ${payload.findings[0]}` : ""}`)
-          : [];
-      const summary =
-        reportStatus === "completed"
-          ? `All ${verifiedIds.length} autonomous task(s) for goal "${goal.goal}" passed independent verification.`
-          : `Goal "${goal.goal}" blocked on ${blockedTasks.length} task(s): ${blockedReasons.join("; ")}`;
-
-      await this.callbacks.onGoalReportFallback({
-        project,
-        goal,
-        status: reportStatus,
-        summary: this.scrubber.scrub(summary),
-        verifiedTaskIds: verifiedIds,
-        blockedReasons,
+      await this.callbacks.runAgentTurn(payload.pmAgentId, prompt, {
+        emitTopic: `bot:${payload.pmAgentId}:timeline`,
+        namespace: `project:${project.slug}`,
+        autonomyLevel: goal.autonomyLevel,
+        reasoningEffort: goal.reasoningEffort,
       });
+
+      // Deterministic safety net: if PM did not call bf_report_to_manager during its turn (e.g. offline mock),
+      // report cleanly so Main Manager still wakes and posts a verified/blocked Review card.
+      if (!goal.reported && (payload.outcome === "all_verified" || payload.outcome === "task_blocked")) {
+        const reportStatus = payload.outcome === "all_verified" && blockedTasks.length === 0 ? "completed" : "blocked";
+        const blockedReasons =
+          reportStatus === "blocked"
+            ? blockedTasks.map((t) => `${t.title} (${t.id}) blocked${payload.findings?.length ? `: ${payload.findings[0]}` : ""}`)
+            : [];
+        const summary =
+          reportStatus === "completed"
+            ? `All ${verifiedIds.length} autonomous task(s) for goal "${goal.goal}" passed independent verification.`
+            : `Goal "${goal.goal}" blocked on ${blockedTasks.length} task(s): ${blockedReasons.join("; ")}`;
+
+        await this.callbacks.onGoalReportFallback({
+          project,
+          goal,
+          status: reportStatus,
+          summary: this.scrubber.scrub(summary),
+          verifiedTaskIds: verifiedIds,
+          blockedReasons,
+        });
+      }
+    } finally {
+      if (payload.checkKey) {
+        this.pendingCheckKeys.delete(payload.checkKey);
+      }
     }
   }
 }

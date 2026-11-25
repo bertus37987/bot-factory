@@ -292,9 +292,15 @@ export function startBotFactoryDaemon(overrides?: {
 if (import.meta.main) {
   const portEnv = process.env.BOT_FACTORY_PORT ? Number(process.env.BOT_FACTORY_PORT) : undefined;
   const app = startBotFactoryDaemon({ port: portEnv });
+  let shuttingDown = false;
   const shutdown = () => {
-    app.stop();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    app.core.stopOutboxWorker();
+    void app.core.waitForIdle(2_000).finally(() => {
+      app.stop();
+      process.exit(0);
+    });
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

@@ -173,11 +173,33 @@ export class CommandCore {
     this.launchClaimedEffect(claimed, reg, key);
   }
 
+  public async waitForIdle(timeoutMs = 3000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.activePromises.size > 0 && Date.now() < deadline) {
+      await Promise.race([
+        Promise.allSettled([...this.activePromises]),
+        new Promise<void>((r) => setTimeout(r, Math.max(10, deadline - Date.now()))),
+      ]);
+    }
+  }
+
+  private lastPruneAt = 0;
+
   private dispatchReadyEffects(): number {
     if (this.stopped || this.db.isClosed()) return 0;
-    const scanLimit = Math.max(64, this.maxConcurrentWork * 8);
+    const now = Date.now();
+    if (now - this.lastPruneAt >= 10 * 60_000) {
+      this.lastPruneAt = now;
+      try {
+        this.db.pruneOldOperationalRows();
+      } catch {
+        // Best-effort operational pruning
+      }
+    }
+    const scanLimit = Math.max(256, this.maxConcurrentWork * 32);
     const pending = this.db.listPendingOutboxEffects(scanLimit);
     let launched = 0;
+    const skippedKeys = new Set<string>();
 
     for (const candidate of pending) {
       if (this.stopped || this.db.isClosed()) break;
@@ -188,6 +210,7 @@ export class CommandCore {
         const claimed = this.db.claimOutboxEffectById(candidate.id);
         if (claimed) {
           this.db.settleOutboxEffect(claimed.id, "dead_letter", `No handler for effect ${claimed.effectType}`);
+          this.notifyDeadLetter(claimed, `No handler for effect ${claimed.effectType}`);
         }
         continue;
       }
@@ -197,7 +220,8 @@ export class CommandCore {
       }
 
       const key = this.resolveConcurrencyKey(reg, candidate);
-      if (key !== null && this.activeConcurrencyKeys.has(key)) {
+      if (key !== null && (this.activeConcurrencyKeys.has(key) || skippedKeys.has(key))) {
+        skippedKeys.add(key);
         continue;
       }
 
@@ -209,6 +233,22 @@ export class CommandCore {
     }
 
     return launched;
+  }
+
+  private notifyDeadLetter(eff: OutboxEffectRow, reason: string): void {
+    try {
+      const projectId = typeof eff.payload.projectId === "string" ? eff.payload.projectId : undefined;
+      const agentId = typeof eff.payload.agentId === "string" ? eff.payload.agentId : undefined;
+      this.db.runAtomicWrite(() => {
+        this.db.addInboxNotice(
+          "action",
+          `Background job '${eff.effectType}' moved to dead-letter after retries: ${reason.slice(0, 120)}`,
+          { projectId, agentId },
+        );
+      });
+    } catch {
+      // Best-effort dead-letter notification
+    }
   }
 
   private launchClaimedEffect(eff: OutboxEffectRow, reg: RegisteredHandler, concurrencyKey: string | null): void {
@@ -260,6 +300,7 @@ export class CommandCore {
       try {
         if (eff.attempts >= 3) {
           this.db.settleOutboxEffect(eff.id, "dead_letter", msg);
+          this.notifyDeadLetter(eff, msg);
         } else {
           const backoffMs = Math.min(30_000, 1000 * 2 ** eff.attempts);
           this.db.settleOutboxEffect(eff.id, "pending", msg, Date.now() + backoffMs);

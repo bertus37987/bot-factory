@@ -60,6 +60,7 @@ export class OrchestrationEngine {
   private readonly sessionHandles = new Map<string, RuntimeSessionHandle>();
   private readonly mcpTokens = new Map<string, { projectId: string; agentId: string; sessionId: string }>();
   private readonly agentTurnPrefs = new Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>();
+  private readonly agentControlGen = new Map<string, number>();
   private readonly verifier: IndependentVerifier;
   private readonly selfMod: SelfModManager;
   private readonly subagentManager: SubagentManager;
@@ -166,6 +167,7 @@ export class OrchestrationEngine {
   }
 
   private async abortAndCloseAgentSession(agent: AgentRecord, mode: "pause" | "hard_stop"): Promise<void> {
+    this.agentControlGen.set(agent.id, (this.agentControlGen.get(agent.id) ?? 0) + 1);
     this.revokeMcpTokensForAgent(agent.id);
     const handle = this.sessionHandles.get(agent.activeSessionId ?? "");
     if (!handle) return;
@@ -837,7 +839,13 @@ export class OrchestrationEngine {
       },
       {
         lane: "work",
-        concurrencyKey: (eff) => String(eff.payload.taskId ?? eff.payload.proposalId ?? eff.payload.debateId ?? eff.id),
+        concurrencyKey: (eff) => {
+          const projectId = String(eff.payload.projectId ?? "");
+          const pm = projectId
+            ? this.db.listAgents(projectId).find((a) => a.scope === "project" && a.status !== "stopped")
+            : null;
+          return pm ? `agent:${pm.id}` : `debate:${String(eff.payload.debateId ?? eff.id)}`;
+        },
       },
     );
 
@@ -1127,6 +1135,9 @@ export class OrchestrationEngine {
     if (cmd.scope === "global") {
       throw new Error("duplicate_global_agent_not_allowed");
     }
+    if (cmd.scope === "sidekick") {
+      throw new Error("sidekick_must_use_subagent_manager");
+    }
     if (cmd.scope === "project" && existingAgents.some((a) => a.scope === "project" && a.status !== "stopped")) {
       throw new Error("duplicate_project_agent");
     }
@@ -1136,7 +1147,7 @@ export class OrchestrationEngine {
       throw new Error(`max_concurrent_bots_reached (${this.runtimeCfg.config.guardrails.maxConcurrentBotsPerProject})`);
     }
 
-    const intent = cmd.scope === "verifier" ? "verifier_default" : cmd.scope === "sidekick" ? "sidekick" : "coding_parallel";
+    const intent = cmd.scope === "verifier" ? "verifier_default" : "coding_parallel";
     const route =
       cmd.provider && cmd.model
         ? this.router.resolveTarget({ provider: cmd.provider, model: cmd.model })
@@ -1164,15 +1175,9 @@ export class OrchestrationEngine {
     const pm =
       existingAgents.find((a) => a.scope === "project" && a.status !== "stopped") ??
       existingAgents.find((a) => a.scope === "project");
-    const requestedParentId = cmd.parentAgentId;
     let parentAgentId: string | null = pm?.id ?? null;
     if (cmd.scope === "project") {
       parentAgentId = this.metaAgentId;
-    } else if (cmd.scope === "sidekick" && requestedParentId) {
-      const parent = this.db.getAgent(requestedParentId);
-      if (!parent) throw new Error(`Parent agent not found: ${requestedParentId}`);
-      if (parent.projectId !== project.id) throw new Error("agent_project_mismatch");
-      parentAgentId = parent.id;
     }
 
     const { systemPrompt, hash } = this.memory.buildFrozenSystemPrompt({
@@ -1242,8 +1247,16 @@ export class OrchestrationEngine {
       if (createdWorktreePath) {
         try {
           removeBotWorktree(project.repoPath, createdWorktreePath);
+          if (worktreeBranch && worktreeBranch !== "main" && worktreeBranch !== "master") {
+            Bun.spawnSync(["git", "-c", "core.longpaths=true", "branch", "-D", worktreeBranch], {
+              cwd: project.repoPath,
+              stdin: "ignore",
+              stdout: "ignore",
+              stderr: "ignore",
+            });
+          }
         } catch {
-          // Best-effort orphan worktree cleanup
+          // Best-effort orphan worktree/branch cleanup
         }
       }
       throw err;
@@ -1734,7 +1747,8 @@ export class OrchestrationEngine {
       },
     );
 
-    // If agent was paused/stopped mid-turn, skip post-turn artifact mutations & completion
+    // If agent was paused/stopped mid-turn (even if quickly resumed before unwinding), skip post-turn artifact mutations & completion
+    if (turn.aborted) return;
     const agentAfterTurn = this.db.getAgent(agent.id);
     if (!agentAfterTurn || agentAfterTurn.status === "stopped" || agentAfterTurn.status === "paused") return;
 
@@ -1921,61 +1935,66 @@ export class OrchestrationEngine {
       reasoningEffort?: ReasoningEffort;
       autonomyLevel?: AutonomyLevel;
     },
-  ): Promise<{ ok: boolean; text: string; error?: string }> {
+  ): Promise<{ ok: boolean; text: string; error?: string; aborted?: boolean }> {
     const agent = this.db.getAgent(agentId);
     if (!agent || !agent.activeSessionId) throw new Error(`Agent/session missing: ${agentId}`);
     const session = this.db.getSession(agent.activeSessionId);
     if (!session) throw new Error(`Session missing: ${agent.activeSessionId}`);
 
+    const turnControlGen = this.agentControlGen.get(agent.id) ?? 0;
+    const isAbortedByControl = () => (this.agentControlGen.get(agent.id) ?? 0) !== turnControlGen;
+
     const prefs = this.agentTurnPrefs.get(agent.id);
     const reasoningEffort = opts.reasoningEffort ?? prefs?.reasoningEffort ?? agent.reasoningEffort;
     const autonomyLevel = opts.autonomyLevel ?? prefs?.autonomyLevel ?? agent.autonomyLevel;
     const botTimelineTopic: SubscriptionTopic = `bot:${agent.id}:timeline`;
-
-    const admission = this.db.runAtomicWrite(() => this.db.enqueueAdmission(session.id, userText, "started"));
-
     const runtime = this.getRuntime(agent.runtimeType);
-    let handle = this.sessionHandles.get(session.id);
-    if (
-      handle &&
-      ((handle.runtimeKind === "acp_stdio" && !this.acpRuntime.isSessionAlive(handle.sessionId)) ||
-        (handle.runtimeKind === "cli_stream" && !this.cliRuntime?.isSessionAlive(handle.sessionId)))
-    ) {
-      this.sessionHandles.delete(session.id);
-      this.revokeMcpTokensForAgent(agent.id);
-      handle = undefined;
-    }
 
-    // A runtime session owns its provider/model at startup. If the operator
-    // changed the agent model while a turn was active, retire the stale cached
-    // session before the next idle turn rather than silently continuing on the
-    // old model.
-    if (
-      handle &&
-      ((handle.provider !== undefined && handle.provider !== agent.provider) ||
-        (handle.model !== undefined && handle.model !== agent.model) ||
-        handle.runtimeKind !== agent.runtimeType)
-    ) {
-      const staleHandle = handle;
-      this.sessionHandles.delete(session.id);
-      this.revokeMcpTokensForAgent(agent.id);
-      handle = undefined;
-      await this.getRuntime(staleHandle.runtimeKind).closeSession(staleHandle).catch(() => {});
-      const latestAfterClose = this.db.getAgent(agent.id);
-      if (!latestAfterClose || latestAfterClose.status === "stopped" || latestAfterClose.status === "paused") {
-        this.db.runAtomicWrite(() => {
-          this.db.updateAdmissionStatus(admission.id, "terminal");
-        });
-        return { ok: false, text: "", error: `agent_${latestAfterClose?.status ?? "missing"}` };
-      }
-    }
-
+    let admission: { id: string } | null = null;
+    let handle: RuntimeSessionHandle | undefined;
     let finalText = "";
     let thoughtText = "";
     let runtimeError: string | null = null;
     let receivedDone = false;
+    let receivedUsage = false;
 
     try {
+      admission = this.db.runAtomicWrite(() => this.db.enqueueAdmission(session.id, userText, "started"));
+
+      handle = this.sessionHandles.get(session.id);
+      if (
+        handle &&
+        ((handle.runtimeKind === "acp_stdio" && !this.acpRuntime.isSessionAlive(handle.sessionId)) ||
+          (handle.runtimeKind === "cli_stream" && !this.cliRuntime?.isSessionAlive(handle.sessionId)))
+      ) {
+        this.sessionHandles.delete(session.id);
+        this.revokeMcpTokensForAgent(agent.id);
+        handle = undefined;
+      }
+
+      // A runtime session owns its provider/model at startup. If the operator
+      // changed the agent model while a turn was active, retire the stale cached
+      // session before the next idle turn rather than silently continuing on the
+      // old model.
+      if (
+        handle &&
+        ((handle.provider !== undefined && handle.provider !== agent.provider) ||
+          (handle.model !== undefined && handle.model !== agent.model) ||
+          handle.runtimeKind !== agent.runtimeType)
+      ) {
+        const staleHandle = handle;
+        this.sessionHandles.delete(session.id);
+        this.revokeMcpTokensForAgent(agent.id);
+        handle = undefined;
+        await this.getRuntime(staleHandle.runtimeKind).closeSession(staleHandle).catch(() => {});
+        const latestAfterClose = this.db.getAgent(agent.id);
+        if (isAbortedByControl() || !latestAfterClose || latestAfterClose.status === "stopped" || latestAfterClose.status === "paused") {
+          this.db.runAtomicWrite(() => {
+            if (admission) this.db.updateAdmissionStatus(admission.id, "terminal");
+          });
+          return { ok: false, text: "", error: `agent_${latestAfterClose?.status ?? "missing"}`, aborted: true };
+        }
+      }
       if (!handle) {
         this.revokeMcpTokensForAgent(agent.id);
         const supportsMcp = Boolean(
@@ -2018,7 +2037,7 @@ export class OrchestrationEngine {
           autonomyLevel,
         });
         const latestAfterStart = this.db.getAgent(agent.id);
-        if (!latestAfterStart || latestAfterStart.status === "stopped" || latestAfterStart.status === "paused") {
+        if (isAbortedByControl() || !latestAfterStart || latestAfterStart.status === "stopped" || latestAfterStart.status === "paused") {
           const abortMode = latestAfterStart?.status === "paused" ? "pause" : "hard_stop";
           try {
             await runtime.abort(handle, abortMode);
@@ -2031,10 +2050,15 @@ export class OrchestrationEngine {
             this.sessionHandles.set(session.id, handle);
           }
           this.db.runAtomicWrite(() => {
-            this.db.updateAdmissionStatus(admission.id, "terminal");
+            if (admission) this.db.updateAdmissionStatus(admission.id, "terminal");
           });
           this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
-          return { ok: false, text: "", error: `Agent ${latestAfterStart?.status ?? "missing"} during session startup` };
+          return {
+            ok: false,
+            text: "",
+            error: `Agent ${latestAfterStart?.status ?? "missing"} during session startup`,
+            aborted: true,
+          };
         }
         this.sessionHandles.set(session.id, handle);
         if (handle.pid) {
@@ -2191,6 +2215,7 @@ export class OrchestrationEngine {
           });
           this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
         } else if (evt.type === "usage") {
+          receivedUsage = true;
           this.db.runAtomicWrite(() => this.db.addSessionTokenUsage(session.id, evt.tokenIn, evt.tokenOut));
         } else if (evt.type === "text_delta") {
           finalText += evt.text;
@@ -2205,6 +2230,16 @@ export class OrchestrationEngine {
         } else if (evt.type === "error") {
           runtimeError = this.scrubber.scrub(evt.message || "Runtime error");
         }
+      }
+
+      // If an operator paused/stopped this agent during the turn (even if resumed before unwinding),
+      // settle admission cleanly without committing partial handoffs or clobbering the resumed status.
+      if (isAbortedByControl()) {
+        finalText = this.scrubber.scrub(finalText || "[Turn paused/stopped by operator]");
+        this.db.runAtomicWrite(() => {
+          if (admission) this.db.updateAdmissionStatus(admission.id, "terminal");
+        });
+        return { ok: false, text: finalText, error: "turn_aborted_by_control", aborted: true };
       }
 
       if (runtimeError === null && !receivedDone) {
@@ -2225,7 +2260,7 @@ export class OrchestrationEngine {
           this.revokeMcpTokensForAgent(agent.id);
         }
         this.db.runAtomicWrite(() => {
-          this.db.updateAdmissionStatus(admission.id, "terminal");
+          if (admission) this.db.updateAdmissionStatus(admission.id, "terminal");
           const latest = this.db.getAgent(agent.id);
           if (!latest || (latest.status !== "paused" && latest.status !== "stopped")) {
             const keepPid =
@@ -2246,6 +2281,12 @@ export class OrchestrationEngine {
       // Re-scrub fully reassembled turn output so secrets split across streamed chunks cannot slip through.
       finalText = this.scrubber.scrub(finalText);
       thoughtText = this.scrubber.scrub(thoughtText);
+
+      if (!receivedUsage) {
+        const estIn = Math.ceil(userText.length / 4);
+        const estOut = Math.ceil((finalText.length + thoughtText.length) / 4);
+        this.db.runAtomicWrite(() => this.db.addSessionTokenUsage(session.id, estIn, estOut));
+      }
 
       const now = Date.now();
       const thoughtItem: TimelineItem | null =
@@ -2279,7 +2320,7 @@ export class OrchestrationEngine {
           this.db.appendMessage(thoughtItem);
         }
         this.db.appendMessage(assistantItem);
-        this.db.updateAdmissionStatus(admission.id, "terminal");
+        if (admission) this.db.updateAdmissionStatus(admission.id, "terminal");
         const latest = this.db.getAgent(agent.id);
         if (!latest || latest.status === "working" || latest.status === "idle") {
           this.db.updateAgentStatus(agent.id, "idle", { lastSummary: (finalText || "Idle").slice(0, 90) });
@@ -2363,9 +2404,9 @@ export class OrchestrationEngine {
         this.revokeMcpTokensForAgent(agent.id);
       }
       this.db.runAtomicWrite(() => {
-        this.db.updateAdmissionStatus(admission.id, "terminal");
+        if (admission) this.db.updateAdmissionStatus(admission.id, "terminal");
         const latest = this.db.getAgent(agent.id);
-        if (!latest || (latest.status !== "paused" && latest.status !== "stopped")) {
+        if (!isAbortedByControl() && (!latest || (latest.status !== "paused" && latest.status !== "stopped"))) {
           const keepPid =
             (handle?.runtimeKind === "acp_stdio" && this.acpRuntime.isSessionAlive(session.id)) ||
             (handle?.runtimeKind === "cli_stream" && this.cliRuntime?.isSessionAlive(session.id))
@@ -2375,7 +2416,7 @@ export class OrchestrationEngine {
         }
       });
       this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
-      return { ok: false, text: finalText, error: msg };
+      return { ok: false, text: finalText, error: msg, ...(isAbortedByControl() ? { aborted: true } : {}) };
     }
   }
 
@@ -2690,6 +2731,8 @@ export class OrchestrationEngine {
       this.db.upsertVerification(report);
       const freshTask = this.db.getTask(taskId);
       if (!freshTask) return null;
+      // Never clobber a task that has already been merged or re-claimed for an active retry turn.
+      if (freshTask.status === "claimed") return freshTask;
       const nextStatus: TaskRecord["status"] =
         freshTask.status === "merged"
           ? "merged"
@@ -3165,7 +3208,7 @@ export class OrchestrationEngine {
 
     const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
 
-    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+    const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
       result: { agentId: agent.id, status: "idle" as const, sessionId: nextSessionId },
       applyProjections: () => {
         if (needsFreshSession && nextSessionId && freshPrompt) {
@@ -3204,6 +3247,10 @@ export class OrchestrationEngine {
       ],
       effects: [],
     }));
+    if (agent.projectId && agent.scope === "peer") {
+      this.autonomyLoop.dispatchUnblockedTasks(agent.projectId);
+    }
+    return committed;
   }
 
   private handleBotUpdateModel(cmd: Extract<RpcCommand, { type: "bot.update_model" }>) {
@@ -3228,6 +3275,14 @@ export class OrchestrationEngine {
       applyProjections: () => {
         let updated = this.db.updateAgentModel(agent.id, route.provider, route.model, route.runtimeKind);
         if (!updated) throw new Error(`Agent not found: ${cmd.agentId}`);
+        if (updated.activeSessionId) {
+          try {
+            const rebuilt = this.buildAgentSystemPrompt(updated);
+            this.db.updateSessionSystemPrompt(updated.activeSessionId, rebuilt.systemPrompt, rebuilt.hash);
+          } catch {
+            // Best-effort prompt refresh
+          }
+        }
         if (updated.status !== "working" && updated.activeSessionId) {
           const cached = this.sessionHandles.get(updated.activeSessionId);
           if (cached) {
@@ -3354,6 +3409,11 @@ export class OrchestrationEngine {
         effects: [],
       }));
     } catch (err) {
+      try {
+        saveHubConfig(this.runtimeCfg.configPath, prevCfg);
+      } catch {
+        // Best-effort disk rollback
+      }
       this.reloadConfig(prevCfg);
       throw err;
     }
@@ -3487,6 +3547,9 @@ export class OrchestrationEngine {
     if (!agent || agent.projectId !== project.id) {
       throw new Error("checkpoint_project_mismatch");
     }
+    if (agent.status === "working") {
+      throw new Error("agent_working_pause_before_rollback");
+    }
     const currentCwd = agent.worktreePath ?? project.repoPath;
     if (cp.scopeKey !== makeCheckpointScopeKey(agent.id, currentCwd)) {
       throw new Error("cross_worktree_restore_refused");
@@ -3557,8 +3620,8 @@ export class OrchestrationEngine {
     }
 
     const agent = task.assignedAgentId ? this.db.getAgent(task.assignedAgentId) : null;
-    const branch = agent?.worktreeBranch || task.worktreeBranch;
-    const worktreePath = agent?.worktreePath ?? "";
+    const branch = task.worktreeBranch || agent?.worktreeBranch;
+    const worktreePath = agent?.worktreeBranch === branch ? (agent?.worktreePath ?? "") : "";
     if (!branch || branch === "main" || (!worktreePath && !branch)) {
       throw new Error("task_missing_worktree_for_merge");
     }
@@ -3614,13 +3677,22 @@ export class OrchestrationEngine {
       await this.abortAndCloseAgentSession(agent, "hard_stop");
     }
 
-    const res = await mergeBotWorktree({
-      repoPath: project.repoPath,
-      worktreePath: params.worktreePath,
-      branch: params.branch,
-      strategy: params.strategy,
-      commitMessage: params.commitMessage,
-    });
+    let res: Awaited<ReturnType<typeof mergeBotWorktree>>;
+    try {
+      res = await mergeBotWorktree({
+        repoPath: project.repoPath,
+        worktreePath: params.worktreePath,
+        branch: params.branch,
+        strategy: params.strategy,
+        commitMessage: params.commitMessage,
+      });
+    } catch (err) {
+      res = {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        cleanedWorktree: false,
+      };
+    }
 
     if (res.ok) {
       let mergedTask: TaskRecord | null = null;
@@ -3691,7 +3763,7 @@ export class OrchestrationEngine {
     const updated: ProjectRecord = { ...project, status: cmd.status };
     const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
 
-    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+    const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
       result: { project: updated },
       applyProjections: () => {
         this.db.db.query("UPDATE projects SET status = ? WHERE id = ?").run(cmd.status, project.id);
@@ -3704,6 +3776,12 @@ export class OrchestrationEngine {
       ],
       effects: [],
     }));
+    if (cmd.status === "archived") {
+      for (const peer of this.db.listAgents(project.id).filter((a) => a.scope === "peer")) {
+        void this.cleanupUnusedWorktreeOnHardStop(peer.id).catch(() => {});
+      }
+    }
+    return committed;
   }
 
   private handleInboxDismiss(cmd: Extract<RpcCommand, { type: "inbox.dismiss" }>) {

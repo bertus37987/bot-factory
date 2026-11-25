@@ -528,11 +528,14 @@ export function createBotWorktree(params: {
   mkdirSync(worktreesRoot, { recursive: true });
   let shortId = shortWorktreeId(params.agentId, params.taskId);
   let worktreePath = join(worktreesRoot, `wt-${shortId}`);
-  while (existsSync(worktreePath)) {
-    shortId = shortWorktreeId(params.agentId, params.taskId);
+  let branch = `bf/${shortId}`;
+  const branchExists = (b: string) =>
+    runGitSync(["show-ref", "--verify", "--quiet", `refs/heads/${b}`], params.repoPath, { allowFail: true }).code === 0;
+  while (existsSync(worktreePath) || branchExists(branch)) {
+    shortId = shortWorktreeId(params.agentId, `${params.taskId}-${Math.random().toString(36).slice(2, 6)}`);
     worktreePath = join(worktreesRoot, `wt-${shortId}`);
+    branch = `bf/${shortId}`;
   }
-  const branch = `bf/${shortId}`;
   runGitSync(["worktree", "add", "-b", branch, worktreePath, "HEAD"], params.repoPath);
   return { worktreePath, branch };
 }
@@ -1181,8 +1184,13 @@ export async function mergeBotWorktree(params: {
   }
 
   const mergeCommitSha = (await runGit(["rev-parse", "HEAD"], params.repoPath)).stdout;
+  let cleanedWorktree = true;
   if (params.worktreePath) {
-    removeBotWorktree(params.repoPath, params.worktreePath);
+    try {
+      removeBotWorktree(params.repoPath, params.worktreePath);
+    } catch {
+      cleanedWorktree = false;
+    }
   }
   await runGit(["branch", "-D", params.branch], params.repoPath, { allowFail: true });
 
@@ -1190,7 +1198,7 @@ export async function mergeBotWorktree(params: {
     ok: true,
     mergeCommitSha,
     preMergeRef,
-    cleanedWorktree: true,
+    cleanedWorktree,
   };
 }
 

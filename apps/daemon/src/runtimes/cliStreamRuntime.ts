@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
@@ -191,6 +192,7 @@ interface ActiveCliSession {
   turnAbortedMode: "pause" | "hard_stop" | null;
   accumulatedText: string;
   sawStreamDeltaInMsg: boolean;
+  sawThinkingDeltaInMsg: boolean;
   toolNamesById: Map<string, string>;
   emittedDoneOrError: boolean;
   stderrStarted: boolean;
@@ -343,6 +345,7 @@ export class CliStreamRuntime implements AgentRuntime {
       turnAbortedMode: null,
       accumulatedText: "",
       sawStreamDeltaInMsg: false,
+      sawThinkingDeltaInMsg: false,
       toolNamesById: new Map(),
       emittedDoneOrError: false,
       stderrStarted: false,
@@ -505,8 +508,9 @@ export class CliStreamRuntime implements AgentRuntime {
     state.proc = proc;
     state.stderrStarted = true;
     void this.pumpStderr(state, proc, logFile);
-    void this.pumpStdout(state, proc);
-    void proc.exited.then((code) => {
+    const stdoutDone = this.pumpStdout(state, proc);
+    void proc.exited.then(async (code) => {
+      await Promise.race([stdoutDone, new Promise<void>((r) => setTimeout(r, 150))]);
       if (state.proc !== proc) return;
       if (state.stopping || state.closed) return;
       if (!state.turnFinished && state.turnCount > 0 && !state.emittedDoneOrError) {
@@ -565,6 +569,7 @@ export class CliStreamRuntime implements AgentRuntime {
       state.turnAbortedMode = null;
       state.accumulatedText = "";
       state.sawStreamDeltaInMsg = false;
+      state.sawThinkingDeltaInMsg = false;
       state.toolNamesById.clear();
       state.emittedDoneOrError = false;
 
@@ -774,12 +779,26 @@ export class CliStreamRuntime implements AgentRuntime {
     if (!proc.stderr || typeof proc.stderr === "number") return;
     const reader = proc.stderr.getReader();
     const decoder = new TextDecoder();
+    let lineBuf = "";
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        const text = this.scrubber.scrub(decoder.decode(value, { stream: true }));
-        appendFileSync(logFile, text, "utf8");
+        lineBuf += decoder.decode(value, { stream: true });
+        if (lineBuf.length > 1024 * 1024) {
+          lineBuf = lineBuf.slice(-262_144);
+        }
+        let nl = lineBuf.indexOf("\n");
+        while (nl !== -1) {
+          const line = lineBuf.slice(0, nl + 1);
+          lineBuf = lineBuf.slice(nl + 1);
+          await appendFile(logFile, this.scrubber.scrub(line), "utf8").catch(() => {});
+          nl = lineBuf.indexOf("\n");
+        }
+      }
+      lineBuf += decoder.decode();
+      if (lineBuf) {
+        await appendFile(logFile, this.scrubber.scrub(lineBuf), "utf8").catch(() => {});
       }
     } catch {
       // ignore on shutdown
@@ -792,12 +811,18 @@ export class CliStreamRuntime implements AgentRuntime {
     const reader = proc.stdout.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    const MAX_STDOUT_BUFFER_CHARS = 16 * 1024 * 1024;
 
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_STDOUT_BUFFER_CHARS) {
+          this.finishTurn(state, { type: "error", message: "cli_stdout_buffer_exceeded_16mb" });
+          buffer = "";
+          break;
+        }
         let nl = buffer.indexOf("\n");
         while (nl !== -1) {
           const line = buffer.slice(0, nl).trim();
@@ -871,6 +896,7 @@ export class CliStreamRuntime implements AgentRuntime {
         state.accumulatedText += clean;
         this.pushEvent(state, { type: "text_delta", text: clean });
       } else if (delta.type === "thinking_delta" && delta.thinking) {
+        state.sawThinkingDeltaInMsg = true;
         this.pushEvent(state, { type: "thought", text: this.scrubber.scrub(delta.thinking) });
       }
       return;
@@ -885,7 +911,9 @@ export class CliStreamRuntime implements AgentRuntime {
       for (const block of blocks) {
         const bType = String(block.type ?? "");
         if (bType === "thinking" && typeof block.thinking === "string" && block.thinking) {
-          this.pushEvent(state, { type: "thought", text: this.scrubber.scrub(block.thinking) });
+          if (!state.sawThinkingDeltaInMsg) {
+            this.pushEvent(state, { type: "thought", text: this.scrubber.scrub(block.thinking) });
+          }
         } else if (bType === "text" && typeof block.text === "string" && block.text) {
           if (!state.sawStreamDeltaInMsg) {
             const clean = this.scrubber.scrub(block.text);
@@ -895,17 +923,20 @@ export class CliStreamRuntime implements AgentRuntime {
         } else if (bType === "tool_use") {
           const id = String(block.id ?? `tc_${crypto.randomUUID().slice(0, 8)}`);
           const name = String(block.name ?? "tool");
-          state.toolNamesById.set(id, name);
-          this.pushEvent(state, {
-            type: "tool_call",
-            toolCallId: id,
-            title: this.scrubber.scrub(name),
-            status: "in_progress",
-            filePath: extractFilePathFromInput(block.input),
-          });
+          if (!state.toolNamesById.has(id)) {
+            state.toolNamesById.set(id, name);
+            this.pushEvent(state, {
+              type: "tool_call",
+              toolCallId: id,
+              title: this.scrubber.scrub(name),
+              status: "in_progress",
+              filePath: extractFilePathFromInput(block.input),
+            });
+          }
         }
       }
       state.sawStreamDeltaInMsg = false;
+      state.sawThinkingDeltaInMsg = false;
       if (message.usage) {
         const tokenIn = message.usage.input_tokens ?? 0;
         const tokenOut = message.usage.output_tokens ?? 0;
@@ -1168,18 +1199,30 @@ export class CliStreamRuntime implements AgentRuntime {
     }
 
     if (process.platform === "win32" && pid) {
+      let killed = false;
       try {
-        Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
+        const res = Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
+        killed = res.exitCode === 0;
       } catch {
+        killed = false;
+      }
+      if (!killed) {
         try {
-          proc.kill();
+          proc.kill("SIGKILL");
         } catch {
           // ignore
         }
       }
     } else {
+      if (pid) {
+        try {
+          process.kill(-pid, "SIGTERM");
+        } catch {
+          // ignore
+        }
+      }
       try {
-        proc.kill();
+        proc.kill("SIGTERM");
       } catch {
         // ignore
       }
@@ -1201,19 +1244,46 @@ export class CliStreamRuntime implements AgentRuntime {
     }
 
     if (process.platform === "win32" && pid) {
+      let killed = false;
       try {
         const killer = Bun.spawn(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
-        await killer.exited;
+        const code = await killer.exited;
+        killed = code === 0;
       } catch {
+        killed = false;
+      }
+      if (!killed) {
         try {
-          proc.kill();
+          proc.kill("SIGKILL");
         } catch {
           // ignore
         }
       }
     } else {
+      if (pid) {
+        try {
+          process.kill(-pid, "SIGTERM");
+        } catch {
+          // ignore
+        }
+      }
       try {
-        proc.kill();
+        proc.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    await Promise.race([proc.exited.catch(() => {}), new Promise<void>((r) => setTimeout(r, 1500))]);
+    if (proc.exitCode === null && !proc.killed) {
+      if (process.platform !== "win32" && pid) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        proc.kill("SIGKILL");
       } catch {
         // ignore
       }

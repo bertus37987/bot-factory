@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import {
   newId,
   type AgentRecord,
@@ -9,6 +9,7 @@ import {
   type AnnotationAnchor,
   type AnnotationRecord,
   type AnnotationStatus,
+  type AutonomyLevel,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
@@ -16,6 +17,7 @@ import {
   type MemoryKind,
   type MemoryRelation,
   type ProjectRecord,
+  type ReasoningEffort,
   type RouteTarget,
   type RuntimeKind,
   type SelfModKind,
@@ -29,7 +31,20 @@ import {
   type VerificationVerdict,
 } from "@bot-factory/shared";
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
+
+export interface PersistedTeamGoalRow {
+  goalId: string;
+  projectId: string;
+  goal: string;
+  status: "active" | "completed" | "blocked";
+  autonomyLevel?: AutonomyLevel;
+  reasoningEffort?: ReasoningEffort;
+  taskIds: string[];
+  reported: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface OutboxEffectRow {
   id: string;
@@ -107,19 +122,39 @@ export class StateDatabase {
   }
 
   private tryCreateExclusiveLock(): boolean {
+    const exeHint = basename(process.execPath).replace(/\.exe$/i, "") || "bun";
+    const payload = JSON.stringify({ pid: process.pid, startedAt: Date.now(), exeHint });
+    const tmpLock = `${this.lockPath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
     try {
-      const fd = openSync(this.lockPath, "wx");
+      const fd = openSync(tmpLock, "wx");
       try {
-        writeFileSync(
-          fd,
-          JSON.stringify({ pid: process.pid, startedAt: Date.now(), exeHint: "bun" }),
-          "utf8",
-        );
+        writeFileSync(fd, payload, "utf8");
       } finally {
         closeSync(fd);
       }
-      this.ownsLock = true;
-      return true;
+      try {
+        linkSync(tmpLock, this.lockPath);
+        this.ownsLock = true;
+        return true;
+      } catch (linkErr) {
+        const code = (linkErr as NodeJS.ErrnoException)?.code;
+        if (code === "EEXIST") return false;
+        // Fallback for filesystems without hardlink support
+        const wxFd = openSync(this.lockPath, "wx");
+        try {
+          writeFileSync(wxFd, payload, "utf8");
+        } finally {
+          closeSync(wxFd);
+        }
+        this.ownsLock = true;
+        return true;
+      } finally {
+        try {
+          unlinkSync(tmpLock);
+        } catch {
+          // ignore
+        }
+      }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code === "EEXIST") return false;
@@ -543,6 +578,24 @@ export class StateDatabase {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_selfmod_status ON self_mod_proposals(status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS team_goals (
+        goal_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        goal TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('active','completed','blocked')) DEFAULT 'active',
+        autonomy_level TEXT,
+        reasoning_effort TEXT,
+        task_ids_json TEXT NOT NULL DEFAULT '[]',
+        reported INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_goals_project ON team_goals(project_id, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_inbox_notices_dismissed_created ON inbox_notices(dismissed, created_at);
+      CREATE INDEX IF NOT EXISTS idx_events_topic_type_seq ON events(topic, event_type, seq);
+      CREATE INDEX IF NOT EXISTS idx_session_admissions_status ON session_admissions(session_id, status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_checkpoints_agent_created ON checkpoints(agent_id, created_at);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -556,6 +609,12 @@ export class StateDatabase {
     // Idempotent v3 column upgrades for pre-existing v1/v2 databases
     this.ensureColumn("messages", "sender_agent_id", "TEXT");
     this.ensureColumn("messages", "sender_role", "TEXT");
+
+    // Idempotent v4 column upgrades for pre-existing v1/v2/v3 databases
+    this.ensureColumn("agents", "autonomy_level", "TEXT");
+    this.ensureColumn("agents", "reasoning_effort", "TEXT");
+    this.ensureColumn("tasks", "goal_id", "TEXT");
+    this.ensureColumn("tasks", "is_autonomous", "INTEGER NOT NULL DEFAULT 0");
 
     // Recreate live_memory_facts view cleanly for epoch-ms forget_after comparisons
     this.db.exec(`
@@ -685,15 +744,29 @@ export class StateDatabase {
 
   private checkAndRecoverFtsOnBoot(): void {
     if (!this.ftsStale) return;
-    try {
+    const rebuildAll = () => {
       this.installFtsObjects();
       this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO facts_fts(facts_fts) VALUES('rebuild');");
       this.db.query("UPDATE runtime_meta SET fts_stale = 0 WHERE id = 1").run();
       this.ftsStale = false;
+    };
+    try {
+      rebuildAll();
     } catch {
-      this.detachFtsTriggers();
+      // Corrupted FTS5 shadow tables cannot be rebuilt in place; drop and recreate cleanly once.
+      try {
+        this.dropFtsTriggers();
+        this.db.exec(`
+          DROP TABLE IF EXISTS messages_fts;
+          DROP TABLE IF EXISTS chunks_fts;
+          DROP TABLE IF EXISTS facts_fts;
+        `);
+        rebuildAll();
+      } catch {
+        this.detachFtsTriggers();
+      }
     }
   }
 
@@ -926,8 +999,8 @@ export class StateDatabase {
   public upsertAgent(a: AgentRecord): void {
     this.db
       .query(
-        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            status = excluded.status,
            worktree_path = excluded.worktree_path,
@@ -941,6 +1014,8 @@ export class StateDatabase {
            turn_counter = CASE WHEN ? = 1 THEN excluded.turn_counter ELSE agents.turn_counter END,
            depth = CASE WHEN ? = 1 THEN excluded.depth ELSE agents.depth END,
            subagent_mode = CASE WHEN ? = 1 THEN excluded.subagent_mode ELSE agents.subagent_mode END,
+           autonomy_level = CASE WHEN ? = 1 THEN excluded.autonomy_level ELSE agents.autonomy_level END,
+           reasoning_effort = CASE WHEN ? = 1 THEN excluded.reasoning_effort ELSE agents.reasoning_effort END,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -961,10 +1036,14 @@ export class StateDatabase {
         a.turnCounter ?? 0,
         a.depth ?? 0,
         a.subagentMode ?? null,
+        a.autonomyLevel ?? null,
+        a.reasoningEffort ?? null,
         a.updatedAt,
         a.turnCounter !== undefined ? 1 : 0,
         a.depth !== undefined ? 1 : 0,
         a.subagentMode !== undefined ? 1 : 0,
+        a.autonomyLevel !== undefined ? 1 : 0,
+        a.reasoningEffort !== undefined ? 1 : 0,
       );
   }
 
@@ -1042,8 +1121,75 @@ export class StateDatabase {
       turnCounter: Number(r.turn_counter ?? 0),
       depth: Number(r.depth ?? 0),
       subagentMode: r.subagent_mode ? (String(r.subagent_mode) as AgentRecord["subagentMode"]) : null,
+      ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
+      ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
       updatedAt: Number(r.updated_at),
     };
+  }
+
+  // --- Team Goals (Schema v4 Autonomous DAG Persistence) ---
+
+  public upsertTeamGoal(g: PersistedTeamGoalRow): void {
+    this.runAtomicWrite(() => {
+      this.db
+        .query(
+          `INSERT INTO team_goals (goal_id, project_id, goal, status, autonomy_level, reasoning_effort, task_ids_json, reported, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(goal_id) DO UPDATE SET
+             goal = excluded.goal,
+             status = excluded.status,
+             autonomy_level = excluded.autonomy_level,
+             reasoning_effort = excluded.reasoning_effort,
+             task_ids_json = excluded.task_ids_json,
+             reported = excluded.reported,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          g.goalId,
+          g.projectId,
+          g.goal,
+          g.status,
+          g.autonomyLevel ?? null,
+          g.reasoningEffort ?? null,
+          JSON.stringify(g.taskIds),
+          g.reported ? 1 : 0,
+          g.createdAt,
+          g.updatedAt,
+        );
+    });
+  }
+
+  public listTeamGoals(projectId?: string): PersistedTeamGoalRow[] {
+    const rows = projectId
+      ? (this.db.query("SELECT * FROM team_goals WHERE project_id = ? ORDER BY updated_at DESC").all(projectId) as Array<
+          Record<string, unknown>
+        >)
+      : (this.db.query("SELECT * FROM team_goals ORDER BY updated_at DESC").all() as Array<Record<string, unknown>>);
+    return rows.map((r) => ({
+      goalId: String(r.goal_id),
+      projectId: String(r.project_id),
+      goal: String(r.goal),
+      status: String(r.status) as PersistedTeamGoalRow["status"],
+      ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
+      ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
+      taskIds: JSON.parse(String(r.task_ids_json || "[]")) as string[],
+      reported: Number(r.reported ?? 0) === 1,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  public markTaskAutonomousFlag(taskId: string, goalId?: string | null): void {
+    this.runAtomicWrite(() => {
+      this.db
+        .query("UPDATE tasks SET is_autonomous = 1, goal_id = coalesce(?, goal_id) WHERE id = ?")
+        .run(goalId ?? null, taskId);
+    });
+  }
+
+  public listAutonomousTaskIds(): string[] {
+    const rows = this.db.query("SELECT id FROM tasks WHERE is_autonomous = 1").all() as Array<{ id: string }>;
+    return rows.map((r) => String(r.id));
   }
 
   // --- Sessions, Admissions & Messages ---

@@ -382,10 +382,16 @@ export async function handleMcpJsonRpcRequest(
       }
       try {
         const result = await callTool(name, args);
+        const hasErrorField =
+          Boolean(result) &&
+          typeof result === "object" &&
+          !Array.isArray(result) &&
+          typeof (result as { error?: unknown }).error === "string" &&
+          (result as { error: string }).error.trim().length > 0;
         return {
           jsonrpc: "2.0",
           id,
-          result: textResult(typeof result === "string" ? result : JSON.stringify(result, null, 2), false),
+          result: textResult(typeof result === "string" ? result : JSON.stringify(result, null, 2), hasErrorField),
         };
       } catch (err) {
         return {
@@ -488,9 +494,15 @@ export function startStdioLoop(callTool: CallToolFn, opts?: { exitOnEnd?: boolea
     inFlight.add(task);
   };
 
+  const MAX_STDIN_BUFFER_BYTES = 8 * 1024 * 1024;
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk: string) => {
     buffer += chunk;
+    if (buffer.length > MAX_STDIN_BUFFER_BYTES) {
+      process.stderr.write("mcpBridge: stdin line exceeded 8MB limit; resetting buffer\n");
+      buffer = "";
+      return;
+    }
     let nl: number;
     while ((nl = buffer.indexOf("\n")) !== -1) {
       const line = buffer.slice(0, nl);

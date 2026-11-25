@@ -130,13 +130,26 @@ export function chunkTextSemantically(text: string, maxChunkChars = 900, overlap
 
   const chunks: string[] = [];
   let current = "";
+  const safeStep = Math.max(1, maxChunkChars - Math.min(overlapChars, Math.floor(maxChunkChars / 2)));
+
   for (const para of paragraphs) {
+    if (para.length > maxChunkChars) {
+      if (current) {
+        chunks.push(current);
+        current = "";
+      }
+      for (let offset = 0; offset < para.length; offset += safeStep) {
+        chunks.push(para.slice(offset, offset + maxChunkChars));
+        if (offset + maxChunkChars >= para.length) break;
+      }
+      continue;
+    }
     if (current.length + para.length + 2 <= maxChunkChars) {
       current = current ? `${current}\n\n${para}` : para;
     } else {
       if (current) chunks.push(current);
       const tail = current.slice(-overlapChars);
-      current = tail ? `${tail}\n\n${para}`.slice(0, maxChunkChars + overlapChars) : para.slice(0, maxChunkChars);
+      current = tail && tail.length + para.length + 2 <= maxChunkChars + overlapChars ? `${tail}\n\n${para}` : para;
     }
   }
   if (current) chunks.push(current);
@@ -147,6 +160,8 @@ export class LocalSuperHermesMemory implements MemoryProvider {
   private readonly prefetchCache = new Map<string, string>();
   private readonly pendingDreamNamespaces = new Set<string>();
   private readonly dreamInFlight = new Set<string>();
+  private readonly dreamInFlightPromises = new Map<string, Promise<number>>();
+  private readonly dreamRetries = new Map<string, number>();
   private readonly dreamPendingRescan = new Set<string>();
   private readonly dreamPendingInstant = new Set<string>();
   private dreamTimer: ReturnType<typeof setTimeout> | null = null;
@@ -327,8 +342,10 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     });
 
     if (params.instant || this.config.memory.dreaming.mode === "instant") {
-      if (this.dreamInFlight.has(params.namespace)) {
+      const active = this.dreamInFlightPromises.get(params.namespace);
+      if (active) {
         this.dreamPendingInstant.add(params.namespace);
+        await active.catch(() => {});
       }
       await this.runDreamBatch(params.namespace);
     } else {
@@ -369,11 +386,18 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       return 0;
     }
 
+    const work = this.executeDreamBatchInternal(namespace);
     this.dreamInFlight.add(namespace);
+    this.dreamInFlightPromises.set(namespace, work);
+    return work;
+  }
+
+  private async executeDreamBatchInternal(namespace: string): Promise<number> {
+    let pendingDocs: Array<{ id: string; updated_at: number }> = [];
     try {
-      const pendingDocs = this.db.db
-        .query("SELECT id FROM documents WHERE namespace = ? AND dream_status = 'pending' ORDER BY updated_at ASC LIMIT ?")
-        .all(namespace, this.config.memory.dreaming.maxBatchDocs) as Array<{ id: string }>;
+      pendingDocs = this.db.db
+        .query("SELECT id, updated_at FROM documents WHERE namespace = ? AND dream_status = 'pending' ORDER BY updated_at ASC LIMIT ?")
+        .all(namespace, this.config.memory.dreaming.maxBatchDocs) as Array<{ id: string; updated_at: number }>;
 
       if (pendingDocs.length === 0) return 0;
 
@@ -456,8 +480,13 @@ export class LocalSuperHermesMemory implements MemoryProvider {
           insertedFacts.push(inserted);
           applied += 1;
         }
-        for (const id of docIds) {
-          this.db.db.query("UPDATE documents SET dream_status = 'done', updated_at = ? WHERE id = ?").run(Date.now(), id);
+        const doneAt = Date.now();
+        for (const doc of pendingDocs) {
+          // Guard against concurrent re-ingestion overwriting a fresher pending document
+          this.db.db
+            .query("UPDATE documents SET dream_status = 'done', updated_at = ? WHERE id = ? AND updated_at <= ?")
+            .run(doneAt, doc.id, doc.updated_at);
+          this.dreamRetries.delete(doc.id);
         }
       });
 
@@ -467,10 +496,28 @@ export class LocalSuperHermesMemory implements MemoryProvider {
 
       return applied;
     } catch {
-      // Fail-open on dreaming errors
+      // Fail-open on dreaming errors, but cap retries so poisoned docs don't stall the queue head forever.
+      for (const doc of pendingDocs) {
+        const tries = (this.dreamRetries.get(doc.id) ?? 0) + 1;
+        if (tries >= 3) {
+          this.dreamRetries.delete(doc.id);
+          try {
+            this.db.runAtomicWrite(() => {
+              this.db.db
+                .query("UPDATE documents SET dream_status = 'failed', updated_at = ? WHERE id = ? AND updated_at <= ?")
+                .run(Date.now(), doc.id, doc.updated_at);
+            });
+          } catch {
+            // ignore on shutdown
+          }
+        } else {
+          this.dreamRetries.set(doc.id, tries);
+        }
+      }
       return 0;
     } finally {
       this.dreamInFlight.delete(namespace);
+      this.dreamInFlightPromises.delete(namespace);
       const shouldRescan = this.dreamPendingRescan.delete(namespace);
       const wasInstant = this.dreamPendingInstant.delete(namespace);
       if (shouldRescan) {

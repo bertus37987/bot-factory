@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { HubConfigSchema, type HubConfig } from "@bot-factory/shared";
+import { validateOpenByosConfigPatch } from "./phase3/selfMod";
 
 export function expandHome(inputPath: string): string {
   if (inputPath === "~") return homedir();
@@ -358,6 +359,10 @@ export function resolveHubConfigInspection(overrides?: {
   }
 
   const parsed = HubConfigSchema.parse(raw);
+  const policyCheck = validateOpenByosConfigPatch(parsed);
+  if (!policyCheck.ok) {
+    throw new Error(`invalid_boot_config: ${policyCheck.errors.join("; ")}`);
+  }
   if (overrides?.port !== undefined) parsed.hub.port = overrides.port;
 
   const rootDir = explicitRoot ? expandHome(explicitRoot) : expandHome(parsed.hub.rootDir);

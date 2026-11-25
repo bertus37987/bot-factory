@@ -15,6 +15,25 @@ import type {
 interface ActiveNativeSession {
   spec: RuntimeSessionSpec;
   abortController: AbortController | null;
+  turnMutex: Promise<void>;
+}
+
+const MAX_SSE_BUFFER_CHARS = 16 * 1024 * 1024;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+async function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("HTTP request aborted");
+  await new Promise<void>((resolveFn, rejectFn) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolveFn();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      rejectFn(signal.reason instanceof Error ? signal.reason : new Error("HTTP request aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 type ExtendedProviderConfig = Omit<HubConfig["providers"][string], "protocol" | "runtime"> & {
@@ -410,7 +429,9 @@ function compactStaleToolOutputs(entries: StaleToolEntry[], currentStep: number)
 
 function createToolLoopTracker() {
   const signatureCounts = new Map<string, number>();
+  const lastSignatureOutput = new Map<string, string>();
   let consecutiveErrorSteps = 0;
+  let lastBatchSigs = new Map<string, string>();
 
   return {
     evaluateBatch(calls: Array<{ id: string; name: string; args: Record<string, unknown>; parseError?: string }>): {
@@ -419,8 +440,10 @@ function createToolLoopTracker() {
     } {
       const blockedCallIds = new Map<string, string>();
       let trippedReason: string | null = null;
+      lastBatchSigs = new Map();
       for (const call of calls) {
         const sig = call.parseError ? `${call.name}::PARSE_ERROR` : `${call.name}::${stableStringify(call.args)}`;
+        lastBatchSigs.set(call.id, sig);
         const count = (signatureCounts.get(sig) ?? 0) + 1;
         signatureCounts.set(sig, count);
         if (count >= DOOM_LOOP_REPEAT_THRESHOLD) {
@@ -431,7 +454,20 @@ function createToolLoopTracker() {
       }
       return { blockedCallIds, trippedReason };
     },
-    recordStepOutcomes(results: Array<{ isError: boolean }>): string | null {
+    recordStepOutcomes(results: Array<{ id?: string; name?: string; output?: string; isError: boolean }>): string | null {
+      // Allow legitimate polling tools whose output actually changes between polls without false-tripping.
+      for (const r of results) {
+        if (r.id && r.output !== undefined && !r.isError) {
+          const sig = lastBatchSigs.get(r.id);
+          if (sig && (r.name === "bf_subagent_status" || r.name === "bf_subagent_wait" || r.name === "bf_team_status")) {
+            const prevOut = lastSignatureOutput.get(sig);
+            if (prevOut !== undefined && prevOut !== r.output) {
+              signatureCounts.set(sig, 1);
+            }
+            lastSignatureOutput.set(sig, r.output);
+          }
+        }
+      }
       if (results.length > 0 && results.every((r) => r.isError)) {
         consecutiveErrorSteps += 1;
         if (consecutiveErrorSteps >= CONSECUTIVE_ERROR_STEP_THRESHOLD) {
@@ -657,6 +693,9 @@ async function* parseSseStream(
       const { done, value } = await Promise.race([reader.read(), abortPromise]);
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
+      if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+        throw new Error("HTTP SSE line buffer exceeded 16MB safety limit");
+      }
 
       let nl = buffer.indexOf("\n");
       while (nl !== -1) {
@@ -784,7 +823,7 @@ export class NativeHttpRuntime implements AgentRuntime {
   }
 
   public async startSession(spec: RuntimeSessionSpec): Promise<RuntimeSessionHandle> {
-    this.sessions.set(spec.sessionId, { spec, abortController: null });
+    this.sessions.set(spec.sessionId, { spec, abortController: null, turnMutex: Promise.resolve() });
     return {
       sessionId: spec.sessionId,
       agentId: spec.agentId,
@@ -802,9 +841,18 @@ export class NativeHttpRuntime implements AgentRuntime {
       return;
     }
 
+    const prevTurn = active.turnMutex;
+    let releaseTurn!: () => void;
+    const currentTurnDone = new Promise<void>((res) => {
+      releaseTurn = res;
+    });
+    active.turnMutex = prevTurn.catch(() => {}).then(() => currentTurnDone);
+    await prevTurn.catch(() => {});
+
     const providerCfg = this.config.providers[active.spec.provider] as ExtendedProviderConfig | undefined;
     const modelCfg = providerCfg?.models[active.spec.model];
     if (!providerCfg || !modelCfg) {
+      releaseTurn();
       yield { type: "error", message: `Unknown provider/model ${active.spec.provider}/${active.spec.model}` };
       return;
     }
@@ -901,6 +949,7 @@ export class NativeHttpRuntime implements AgentRuntime {
       }
     } finally {
       active.abortController = null;
+      releaseTurn();
     }
   }
 
@@ -967,9 +1016,13 @@ export class NativeHttpRuntime implements AgentRuntime {
     calls: Array<{ id: string; name: string; args: Record<string, unknown>; parseError?: string }>,
     onToolCall: NonNullable<TurnInput["onToolCall"]>,
     blockedOutputs?: Map<string, string>,
+    signal?: AbortSignal,
   ): AsyncGenerator<NormalizedAgentEvent, Array<{ id: string; name: string; output: string; isError: boolean }>> {
     const results: Array<{ id: string; name: string; output: string; isError: boolean }> = [];
     for (const call of calls) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("Turn aborted between tool calls");
+      }
       yield {
         type: "tool_call",
         toolCallId: call.id,
@@ -1103,6 +1156,10 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (res.ok) break;
 
           const errText = await res.text();
+          if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
+            await abortableSleep(250 * 2 ** attempt, reqSig.signal);
+            continue;
+          }
           if ((res.status === 400 || res.status === 422) && attempt < 3) {
             let retried = false;
             if (includeReasoningEffort && /reasoning_effort|extra_forbidden|unrecognized|unknown/i.test(errText)) {
@@ -1316,7 +1373,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           });
 
           const batchCheck = loopTracker.evaluateBatch(parsedCalls);
-          const toolResults = yield* this.executeToolCalls(parsedCalls, onToolCall, batchCheck.blockedCallIds);
+          const toolResults = yield* this.executeToolCalls(parsedCalls, onToolCall, batchCheck.blockedCallIds, signal);
           const consecErrReason = loopTracker.recordStepOutcomes(toolResults);
           const breakerReason = batchCheck.trippedReason ?? consecErrReason;
           hasToolHistoryInTurn = true;
@@ -1420,7 +1477,7 @@ export class NativeHttpRuntime implements AgentRuntime {
       try {
         let res: Response | null = null;
 
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 4; attempt++) {
           const generationConfig: Record<string, unknown> = { temperature: 0.3 };
           if (includeThinkingConfig && reasoningEffort) {
             generationConfig.thinkingConfig = {
@@ -1453,6 +1510,10 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (res.ok) break;
 
           const errText = await res.text();
+          if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
+            await abortableSleep(250 * 2 ** attempt, reqSig.signal);
+            continue;
+          }
           if (res.status === 400 && includeThinkingConfig && /thinkingConfig|thinkingBudget|thinking/i.test(errText)) {
             includeThinkingConfig = false;
             continue;
@@ -1555,7 +1616,7 @@ export class NativeHttpRuntime implements AgentRuntime {
         if (functionCalls.length > 0 && onToolCall && !mustDisableTools) {
           contents.push({ role: "model", parts: modelParts });
           const batchCheck = loopTracker.evaluateBatch(functionCalls);
-          const toolResults = yield* this.executeToolCalls(functionCalls, onToolCall, batchCheck.blockedCallIds);
+          const toolResults = yield* this.executeToolCalls(functionCalls, onToolCall, batchCheck.blockedCallIds, signal);
           const consecErrReason = loopTracker.recordStepOutcomes(toolResults);
           const breakerReason = batchCheck.trippedReason ?? consecErrReason;
           hasToolHistoryInTurn = true;
@@ -1711,6 +1772,10 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (res.ok) break;
 
           const errText = await res.text();
+          if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
+            await abortableSleep(250 * 2 ** attempt, reqSig.signal);
+            continue;
+          }
           if (res.status === 400 && attempt < 3) {
             let retried = false;
             if (allowThinking && /thinking|budget_tokens/i.test(errText)) {
@@ -1914,7 +1979,7 @@ export class NativeHttpRuntime implements AgentRuntime {
 
           messages.push({ role: "assistant", content: assistantBlocks });
           const batchCheck = loopTracker.evaluateBatch(parsedCalls);
-          const toolResults = yield* this.executeToolCalls(parsedCalls, onToolCall, batchCheck.blockedCallIds);
+          const toolResults = yield* this.executeToolCalls(parsedCalls, onToolCall, batchCheck.blockedCallIds, signal);
           const consecErrReason = loopTracker.recordStepOutcomes(toolResults);
           const breakerReason = batchCheck.trippedReason ?? consecErrReason;
           hasToolHistoryInTurn = true;

@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
@@ -937,18 +938,30 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     }
 
     if (process.platform === "win32" && pid) {
+      let killed = false;
       try {
-        Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
+        const res = Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
+        killed = res.exitCode === 0;
       } catch {
+        killed = false;
+      }
+      if (!killed) {
         try {
-          state.proc.kill();
+          state.proc.kill("SIGKILL");
         } catch {
           // ignore
         }
       }
     } else {
+      if (pid) {
+        try {
+          process.kill(-pid, "SIGTERM");
+        } catch {
+          // not a process group leader
+        }
+      }
       try {
-        state.proc.kill();
+        state.proc.kill("SIGTERM");
       } catch {
         // ignore
       }
@@ -973,19 +986,47 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     }
 
     if (process.platform === "win32" && pid) {
+      let killed = false;
       try {
         const killer = Bun.spawn(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
-        await killer.exited;
+        const code = await killer.exited;
+        killed = code === 0;
       } catch {
+        killed = false;
+      }
+      if (!killed) {
         try {
-          state.proc.kill();
+          state.proc.kill("SIGKILL");
         } catch {
           // ignore
         }
       }
     } else {
+      if (pid) {
+        try {
+          process.kill(-pid, "SIGTERM");
+        } catch {
+          // ignore
+        }
+      }
       try {
-        state.proc.kill();
+        state.proc.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+
+    await Promise.race([state.proc.exited.catch(() => {}), new Promise<void>((r) => setTimeout(r, 1500))]);
+    if (state.proc.exitCode === null && !state.proc.killed) {
+      if (process.platform !== "win32" && pid) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        state.proc.kill("SIGKILL");
       } catch {
         // ignore
       }
@@ -1048,12 +1089,26 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     if (!state.proc.stderr || typeof state.proc.stderr === "number") return;
     const reader = state.proc.stderr.getReader();
     const decoder = new TextDecoder();
+    let lineBuf = "";
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        const text = this.scrubber.scrub(decoder.decode(value, { stream: true }));
-        appendFileSync(logFile, text, "utf8");
+        lineBuf += decoder.decode(value, { stream: true });
+        if (lineBuf.length > 1024 * 1024) {
+          lineBuf = lineBuf.slice(-262_144);
+        }
+        let nl = lineBuf.indexOf("\n");
+        while (nl !== -1) {
+          const line = lineBuf.slice(0, nl + 1);
+          lineBuf = lineBuf.slice(nl + 1);
+          await appendFile(logFile, this.scrubber.scrub(line), "utf8").catch(() => {});
+          nl = lineBuf.indexOf("\n");
+        }
+      }
+      lineBuf += decoder.decode();
+      if (lineBuf) {
+        await appendFile(logFile, this.scrubber.scrub(lineBuf), "utf8").catch(() => {});
       }
     } catch {
       // ignore on shutdown
@@ -1085,11 +1140,17 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     const decoder = new TextDecoder();
     let buffer = "";
 
+    const MAX_STDOUT_BUFFER_CHARS = 16 * 1024 * 1024;
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_STDOUT_BUFFER_CHARS) {
+          this.pushEvent(state, { type: "error", message: "acp_stdout_buffer_exceeded_16mb" });
+          buffer = "";
+          break;
+        }
         let nl = buffer.indexOf("\n");
         while (nl !== -1) {
           const line = buffer.slice(0, nl).trim();
@@ -1097,6 +1158,10 @@ export class AcpSubprocessRuntime implements AgentRuntime {
           if (line) this.handleInboundLine(state, line);
           nl = buffer.indexOf("\n");
         }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        this.handleInboundLine(state, buffer.trim());
       }
     } catch {
       // ignore stream close
@@ -1280,10 +1345,10 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       );
 
       if (evalRes.decision === "deny") {
+        // Hard-deny cancels the tool call cleanly without stranding the bot in interactive requires_action.
         this.pushEvent(state, {
-          type: "permission_escalated",
-          requestId: String(reqId),
-          reason: this.scrubber.scrub(evalRes.reason),
+          type: "thought",
+          text: `[Security Policy Blocked] ${this.scrubber.scrub(evalRes.reason)}`,
         });
         this.writeJsonLine(state, { jsonrpc: "2.0", id: reqId, result: { outcome: { outcome: "cancelled" } } });
         return;
