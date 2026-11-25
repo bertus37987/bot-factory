@@ -692,8 +692,6 @@ export function BrowserChrome({
           display: "flex",
           alignItems: "center",
           gap: 4,
-          background: "var(--bg-canvas)",
-          borderBottom: "1px solid var(--border-subtle)",
           padding: "0 8px",
         }}
       >
@@ -734,7 +732,7 @@ export function BrowserChrome({
 
         {/* Interactive breadcrumb / URL omnibox */}
         <div
-          className="iab-omnibox browser-omnibox"
+          className={`iab-omnibox browser-omnibox${omniboxEditing ? " is-editing" : ""}`}
           onClick={() => {
             if (!omniboxEditing) enterOmniboxEdit();
           }}
@@ -752,13 +750,16 @@ export function BrowserChrome({
               : omniboxFeedback
                 ? "1px solid var(--status-warning-border)"
                 : "1px solid var(--border-subtle)",
-            background: omniboxEditing ? "var(--bg-canvas)" : "var(--studio-panel)",
             cursor: omniboxEditing ? "text" : "pointer",
             overflow: "hidden",
           }}
         >
           {activeTab?.kind === "web" ? (
-            <Lock size={11} strokeWidth={1.6} color="var(--ink-faint)" style={{ marginRight: 6, flexShrink: 0 }} />
+            /^https:\/\//i.test(activeTab.target) ? (
+              <Lock size={11} strokeWidth={1.6} color="var(--ink-faint)" style={{ marginRight: 6, flexShrink: 0 }} />
+            ) : (
+              <Globe size={11} strokeWidth={1.6} color="var(--ink-faint)" style={{ marginRight: 6, flexShrink: 0 }} />
+            )
           ) : activeTab ? (
             <span style={{ marginRight: 6, display: "inline-flex", flexShrink: 0 }}>
               <TabKindIcon kind={activeTab.kind} size={11} />

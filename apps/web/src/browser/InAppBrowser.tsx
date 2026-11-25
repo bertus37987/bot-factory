@@ -261,7 +261,6 @@ export function InAppBrowser({
         flexDirection: "column",
         height: "100%",
         minHeight: 0,
-        background: "var(--bg-canvas)",
         color: "var(--ink-primary)",
         fontFamily: "var(--font-sans)",
         position: "relative",
@@ -313,7 +312,6 @@ export function InAppBrowser({
           flex: 1,
           minHeight: 0,
           position: "relative",
-          background: "var(--bg-canvas)",
           overflow: "hidden",
         }}
       >
@@ -374,7 +372,6 @@ export function InAppBrowser({
                   style={{
                     width: "100%",
                     height: "100%",
-                    background: "var(--stage-3d-bg, var(--bg-surface-subtle))",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",

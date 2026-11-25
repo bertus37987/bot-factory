@@ -487,7 +487,7 @@ kbd {
 }
 
 .bot-roster-row:has(> .bear-avatar-wrap) {
-  min-height: 108px;
+  min-height: 46px;
 }
 
 .bot-roster-name {
@@ -1073,11 +1073,10 @@ kbd {
   28% { transform: translateY(-4px) scale(1); opacity: 1; }
 }
 
-.bear-avatar-wrap,
-.bf-beaver-wrap {
+.bear-avatar-wrap {
   position: relative;
   display: inline-flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   flex-shrink: 0;
   border-radius: 9999px;
@@ -1085,13 +1084,13 @@ kbd {
   user-select: none;
 }
 
-.bear-avatar-wrap[data-role="orchestrator"] { --bear-dot: #ffd45f; --bear-glow: #ffd45f66; }
-.bear-avatar-wrap[data-role="team_lead"] { --bear-dot: #fff29a; --bear-glow: #fff29a66; }
-.bear-avatar-wrap[data-role="builder"] { --bear-dot: #5c8cff; --bear-glow: #5c8cff73; }
-.bear-avatar-wrap[data-role="artist_3d"] { --bear-dot: #e2bcff; --bear-glow: #e2bcff66; }
-.bear-avatar-wrap[data-role="research"] { --bear-dot: #b5ffc3; --bear-glow: #b5ffc366; }
-.bear-avatar-wrap[data-role="verifier"] { --bear-dot: #ffb9dc; --bear-glow: #ffb9dc66; }
-.bear-avatar-wrap[data-role="cub"] { --bear-dot: #55d6ff; --bear-glow: #55d6ff66; }
+.bear-avatar-wrap[data-role="orchestrator"] { --bear-dot: #e3ad54; }
+.bear-avatar-wrap[data-role="team_lead"] { --bear-dot: #4ea874; }
+.bear-avatar-wrap[data-role="builder"] { --bear-dot: #648dcc; }
+.bear-avatar-wrap[data-role="artist_3d"] { --bear-dot: #b093cc; }
+.bear-avatar-wrap[data-role="research"] { --bear-dot: #78ba96; }
+.bear-avatar-wrap[data-role="verifier"] { --bear-dot: #d6889e; }
+.bear-avatar-wrap[data-role="cub"] { --bear-dot: #dca872; }
 
 .bear-plush-body {
   position: relative;
@@ -1101,7 +1100,7 @@ kbd {
   display: block;
   pointer-events: none;
   user-select: none;
-  filter: drop-shadow(0 0 5px var(--bear-glow, rgb(255 255 255 / 0.18))) drop-shadow(0 4px 5px rgb(0 0 0 / 0.48));
+  filter: drop-shadow(0 1.5px 2.5px rgb(0 0 0 / 0.24));
 }
 
 .bear-eye-rig {
@@ -1139,23 +1138,26 @@ kbd {
 .bear-working-dots {
   position: absolute;
   left: 50%;
-  bottom: 0;
+  bottom: -2px;
   z-index: 4;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 8px;
+  gap: 2.5px;
+  height: 9px;
+  padding: 0 3px;
+  border-radius: 9999px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
   transform: translateX(-50%);
   pointer-events: none;
 }
 
 .bear-working-dots > span {
-  width: 4px;
-  height: 4px;
+  width: 3.5px;
+  height: 3.5px;
   border-radius: 9999px;
-  background: var(--bear-dot, #ffffff);
-  box-shadow: 0 0 4px var(--bear-dot, #ffffff);
+  background: var(--bear-dot, var(--accent-orange));
 }
 
 .bear-working-dots > span:nth-child(2) { animation-delay: 0.13s; }
@@ -1175,7 +1177,7 @@ kbd {
   z-index: 3;
 }
 
-.bf-beaver-badge {
+.bear-avatar-badge {
   position: absolute;
   right: -3px;
   bottom: -3px;
@@ -1329,8 +1331,7 @@ kbd {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent-cyan);
-  box-shadow: 0 0 8px var(--accent-cyan-glow);
+  background: var(--accent-orange);
   flex-shrink: 0;
 }
 
@@ -2802,9 +2803,9 @@ kbd {
 }
 
 .bcs-avatar-fallback {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
   background: var(--bg-surface-subtle);
   border: var(--hairline);
   display: flex;
@@ -3403,6 +3404,18 @@ kbd {
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--ink-secondary);
+}
+
+.browser-omnibox.is-editing {
+  background: var(--bg-canvas);
+}
+
+.iab-canvas {
+  background: var(--bg-canvas);
+}
+
+.model3d-stage {
+  background: var(--stage-3d-bg, var(--bg-surface-subtle));
 }
 
 .browser-omnibox input {
@@ -4208,7 +4221,7 @@ kbd {
   flex: none;
   color: var(--ink-faint);
   font-size: 10px;
-  font-weight: 650;
+  font-weight: 600;
   white-space: nowrap;
 }
 .drawer-thread-list {
@@ -4226,7 +4239,7 @@ kbd {
   min-height: 42px;
   padding: 5px 7px;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: 10px;
   background: transparent;
   color: var(--ink-primary);
   text-align: left;
@@ -4243,13 +4256,13 @@ kbd {
   min-width: 0;
   gap: 1px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .drawer-thread-copy small {
   overflow: hidden;
   color: var(--ink-faint);
   font-size: 10px;
-  font-weight: 550;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4307,17 +4320,22 @@ kbd {
 }
 
 .iab-image-toolbar-hint {
-  padding-inline: 2px 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 4px;
   color: var(--ink-muted);
   font-size: 10.5px;
   white-space: nowrap;
 }
 
+/* ==========================================================================
+   Vanta Black Studio Surface System (Monochrome Hairlines + Burnt-Orange Focus)
+   Backdrop blur is reserved strictly for floating overlays/popovers/modals.
+   ========================================================================== */
+
 [data-theme="vanta"] .app-shell-v3 {
-  background:
-    radial-gradient(circle at 18% -8%, rgba(56, 189, 248, 0.105), transparent 31%),
-    radial-gradient(circle at 92% 8%, rgba(232, 107, 44, 0.055), transparent 28%),
-    linear-gradient(180deg, #020306 0%, #000000 48%, #010204 100%);
+  background: #000000;
 }
 
 [data-theme="vanta"] .icon-rail,
@@ -4325,17 +4343,16 @@ kbd {
 [data-theme="vanta"] .browser-chrome-tabs,
 [data-theme="vanta"] .browser-chrome-nav,
 [data-theme="vanta"] .modal-header,
+[data-theme="vanta"] .modal-footer,
 [data-theme="vanta"] .escalation-header {
-  background: rgba(4, 7, 12, 0.68);
-  border-color: rgba(191, 232, 255, 0.105);
-  backdrop-filter: blur(22px) saturate(145%);
-  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  background: var(--studio-panel);
+  border-color: var(--border-hairline);
 }
 
 [data-theme="vanta"] .chat-root,
 [data-theme="vanta"] .bots-center-shell,
 [data-theme="vanta"] .iab-shell {
-  background: transparent;
+  background: var(--bg-canvas);
 }
 
 [data-theme="vanta"] :is(
@@ -4343,7 +4360,7 @@ kbd {
   .drawer-item.active,
   .drawer-thread-item.active,
   .pinned-bot-tile,
-  .bot-roster-row,
+  .bot-roster-row.active,
   .goal-banner,
   .kanban-col,
   .task-card,
@@ -4355,13 +4372,18 @@ kbd {
   .chat-memory-badge,
   .chat-thought-pill
 ) {
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.014)),
-    rgba(8, 12, 19, 0.56);
-  border-color: rgba(191, 232, 255, 0.105);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  background: var(--studio-panel);
+  border-color: var(--border-hairline);
+}
+
+[data-theme="vanta"] :is(
+  .drawer-item.active,
+  .drawer-thread-item.active,
+  .bot-roster-row.active,
+  .browser-tab.active
+) {
+  background: var(--studio-selected);
+  border-color: var(--border-strong);
 }
 
 [data-theme="vanta"] :is(
@@ -4373,50 +4395,46 @@ kbd {
   .rail-mode-btn:hover,
   .rail-util-btn:hover
 ) {
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.02)),
-    rgba(13, 20, 30, 0.66);
-  border-color: rgba(191, 232, 255, 0.17);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 [data-theme="vanta"] .drawer-item,
 [data-theme="vanta"] .drawer-thread-item,
 [data-theme="vanta"] .pinned-bot-tile,
 [data-theme="vanta"] .browser-tab {
-  border-color: rgba(191, 232, 255, 0.055);
+  border-color: transparent;
 }
 
 [data-theme="vanta"] .pc-card,
-[data-theme="vanta"] .pc-pop,
-[data-theme="vanta"] .palette-card,
-[data-theme="vanta"] .modal-card,
 [data-theme="vanta"] .pc-diff-tray {
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.082), rgba(255, 255, 255, 0.022) 42%, rgba(125, 211, 252, 0.025)),
-    rgba(5, 9, 15, 0.76);
-  border-color: rgba(191, 232, 255, 0.16);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 18px 48px rgba(0, 0, 0, 0.44),
-    0 0 24px rgba(56, 189, 248, 0.045);
-  backdrop-filter: blur(24px) saturate(155%);
-  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  background: var(--studio-panel);
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 
 [data-theme="vanta"] .chat-root .pc-card {
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.088), rgba(255, 255, 255, 0.024) 46%, rgba(125, 211, 252, 0.035)),
-    rgba(5, 9, 15, 0.8);
-  border-color: rgba(191, 232, 255, 0.18);
+  background: var(--studio-panel);
+  border-color: var(--border-strong);
 }
 
 [data-theme="vanta"] .pc-card:focus-within {
-  border-color: rgba(125, 211, 252, 0.5);
+  border-color: var(--accent-orange-border);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    0 0 0 1px rgba(125, 211, 252, 0.14),
-    0 0 26px rgba(56, 189, 248, 0.12),
-    0 18px 48px rgba(0, 0, 0, 0.5);
+    0 0 0 1px var(--accent-orange-soft),
+    0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* Floating overlays/popovers/modals only: subtle translucent surface */
+[data-theme="vanta"] .pc-pop,
+[data-theme="vanta"] .palette-card,
+[data-theme="vanta"] .modal-card,
+[data-theme="vanta"] .escalation-inbox {
+  background: rgba(12, 12, 16, 0.94);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
 [data-theme="vanta"] .pc-model-btn,
@@ -4444,22 +4462,14 @@ kbd {
 [data-theme="vanta"] .chat-root .chat-prose-assistant.role-orchestrator,
 [data-theme="vanta"] .chat-root :is(.inline-preview-card, .delivery-card),
 [data-theme="vanta"] .bcs-root .bcs-artifact {
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.052), rgba(255, 255, 255, 0.014)),
-    rgba(10, 13, 19, 0.68);
-  border: 1px solid rgba(191, 232, 255, 0.095);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(16px) saturate(142%);
-  -webkit-backdrop-filter: blur(16px) saturate(142%);
+  background: var(--studio-message);
+  border: 1px solid var(--border-hairline);
+  box-shadow: none;
 }
 
 [data-theme="vanta"] .bcs-bubble.bot,
 [data-theme="vanta"] .chat-bubble-human {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 8px 24px rgba(0, 0, 0, 0.22);
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  box-shadow: none;
 }
 
 [data-theme="vanta"] .bot-roster-row {
@@ -4467,31 +4477,18 @@ kbd {
 }
 
 [data-theme="vanta"] .modal-backdrop {
-  background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 [data-theme="vanta"] .pc-model-option.on,
 [data-theme="vanta"] .pc-pop-item.on,
 [data-theme="vanta"] .palette-item.selected {
-  background:
-    linear-gradient(135deg, rgba(125, 211, 252, 0.15), rgba(125, 211, 252, 0.045)),
-    rgba(8, 20, 30, 0.66);
-  box-shadow: inset 2px 0 0 var(--accent-cyan), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  background: var(--studio-selected);
+  box-shadow: inset 2px 0 0 var(--accent-orange);
 }
 
 [data-theme="vanta"] .pc-model-provider-head {
-  background: rgba(4, 7, 12, 0.88);
-}
-
-[data-theme="vanta"] .pc-pop {
-  background: rgba(16, 16, 20, 0.94);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-}
-
-
-[data-theme="vanta"] .app-shell-v3 {
-  background-color: #000000;
+  background: rgba(12, 12, 16, 0.96);
 }

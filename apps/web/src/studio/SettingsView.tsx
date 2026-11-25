@@ -479,7 +479,7 @@ export function SettingsView({
               {showAddProvider && (
                 <div className="task-card" style={{ background: "var(--bg-surface)", gap: 10 }}>
                   <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
-                    Add or Patch Provider (`config.update`)
+                    Add or Patch Provider
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
                     <input

@@ -30,7 +30,8 @@ function isSafeLink(rawUrl: string): boolean {
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
-  const tokenRe = /(`[^`\n]+`|\[[^\]]+\]\([^)]+\)|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*|_[^_\n]+_)/g;
+  const tokenRe =
+    /(`[^`\n]+`|\[[^\]]+\]\((?:[^()\s]+|\([^()\s]*\))+\)|\*\*[^*\n]+\*\*|(?<![\p{L}\p{N}_])__[^_\n]+__(?![\p{L}\p{N}_])|~~[^~\n]+~~|\*[^*\n]+\*|(?<![\p{L}\p{N}_])_[^_\n]+_(?![\p{L}\p{N}_]))/gu;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -49,15 +50,17 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         </code>,
       );
     } else if (token.startsWith("[")) {
-      const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
+      const linkMatch = /^\[([^\]]+)\]\((.+)\)$/.exec(token);
       if (linkMatch && isSafeLink(linkMatch[2]!)) {
+        const href = linkMatch[2]!.trim();
+        const isInternal = href.startsWith("/") || href.startsWith("#");
         out.push(
           <a
             key={key}
             className="md-link"
-            href={linkMatch[2]!.trim()}
-            target="_blank"
-            rel="noopener noreferrer"
+            href={href}
+            target={isInternal ? undefined : "_blank"}
+            rel={isInternal ? undefined : "noopener noreferrer"}
           >
             {linkMatch[1]}
           </a>,
@@ -117,12 +120,14 @@ function parseMarkdown(source: string): MdBlock[] {
       continue;
     }
 
-    const fenceMatch = /^```([^\s`]*)\s*$/.exec(trimmed);
+    const fenceMatch = /^(`{3,})([^\s`]*)\s*$/.exec(trimmed);
     if (fenceMatch) {
-      const lang = fenceMatch[1] ?? "";
+      const fence = fenceMatch[1]!;
+      const lang = fenceMatch[2] ?? "";
+      const closeRe = new RegExp(`^\`{${fence.length},}\\s*$`);
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !/^```\s*$/.test(lines[i]!.trim())) {
+      while (i < lines.length && !closeRe.test(lines[i]!.trim())) {
         codeLines.push(lines[i]!);
         i += 1;
       }
@@ -230,11 +235,14 @@ function CodeBlock({ lang, code }: { lang: string; code: string }): JSX.Element 
   }, []);
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1600);
-    });
+    void navigator.clipboard
+      ?.writeText(code)
+      .then(() => {
+        setCopied(true);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => {});
   };
 
   return (

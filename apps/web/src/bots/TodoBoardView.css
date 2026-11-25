@@ -274,20 +274,6 @@
   background: var(--status-success-ink);
 }
 
-.todo-board-progress-fill.is-complete::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 45%;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.38) 50%,
-    transparent 100%
-  );
-  animation: todo-progress-shimmer 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
 /* View Switcher & Filters */
 .todo-board-toolbar {
   display: flex;
@@ -882,7 +868,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  animation: todo-review-breathe 2.6s ease-in-out infinite;
 }
 
 .todo-board-ring-blocked {
@@ -897,9 +882,8 @@
   justify-content: center;
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
-  animation: todo-blocked-pulse 1.9s ease-in-out infinite;
 }
 
 .todo-board-ring-done {

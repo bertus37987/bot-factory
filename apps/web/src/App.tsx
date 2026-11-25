@@ -590,26 +590,20 @@ export function App() {
   // Compute Context/Memory Ring % from loaded L1 memory budgets
   const contextBudget = useMemo(() => {
     const entries = Object.values(bf.l1Memory);
-    if (entries.length === 0) {
-      return { percent: 18, tooltip: "L1 Memory & Context budget" };
-    }
+    if (entries.length === 0) return null;
     let used = 0;
     let max = 0;
     for (const entry of entries) {
       used += entry.usedChars;
       max += entry.maxChars;
     }
-    const percent = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;
+    if (max <= 0) return null;
+    const percent = Math.min(100, Math.round((used / max) * 100));
     return {
       percent,
       tooltip: `L1 Memory & Context: ${used.toLocaleString()} / ${max.toLocaleString()} chars (${percent}%)`,
     };
   }, [bf.l1Memory]);
-
-  const memoryRecalledActive = useMemo(() => {
-    const hasL1Content = Object.values(bf.l1Memory).some((e) => e.usedChars > 0);
-    return hasL1Content || bf.l2Facts.length > 0;
-  }, [bf.l1Memory, bf.l2Facts.length]);
 
   const selectBotsTeam = useCallback((projectId: string) => {
     setSelectedProjectId(projectId);
@@ -1008,7 +1002,7 @@ export function App() {
                         >
                           {expanded ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
                           <span className="drawer-item-label">{p.name}</span>
-                          <span className="drawer-item-meta">{members.length} {members.length === 1 ? "bear" : "bears"}</span>
+                          <span className="drawer-item-meta">{members.length} {members.length === 1 ? "bot" : "bots"}</span>
                         </button>
                         {expanded && (
                           <div className="drawer-thread-list">
@@ -1106,7 +1100,7 @@ export function App() {
               <div className="drawer-scroll">
                 {bf.projects.length === 0 && (
                   <div className="drawer-empty-hint">
-                    No projects yet. Click <b>+ Project</b> above to provision one.
+                    No projects yet. Use <b>+ Project</b> to start.
                   </div>
                 )}
 
@@ -1174,8 +1168,9 @@ export function App() {
                             >
                               <BotAvatar
                                 role={meta.role}
-                                size={92}
+                                size={30}
                                 live
+                                decorative
                                 agentStatus={bot.status}
                                 seed={bot.id}
                               />
@@ -1221,6 +1216,7 @@ export function App() {
                                       >
                                         <BotAvatar
                                           live
+                                          decorative
                                           role="cub"
                                           size={22}
                                           active={sub.status === "working"}
@@ -1387,9 +1383,8 @@ export function App() {
                 providers={bf.providers}
                 selectedTarget={effectiveChatTarget}
                 onSelectTarget={handleSelectTarget}
-                contextPercent={contextBudget.percent}
-                contextTooltip={contextBudget.tooltip}
-                memoryRecalledActive={memoryRecalledActive}
+                contextPercent={contextBudget?.percent}
+                contextTooltip={contextBudget?.tooltip}
                 gitDiff={activeGitDiff}
                 effort={effort}
                 autonomy={autonomy}

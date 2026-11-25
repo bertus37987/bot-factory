@@ -20,32 +20,32 @@ interface FaceShape {
 
 const PLUSH_PALETTES: Record<BotRoleKind, PlushPalette> = {
   orchestrator: {
-    fur: "#f5a917", furLight: "#ffd45f", furDark: "#b86f00",
-    innerEar: "#ffe3a3", muzzle: "#fff0c8", accent: "#fff35c", accentDark: "#5c3600",
+    fur: "#c98a2e", furLight: "#e3ad54", furDark: "#8a5612",
+    innerEar: "#f2d8a7", muzzle: "#f8ebd2", accent: "#e8a838", accentDark: "#5c390c",
   },
   team_lead: {
-    fur: "#ffe066", furLight: "#fff29a", furDark: "#c89400",
-    innerEar: "#fff8c8", muzzle: "#fff6d7", accent: "#39e75f", accentDark: "#075b2a",
+    fur: "#c7a74a", furLight: "#dfca7a", furDark: "#8a6f24",
+    innerEar: "#f4ebc4", muzzle: "#faf4dc", accent: "#2e8f5b", accentDark: "#14492d",
   },
   builder: {
-    fur: "#245bff", furLight: "#5c8cff", furDark: "#102b9c",
-    innerEar: "#a9c6ff", muzzle: "#dce9ff", accent: "#ffd43b", accentDark: "#503800",
+    fur: "#3c67a8", furLight: "#648dcc", furDark: "#224173",
+    innerEar: "#b5cae8", muzzle: "#dce7f7", accent: "#d49a2a", accentDark: "#593e0e",
   },
   artist_3d: {
-    fur: "#c78cff", furLight: "#e2bcff", furDark: "#8046c8",
-    innerEar: "#efd9ff", muzzle: "#f7e9ff", accent: "#ff4fa3", accentDark: "#721348",
+    fur: "#8c6ba8", furLight: "#b093cc", furDark: "#5a3f73",
+    innerEar: "#decff0", muzzle: "#f0e8fa", accent: "#c75d8a", accentDark: "#692241",
   },
   research: {
-    fur: "#83f29b", furLight: "#b5ffc3", furDark: "#279b4e",
-    innerEar: "#d8ffdf", muzzle: "#ecfff0", accent: "#ffd84d", accentDark: "#315b22",
+    fur: "#4e9670", furLight: "#78ba96", furDark: "#2e6146",
+    innerEar: "#c5e8d5", muzzle: "#e5f5ec", accent: "#cca447", accentDark: "#3a572a",
   },
   verifier: {
-    fur: "#ff8fc7", furLight: "#ffb9dc", furDark: "#c9387f",
-    innerEar: "#ffd8eb", muzzle: "#ffe8f3", accent: "#ff2f68", accentDark: "#65102d",
+    fur: "#b85d76", furLight: "#d6889e", furDark: "#7d3449",
+    innerEar: "#f0cdd7", muzzle: "#f9e8ed", accent: "#c93b5b", accentDark: "#63182a",
   },
   cub: {
-    fur: "#ffb85c", furLight: "#ffd98f", furDark: "#b86412",
-    innerEar: "#ffe9be", muzzle: "#fff1d5", accent: "#55d6ff", accentDark: "#155d78",
+    fur: "#c2864b", furLight: "#dca872", furDark: "#855325",
+    innerEar: "#f0d7ba", muzzle: "#f8ecdc", accent: "#4f95b0", accentDark: "#1e4f63",
   },
 };
 
@@ -188,12 +188,12 @@ function BearExpressionDetails({ role, palette }: { role: BotRoleKind; palette: 
     case "artist_3d":
       return (
         <g className="bear-expression-detail">
-          <path d="M56 36 C62 32 71 32 76 38 L76 43 L56 43 Z" fill={palette.fur} opacity="0.82" />
-          <path d="M28 34 C34 31 40 31 44 35" stroke="#160d09" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+          <path d="M55 32 C61 28 70 28 75 33 C70 32 62 33 55 35 Z" fill={palette.furDark} opacity="0.65" />
+          <path d="M28 34 C34 31 40 31 44 35" stroke="#160d09" strokeWidth="2.4" strokeLinecap="round" fill="none" />
         </g>
       );
     case "verifier":
-      return <g className="bear-expression-detail" stroke="#160d09" strokeWidth="3" strokeLinecap="round" fill="none"><path d="M28 34 L43 37" /><path d="M72 34 L57 37" /></g>;
+      return <g className="bear-expression-detail" stroke="#160d09" strokeWidth="2.6" strokeLinecap="round" fill="none"><path d="M28 33 L43 35.5" /><path d="M57 33.5 L72 31.5" /></g>;
     case "research":
       return <g className="bear-expression-detail" stroke="#160d09" strokeWidth="2.3" strokeLinecap="round" fill="none" opacity="0.8"><path d="M29 34 C34 30 40 30 44 34" /><path d="M56 34 C60 30 66 30 71 34" /></g>;
     default:
@@ -252,28 +252,28 @@ function BearEyewear({ role }: { role: BotRoleKind }): JSX.Element | null {
   switch (role) {
     case "builder":
       return (
-        <g className="bear-eyewear" fill="rgb(255 255 255 / 0.08)" stroke="#ffd43b" strokeWidth="2.5" strokeLinejoin="round" opacity="0.95">
+        <g className="bear-eyewear" fill="rgb(255 255 255 / 0.08)" stroke="#d49a2a" strokeWidth="2.2" strokeLinejoin="round" opacity="0.95">
           <rect x="24" y="35" width="52" height="21" rx="9" />
           <path d="M49 35 V56" opacity="0.7" />
         </g>
       );
     case "research":
       return (
-        <g className="bear-eyewear" fill="none" stroke="#fff7c0" strokeWidth="2" strokeLinecap="round" opacity="0.95">
+        <g className="bear-eyewear" fill="none" stroke="#e8d6a0" strokeWidth="2" strokeLinecap="round" opacity="0.95">
           <circle cx="36" cy="45" r="9" />
           <path d="M45 45 H53" opacity="0.6" />
         </g>
       );
     case "verifier":
       return (
-        <g className="bear-eyewear bear-anim-inspect" fill="rgb(255 255 255 / 0.08)" stroke="#ff2f68" strokeWidth="2.8" strokeLinecap="round" opacity="0.96">
-          <circle cx="64" cy="45" r="11.5" />
-          <path d="M72 54 L80 64" />
+        <g className="bear-eyewear bear-anim-inspect" fill="rgb(255 255 255 / 0.07)" stroke="#c93b5b" strokeWidth="2.2" strokeLinecap="round" opacity="0.96">
+          <circle cx="64" cy="45.5" r="9.8" />
+          <path d="M71.5 53 L79 62" />
         </g>
       );
     case "orchestrator":
       return (
-        <g className="bear-eyewear" fill="none" stroke="#fff35c" strokeWidth="2.2" strokeLinecap="round" opacity="0.94">
+        <g className="bear-eyewear" fill="none" stroke="#e8a838" strokeWidth="2" strokeLinecap="round" opacity="0.94">
           <circle cx="36" cy="45" r="8.8" />
           <circle cx="64" cy="45" r="8.8" />
           <path d="M44.8 45 H55.2" />

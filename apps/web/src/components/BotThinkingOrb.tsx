@@ -1,5 +1,41 @@
 import type { AgentRecord } from "@bot-factory/shared";
+import { useEffect, useState } from "react";
 import { ThinkingOrb, type OrbSize, type OrbState } from "thinking-orbs";
+
+function useIsDarkTheme(): boolean {
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof document === "undefined") return true;
+    return document.documentElement.dataset.theme !== "light";
+  });
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    const sync = () => setIsDark(root.dataset.theme !== "light");
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
+
+  return isDark;
+}
+
+const ORB_TINT_DARK: Record<OrbTone, string | undefined> = {
+  neutral: "#f5f5f7",
+  active: "#67b7ff",
+  success: "#4ade80",
+  warning: "#fbbf24",
+  danger: "#fb7185",
+};
+
+const ORB_TINT_LIGHT: Record<OrbTone, string | undefined> = {
+  neutral: undefined,
+  active: "#1e4e79",
+  success: "#165e3d",
+  warning: "#8a530b",
+  danger: "#9e2626",
+};
 
 export type OrbTone = "neutral" | "active" | "success" | "warning" | "danger";
 
@@ -199,9 +235,11 @@ export function BotThinkingOrb({
   label,
   className,
 }: BotThinkingOrbProps) {
+  const isDark = useIsDarkTheme();
   const resolved = resolveOrbConfig(status, activity, tone);
   const ariaLabel = label ?? resolved.label;
   const orbSize = toOrbSize(size);
+  const effectiveColor = isDark ? ORB_TINT_DARK[resolved.tone] : (ORB_TINT_LIGHT[resolved.tone] ?? resolved.color);
 
   const shellPad = orbSize === 64 ? 8 : orbSize === 32 ? 4 : 3;
   const shellDim = orbSize + shellPad * 2;
@@ -233,10 +271,10 @@ export function BotThinkingOrb({
     <ThinkingOrb
       state={resolved.state}
       size={orbSize}
-      theme="light"
+      theme={isDark ? "dark" : "light"}
       speed={resolved.speed}
       paused={resolved.paused}
-      color={resolved.color}
+      color={effectiveColor}
       aria-label={ariaLabel}
     />
   );

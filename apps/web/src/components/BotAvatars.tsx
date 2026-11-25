@@ -144,6 +144,7 @@ export interface BotAvatarProps {
   size?: number;
   active?: boolean;
   live?: boolean;
+  decorative?: boolean;
   badgeCount?: number;
   status?: BearAvatarStatus;
   agentStatus?: AgentRecord["status"];
@@ -165,6 +166,7 @@ export function BotAvatar({
   size = 32,
   active = false,
   live = false,
+  decorative = false,
   badgeCount,
   status,
   agentStatus,
@@ -177,11 +179,10 @@ export function BotAvatar({
   const badgeLabel =
     badgeCount !== undefined && badgeCount > 0 ? (badgeCount > 9 ? "9+" : `${badgeCount}`) : null;
   const isWorking = effectiveStatus === "working";
-  const loaderHeight = isWorking ? Math.max(10, Math.round(size * 0.16)) : 0;
 
   const wrapStyle = {
     width: size,
-    height: size + loaderHeight,
+    height: size,
   } as CSSProperties;
   const motionSeed = avatarSeedHash(seed ?? role);
   const portraitStyle = {
@@ -192,14 +193,15 @@ export function BotAvatar({
   } as CSSProperties;
 
   return (
-    <div
-      className={`bear-avatar-wrap bf-beaver-wrap ${className ?? ""}`.trim()}
+    <span
+      className={`bear-avatar-wrap ${className ?? ""}`.trim()}
       data-role={role}
       data-status={effectiveStatus}
       data-live={live || undefined}
-      role="img"
-      aria-label={`${meta.displayName} · ${meta.jobTitle}`}
-      title={`${meta.displayName} · ${meta.jobTitle}`}
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : `${meta.displayName} · ${meta.jobTitle}`}
+      aria-hidden={decorative ? true : undefined}
+      title={decorative ? undefined : `${meta.displayName} · ${meta.jobTitle}`}
       style={wrapStyle}
     >
       <span className="bear-portrait-stage" style={portraitStyle}>
@@ -223,7 +225,7 @@ export function BotAvatar({
         <span
           role="status"
           aria-label={`${badgeCount} unread`}
-          className="bf-beaver-badge bf-tabular"
+          className="bear-avatar-badge bf-tabular"
           style={{
             minWidth: badgeSize,
             height: badgeSize,
@@ -233,7 +235,7 @@ export function BotAvatar({
           {badgeLabel}
         </span>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -267,7 +269,7 @@ export function GroupAvatarCluster({ roles, size = 32, totalCount }: GroupAvatar
   const hasOverflow = count > 4;
   const visibleRoles = roles.slice(0, hasOverflow ? 3 : 4);
   const gap = Math.max(1, Math.round(size * 0.05));
-  const cellSize = Math.max(10, Math.floor((size - gap) / 2));
+  const cellSize = Math.max(8, Math.floor((size - gap) / 2));
   const cellRadius = Math.max(3, Math.round(size * 0.14));
 
   if (!hasOverflow && count === 1 && visibleRoles[0]) {
@@ -278,7 +280,7 @@ export function GroupAvatarCluster({ roles, size = 32, totalCount }: GroupAvatar
         aria-label={`Bot team (${count})`}
         style={{ width: size, height: size }}
       >
-        <BotAvatar role={visibleRoles[0]} size={size} seed={`cluster-single-${visibleRoles[0]}`} />
+        <BotAvatar role={visibleRoles[0]} size={size} decorative seed={`cluster-single-${visibleRoles[0]}`} />
       </span>
     );
   }
@@ -292,7 +294,7 @@ export function GroupAvatarCluster({ roles, size = 32, totalCount }: GroupAvatar
         style={{ gap, width: size, height: size }}
       >
         {visibleRoles.map((role, i) => (
-          <BotAvatar key={`${i}-${role}`} role={role} size={cellSize} seed={`cluster-pair-${i}-${role}`} />
+          <BotAvatar key={`${i}-${role}`} role={role} size={cellSize} decorative seed={`cluster-pair-${i}-${role}`} />
         ))}
       </span>
     );
@@ -319,7 +321,7 @@ export function GroupAvatarCluster({ roles, size = 32, totalCount }: GroupAvatar
         }
         const role = visibleRoles[i];
         return role ? (
-          <BotAvatar key={`${i}-${role}`} role={role} size={cellSize} seed={`cluster-${i}-${role}`} />
+          <BotAvatar key={`${i}-${role}`} role={role} size={cellSize} decorative seed={`cluster-${i}-${role}`} />
         ) : (
           <span key={i} className="bf-group-empty-cell" aria-hidden="true" />
         );

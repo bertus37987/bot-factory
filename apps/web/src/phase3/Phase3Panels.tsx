@@ -367,8 +367,7 @@ export function DebatesVerifierPanel(props: DebatesVerifierPanelProps): JSX.Elem
 
           {verifications.length === 0 && (
             <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)", padding: 6 }}>
-              No verification reports yet. Trigger <b>Verify (Fresh)</b> on an <code>in_review</code> or{" "}
-              <code>blocked</code> task from the Task Board.
+              No verification reports yet. Run <b>Verify (Fresh)</b> on a review or blocked task from the Task Board.
             </div>
           )}
 
@@ -629,7 +628,7 @@ export function SelfModPanel(props: SelfModPanelProps): JSX.Element {
         <div className="kanban-col">
           <div className="section-eyebrow">
             <span>Self-Mod Pipeline ({proposals.length})</span>
-            <span className="mono-tag">Stage -&gt; Verify -&gt; Promote -&gt; Rollback</span>
+            <span className="mono-tag">Stage → Verify → Promote → Rollback</span>
           </div>
 
           {proposals.length === 0 && (

@@ -151,7 +151,7 @@ export function ImageViewer({
   const draftRectRef = useRef<DraftRect | null>(null);
   const spaceDownRef = useRef(false);
 
-  const [tool, setTool] = useState<ImageTool>("comment");
+  const [tool] = useState<ImageTool>("comment");
   const [activeColor, setActiveColor] = useState<string>(COLOR_DOTS[0]!.hex);
   const [customImageDataUrl, setCustomImageDataUrl] = useState<string | null>(null);
   const [shapes, setShapes] = useState<MarkupShape[]>([]);
@@ -1009,9 +1009,9 @@ export function ImageViewer({
                   top: `${draftRect.y * 100}%`,
                   width: `${draftRect.w * 100}%`,
                   height: `${draftRect.h * 100}%`,
-                  border: tool === "crop" ? "2px dashed #06B6D4" : "2px dashed var(--accent-orange)",
+                  border: "2px dashed var(--accent-orange)",
                   borderRadius: 4,
-                  background: tool === "crop" ? "rgba(6, 182, 212, 0.12)" : "rgba(217, 93, 34, 0.14)",
+                  background: "var(--accent-orange-soft)",
                   pointerEvents: "none",
                   zIndex: 5,
                 }}
@@ -1054,7 +1054,7 @@ export function ImageViewer({
               />
             )}
 
-            {/* Inline Comment -> Chat Popover */}
+            {/* Inline Comment → Chat Popover */}
             {pendingComment && (
               <div
                 className="iab-image-comment-popover"
@@ -1144,17 +1144,10 @@ export function ImageViewer({
           role="toolbar"
           aria-label="Image annotation and edit tools"
         >
-          <button
-            type="button"
-            aria-pressed={tool === "comment"}
-            onClick={() => setTool("comment")}
-            className={`iab-image-tool ${tool === "comment" ? "active" : ""}`.trim()}
-            title="Drag a div selection on the image to comment in chat"
-          >
-            <MessageSquare size={12} strokeWidth={1.7} />
-            <span>Select area</span>
-          </button>
-          <span className="iab-image-toolbar-hint">Drag to Comment</span>
+          <span className="iab-image-toolbar-hint" title="Drag on the image to select a region and comment in chat">
+            <MessageSquare size={12} strokeWidth={1.7} aria-hidden="true" />
+            Drag to Comment
+          </span>
           <AttachmentActions destinations={destinations} disabled={addingAttachment} onAdd={(key) => void handleAddSnapshotToChat(key)} />
         </div>
       )}

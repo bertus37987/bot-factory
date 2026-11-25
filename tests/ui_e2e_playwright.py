@@ -162,10 +162,10 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     expect(search).to_be_visible()
     expect(page.locator(".bots-team-pop")).to_have_css("animation-name", "none")
     if capture_dir:
-        page.screenshot(path=os.path.join(capture_dir, "bots-team-switch-mobile.png"))
+        page.screenshot(path=os.path.join(capture_dir, "bots-team-switch-mobile.png"), animations="disabled")
     search.press("Escape")
     if capture_dir:
-        page.screenshot(path=os.path.join(capture_dir, "bots-team-chat-mobile.png"))
+        page.screenshot(path=os.path.join(capture_dir, "bots-team-chat-mobile.png"), animations="disabled")
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     page.get_by_role("button", name="Engineering Teams").click()
     expect(sidebar).to_be_visible()
@@ -397,7 +397,7 @@ def main() -> int:
         expect(assistant_row.locator(".bear-eye-rig")).to_be_visible()
         expect(assistant_row.locator(".bear-portrait-stage")).to_have_css("animation-name", "none")
         assert_all_images_loaded(page, require_bear_avatar=True)
-        expect(assistant_turn).to_have_css("background-color", "rgba(10, 13, 19, 0.68)")
+        expect(assistant_turn).to_have_css("background-color", "rgb(19, 19, 25)")
         capture_studio(page, "main-agent-vanta")
         theme_toggle_btn.click()
         expect(assistant_turn).to_have_css("background-color", "rgb(242, 240, 238)")
@@ -615,7 +615,8 @@ def main() -> int:
 
         roster_avatars = sidebar.locator(".bot-roster-row > .bear-avatar-wrap")
         if roster_avatars.count() > 0:
-            assert roster_avatars.first.evaluate("el => parseFloat(getComputedStyle(el).width)") >= 92
+            avatar_width = roster_avatars.first.evaluate("el => parseFloat(getComputedStyle(el).width)")
+            assert 28 <= avatar_width <= 36, f"Expected compact roster avatar width (28-36px), got {avatar_width}"
 
         expect(sidebar.locator("button.drawer-item", has_text="Debates & Verifier")).to_have_count(0)
         if "Debates & Verifier" in sidebar.inner_text():
@@ -634,10 +635,10 @@ def main() -> int:
         expect(page.locator(".center-header-title")).to_contain_text("Atlas")
         assert_all_images_loaded(page, require_bear_avatar=True)
         if capture_dir := os.environ.get("BF_UI_CAPTURE_DIR"):
-            page.screenshot(path=os.path.join(capture_dir, "bots-desktop-vanta.png"))
+            page.screenshot(path=os.path.join(capture_dir, "bots-desktop-vanta.png"), animations="disabled")
             theme_toggle_btn.click()
             expect(html_el).to_have_attribute("data-theme", "light")
-            page.screenshot(path=os.path.join(capture_dir, "bots-desktop-light.png"))
+            page.screenshot(path=os.path.join(capture_dir, "bots-desktop-light.png"), animations="disabled")
             theme_toggle_btn.click()
 
         # Task Board -> V2 TodoBoardView (quick-add, row expand, All / By Bot / By Status tabs)

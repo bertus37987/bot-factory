@@ -158,14 +158,22 @@
 }
 
 @container pc-card (max-width: 380px) {
+  .pc-input,
+  .pc-input-highlight {
+    padding: 10px 12px 4px;
+    min-height: 54px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
   .pc-bar {
     gap: 4px;
-    padding: 6px 7px 8px;
+    padding: 4px 7px 7px;
   }
 
   .pc-model-btn,
   .pc-model-static {
-    max-width: 112px;
+    max-width: 104px;
     padding: 0 6px;
   }
 
@@ -281,7 +289,7 @@
 }
 .pc-pop-slash .pc-pi-cmd {
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 600;
   color: var(--accent-orange-ink);
 }
 .pc-pop-slash .pc-pi-sub {
@@ -396,6 +404,15 @@
 .pc-model-option.on {
   background: var(--studio-selected);
   box-shadow: inset 2px 0 0 var(--accent-orange);
+}
+.pc-model-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pc-model-check {
+  flex: 0 0 auto;
+  color: var(--accent-orange-ink);
 }
 .pc-model-radio {
   width: 17px;

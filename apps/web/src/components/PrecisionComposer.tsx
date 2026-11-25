@@ -1,5 +1,5 @@
 import type { GitDiffResponse, ProjectRecord } from "@bot-factory/shared";
-import { Box, ChevronDown, FileText, FolderGit2, Image as ImageIcon, Plus, X } from "lucide-react";
+import { Box, Check, ChevronDown, FileText, FolderGit2, Image as ImageIcon, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useId, type JSX } from "react";
 import type { ComposerAttachment } from "../browser/types";
 import type { ProviderSummary } from "../client/useBotFactory";
@@ -232,7 +232,7 @@ export function PrecisionComposer({
   providers,
   selectedTarget,
   onSelectTarget,
-  contextPercent = 18,
+  contextPercent,
   contextTooltip,
   gitDiff,
   showDiffTray,
@@ -875,7 +875,10 @@ export function PrecisionComposer({
                                 <span className="pc-model-name">{choice.model}</span>
                                 <span className="pc-model-provider">{formatProviderLabel(choice.provider)}</span>
                               </span>
-                              <span className="pc-model-runtime">{formatRuntimeLabel(choice.runtime)}</span>
+                              <span className="pc-model-trail">
+                                <span className="pc-model-runtime">{formatRuntimeLabel(choice.runtime)}</span>
+                                {isCurrent && <Check className="pc-model-check" size={13} strokeWidth={2} aria-hidden="true" />}
+                              </span>
                             </button>
                           );
                         })}
@@ -902,7 +905,9 @@ export function PrecisionComposer({
             disabled={isDisabled}
           />
 
-          <ContextRingGauge percent={contextPercent} tooltip={contextTooltip} />
+          {typeof contextPercent === "number" && Number.isFinite(contextPercent) && (
+            <ContextRingGauge percent={contextPercent} tooltip={contextTooltip} />
+          )}
 
         </div>
         <div className="pc-send-slot">
@@ -980,16 +985,6 @@ export function PrecisionComposer({
         <span className="pc-chip static">
           <DiffBranchIcon size={12} />
           <span className="bf-tabular">{gitDiff?.branch ?? "main"}</span>
-        </span>
-        <span className="pc-strip-right">
-          {onOpenBrowser && (
-            <button type="button" className="pc-chip" onClick={onOpenBrowser}>
-              <BrowserPaneIcon size={12} />
-              Browser
-            </button>
-          )}
-          <kbd className="pc-kbd">Ctrl+E</kbd>
-          <kbd className="pc-kbd">Ctrl+K</kbd>
         </span>
       </div>
     </div>

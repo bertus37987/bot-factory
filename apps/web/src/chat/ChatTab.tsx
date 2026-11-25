@@ -18,7 +18,6 @@ import type {
 import type { ArtifactCardEvent, ProviderSummary } from "../client/useBotFactory";
 import { BotAvatar } from "../components/BotAvatars";
 import { BrowserPaneIcon, DiffBranchIcon, DocTabIcon } from "../components/BotFactoryIcons";
-import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { useFollowLatest } from "../components/useFollowLatest";
 import {
@@ -44,7 +43,8 @@ interface ChatTabProps {
   onSelectTarget: (target: ModelTargetSelection) => void;
   contextPercent?: number;
   contextTooltip?: string;
-  memoryRecalledActive?: boolean;
+  /** Message ids whose turn actually carried memory-recall metadata. */
+  recalledMessageIds?: ReadonlySet<string>;
   gitDiff: GitDiffResponse | null;
   effort: ReasoningEffort;
   autonomy: AutonomyLevel;
@@ -96,7 +96,7 @@ export function ChatTab({
   onSelectTarget,
   contextPercent,
   contextTooltip,
-  memoryRecalledActive,
+  recalledMessageIds,
   gitDiff,
   effort,
   autonomy,
@@ -205,9 +205,7 @@ export function ChatTab({
               </div>
               <h2 className="chat-empty-title">What are we building today?</h2>
               <p className="chat-empty-body">
-                Coordinate calmly with the Main Agent. It creates project workspaces, delegates goals to
-                engineering teams, verifies work in the background, and brings finished deliverables here for
-                Diff Review and Merge.
+                Coordinate with the Main Agent: it creates projects, delegates to bots, and brings verified work back here for review and merge.
               </p>
               <div className="chat-empty-actions">
                 <button
@@ -251,11 +249,11 @@ export function ChatTab({
                     </div>
                   ) : (
                     <div className="chat-assistant-row">
-                      <BotAvatar role="orchestrator" size={40} seed="main-agent" />
+                      <BotAvatar role="orchestrator" size={32} decorative seed="main-agent" />
                       <div className="chat-assistant-body">
                         <div className="chat-turn-meta">
                           <span className="chat-speaker-name">Main Agent</span>
-                          {memoryRecalledActive && (
+                          {recalledMessageIds?.has(m.id) && (
                             <button
                               type="button"
                               className="chat-memory-badge"
@@ -400,11 +398,10 @@ export function ChatTab({
           {isStreaming && (
             <div className="chat-turn assistant msg-side-left">
               <div className="chat-assistant-row">
-                <BotAvatar role="orchestrator" size={40} live status="working" seed="main-agent" />
+                <BotAvatar role="orchestrator" size={32} live decorative status="working" seed="main-agent" />
                 <div className="chat-assistant-body">
                   <div className="chat-turn-meta">
                     <span className="chat-speaker-name">Main Agent</span>
-                    <BotThinkingOrb activity="composing" size={20} shell={false} />
                     <span className="chat-turn-time">Streaming…</span>
                   </div>
                   {streamingThought && (
@@ -422,8 +419,7 @@ export function ChatTab({
 
           {busy && !isStreaming && (
             <div className="chat-thinking-row">
-              <BotAvatar role="orchestrator" size={28} seed="main-agent" />
-              <BotThinkingOrb activity="composing" size={20} shell={false} />
+              <BotAvatar role="orchestrator" size={28} live decorative status="working" seed="main-agent" />
               <span>Main Agent is thinking…</span>
             </div>
           )}

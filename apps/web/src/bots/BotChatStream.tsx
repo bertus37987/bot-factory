@@ -24,7 +24,6 @@ import {
   DocTabIcon,
   ImageTabIcon,
 } from "../components/BotFactoryIcons";
-import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 
 export interface BotChatStreamProps {
@@ -351,7 +350,7 @@ export function BotChatStream({
             kind: "system",
             key: `sys-${item.id}`,
             ts: ev.ts,
-            text: `Handoff -> ${item.title ?? item.content}`,
+            text: `Handoff → ${item.title ?? item.content}`,
           });
         } else {
           const isOrchestrator =
@@ -379,8 +378,8 @@ export function BotChatStream({
             let eyebrow: string | undefined;
             if (isOrchestrator) {
               eyebrow = targetBot
-                ? `Orchestrator -> ${targetBot.name}`
-                : item.title || "Orchestrator -> Target Bot";
+                ? `Orchestrator → ${targetBot.name}`
+                : item.title || "Orchestrator → Target Bot";
             }
 
             let replyQuote: ReplyQuoteInfo | undefined;
@@ -392,7 +391,7 @@ export function BotChatStream({
             } else if (item.kind === "steer" && teamLead) {
               replyQuote = {
                 targetAgentId: teamLead.id,
-                label: `Steer -> @${teamLead.name}`,
+                label: `Steer → @${teamLead.name}`,
               };
             } else if (mentioned.length > 0) {
               const firstTarget = mentioned[0]!;
@@ -573,8 +572,8 @@ export function BotChatStream({
           </div>
           <div className="bcs-empty-sub">
             {mode === "group"
-              ? "No team messages yet — Team Lead steers, specialist replies, subagent merges, and verification verdicts appear here chronologically."
-              : "No timeline events yet — messages, tool traces, and bot-scoped artifacts appear here."}
+              ? "No team messages yet. Steering, replies, merges and verdicts appear here."
+              : "No timeline events yet. Messages, tool traces and artifacts appear here."}
           </div>
         </div>
       )}
@@ -642,7 +641,8 @@ export function BotChatStream({
                   >
                     <BotAvatar
                       role={speaker.meta.role}
-                      size={84}
+                      size={32}
+                      decorative
                       seed={speaker.agent?.id ?? speaker.meta.role}
                     />
                   </button>
@@ -847,8 +847,9 @@ export function BotChatStream({
               <span style={{ display: "inline-flex", flexShrink: 0 }}>
                 <BotAvatar
                   role={meta.role}
-                  size={84}
+                  size={32}
                   live
+                  decorative
                   status="working"
                   seed={agent.id}
                 />
@@ -861,7 +862,6 @@ export function BotChatStream({
             <div className="group-msg-stack">
               <div className="bcs-msg-head">
                 <span className="bcs-msg-name">{agent.name}</span>
-                <BotThinkingOrb activity={text ? "composing" : "solving"} size={20} shell={false} />
                 <span className="bcs-msg-time">streaming</span>
               </div>
               {thought.trim().length > 0 && (
@@ -992,8 +992,9 @@ export function BotChatStream({
               <span style={{ display: "inline-flex", flexShrink: 0 }}>
                 <BotAvatar
                   role={liveMeta.role}
-                  size={80}
+                  size={32}
                   live
+                  decorative
                   agentStatus={a.status}
                   seed={a.id}
                 />
@@ -1003,7 +1004,6 @@ export function BotChatStream({
                 {a.name.charAt(0).toUpperCase()}
               </span>
             )}
-            <BotThinkingOrb status="working" size={20} shell={false} />
             <span className="bcs-live-text">
               {a.name} is working {a.worktreeBranch ? `on ${a.worktreeBranch}` : "in worktree"}…
             </span>
