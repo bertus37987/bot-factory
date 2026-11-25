@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type JSX } from "react";
 
 export interface ResizeSplitterProps {
   /**
@@ -28,6 +28,10 @@ export function ResizeSplitter({
 }: ResizeSplitterProps): JSX.Element {
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [valueNow, setValueNow] = useState(50);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const measureFrameRef = useRef<number | null>(null);
 
   const dragStateRef = useRef<{
     active: boolean;
@@ -41,6 +45,47 @@ export function ResizeSplitter({
   onResizeEndRef.current = onResizeEnd;
 
   const isVertical = orientation === "vertical";
+
+  const measureSplitterPosition = useCallback(() => {
+    measureFrameRef.current = null;
+    const strip = stripRef.current;
+    const host = rootRef.current?.parentElement;
+    if (!strip || !host) return;
+    const stripRect = strip.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    const size = isVertical ? hostRect.width : hostRect.height;
+    if (size <= 0) return;
+    const center = isVertical ? stripRect.left + stripRect.width / 2 : stripRect.top + stripRect.height / 2;
+    const start = isVertical ? hostRect.left : hostRect.top;
+    const percent = Math.max(0, Math.min(100, Math.round(((center - start) / size) * 100)));
+    setValueNow((prev) => (prev === percent ? prev : percent));
+  }, [isVertical]);
+
+  const scheduleMeasure = useCallback(() => {
+    if (measureFrameRef.current !== null) {
+      window.cancelAnimationFrame(measureFrameRef.current);
+    }
+    measureFrameRef.current = window.requestAnimationFrame(measureSplitterPosition);
+  }, [measureSplitterPosition]);
+
+  useEffect(() => {
+    scheduleMeasure();
+    const host = rootRef.current?.parentElement;
+    let observer: ResizeObserver | null = null;
+    if (host && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => scheduleMeasure());
+      observer.observe(host);
+    }
+    window.addEventListener("resize", scheduleMeasure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", scheduleMeasure);
+      if (measureFrameRef.current !== null) {
+        window.cancelAnimationFrame(measureFrameRef.current);
+        measureFrameRef.current = null;
+      }
+    };
+  }, [scheduleMeasure]);
 
   const restoreBodyStyles = () => {
     if (!prevBodyStyleRef.current) return;
@@ -73,6 +118,7 @@ export function ResizeSplitter({
       }
     }
     onResizeEndRef.current?.();
+    scheduleMeasure();
   };
 
   const rootStyle: CSSProperties = isVertical
@@ -146,6 +192,7 @@ export function ResizeSplitter({
 
   return (
     <div
+      ref={rootRef}
       className={className ? `bf-resize-splitter ${className}` : "bf-resize-splitter"}
       data-orientation={orientation}
       data-edge={edge}
@@ -153,11 +200,13 @@ export function ResizeSplitter({
       style={rootStyle}
     >
       <div
+        ref={stripRef}
         role="separator"
         aria-orientation={orientation}
-        aria-valuenow={50}
+        aria-valuenow={valueNow}
         aria-valuemin={0}
         aria-valuemax={100}
+        aria-valuetext={`${valueNow}%`}
         aria-label={ariaLabel ?? (isVertical ? "Resize panel width" : "Resize panel height")}
         tabIndex={0}
         style={hitStripStyle}
@@ -189,6 +238,7 @@ export function ResizeSplitter({
           if (delta !== 0) {
             dragStateRef.current.lastPos = pos;
             onDeltaRef.current(delta);
+            scheduleMeasure();
           }
         }}
         onPointerUp={(e) => finishDrag(e.currentTarget, e.pointerId)}
@@ -200,10 +250,12 @@ export function ResizeSplitter({
             e.preventDefault();
             onDeltaRef.current(e.key === "ArrowLeft" ? -step : step);
             onResizeEndRef.current?.();
+            scheduleMeasure();
           } else if (!isVertical && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
             e.preventDefault();
             onDeltaRef.current(e.key === "ArrowUp" ? -step : step);
             onResizeEndRef.current?.();
+            scheduleMeasure();
           }
         }}
       >

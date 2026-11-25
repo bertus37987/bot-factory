@@ -10,7 +10,7 @@ import type {
   VerificationReportRecord,
 } from "@bot-factory/shared";
 import { ArrowUpRight, AtSign, ChevronRight, CornerDownRight, GitMerge, Play, ShieldCheck } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
+import { useMemo, useState, type JSX } from "react";
 import {
   BotAvatar,
   GroupAvatarCluster,
@@ -25,6 +25,7 @@ import {
   ImageTabIcon,
 } from "../components/BotFactoryIcons";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
+import { useFollowLatest } from "../components/useFollowLatest";
 
 export interface BotChatStreamProps {
   mode: "single" | "group";
@@ -181,9 +182,7 @@ export function BotChatStream({
 }: BotChatStreamProps): JSX.Element {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [pendingTaskAction, setPendingTaskAction] = useState<string | null>(null);
-  const streamRef = useRef<HTMLDivElement>(null);
-  const [following, setFollowing] = useState(true);
-  const followingRef = useRef(true);
+  const { viewportRef, contentRef, following, jumpToLatest } = useFollowLatest();
 
   const toggle = (key: string) => setExpanded((m) => ({ ...m, [key]: !m[key] }));
 
@@ -478,36 +477,6 @@ export function BotChatStream({
     return out;
   }, [mode, activeAgent, agents, streamingBotTextByAgent, streamingBotThoughtByAgent]);
 
-  const jumpToLatest = () => {
-    const viewport = streamRef.current?.parentElement;
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
-    followingRef.current = true;
-    setFollowing(true);
-  };
-
-  useLayoutEffect(() => {
-    const stream = streamRef.current;
-    const viewport = stream?.parentElement;
-    if (!stream || !viewport) return;
-    const follow = () => {
-      if (followingRef.current) viewport.scrollTop = viewport.scrollHeight;
-    };
-    const onScroll = () => {
-      if (!viewport.clientHeight) return;
-      followingRef.current = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 56;
-      setFollowing(followingRef.current);
-    };
-    follow();
-    const observer = new ResizeObserver(follow);
-    observer.observe(stream);
-    observer.observe(viewport);
-    viewport.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      observer.disconnect();
-      viewport.removeEventListener("scroll", onScroll);
-    };
-  }, []);
-
   const doneTasks = tasks.filter((t) => t.status === "verified" || t.status === "merged").length;
   const streamingIds = new Set(streamingEntries.map((e) => e.agent.id));
   const workingAgents =
@@ -522,6 +491,8 @@ export function BotChatStream({
     setPendingTaskAction(key);
     try {
       await fn();
+    } catch {
+      // BotsTab already surfaces the RPC error; keep the stream action from producing an unhandled rejection.
     } finally {
       setPendingTaskAction(null);
     }
@@ -542,12 +513,13 @@ export function BotChatStream({
   };
 
   return (
-    <div className="bcs-root" ref={streamRef}>
+    <div className="bcs-viewport" ref={viewportRef} tabIndex={-1} aria-label="Bot conversation">
       {!following && (
         <div className="bots-jump-slot">
           <button type="button" className="btn xs" onClick={jumpToLatest}>Jump to Latest</button>
         </div>
       )}
+      <div className="bcs-root" ref={contentRef}>
       {feed.length === 0 && streamingEntries.length === 0 && (
         <div className="bcs-empty">
           {mode === "group" ? (
@@ -690,11 +662,7 @@ export function BotChatStream({
                   title={grouped ? `${speaker.name} · ${timeLabel(node.ts)}` : undefined}
                 >
                   {grouped && <span className="bots-visually-hidden">{speaker.name}, {timeLabel(node.ts)}: </span>}
-                  {speaker.human ? (
-                    <div style={{ whiteSpace: "pre-wrap" }}>{node.text}</div>
-                  ) : (
-                    <MarkdownRenderer content={node.text} />
-                  )}
+                  <MarkdownRenderer content={node.text} />
                 </div>
 
                 {(mentionedBots.length > 0 || node.hasDiff || referencedArtifact) && (
@@ -955,7 +923,7 @@ export function BotChatStream({
                 <button
                   type="button"
                   className="bcs-task-btn"
-                  onClick={() => onOpenDiffInBrowser(activeAgent?.id)}
+                  onClick={() => onOpenDiffInBrowser(mode === "single" ? activeAgent?.id ?? null : null)}
                 >
                   View Diff in Browser
                 </button>
@@ -1014,6 +982,7 @@ export function BotChatStream({
         <div className="bcs-live-more">+{workingAgents.length - 3} more active</div>
       )}
 
+      </div>
     </div>
   );
 }

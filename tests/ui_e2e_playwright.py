@@ -16,12 +16,9 @@ def capture_studio(page, name):
         page.screenshot(path=os.path.join(directory, f"{name}.png"), animations="disabled")
 
 
-def open_bot_controls(scope):
-    scope.locator(".bot-control-tab").click()
-
-
 def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, held_acks):
     bots = page.locator(".bots-center-shell")
+    bot_controls = page.locator('.bots-topbar [aria-label="Bot controls"]')
     close_panel = page.locator(".drawer-close-btn")
     team = page.get_by_role("button", name="Switch team:")
     composer = bots.locator("textarea.pc-input")
@@ -34,8 +31,7 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
 
     # Truthful team seats: five members render three portraits + a compact overflow seat.
     for bot_name in ("Vega", "Nox", "Iris"):
-        open_bot_controls(bots)
-        bots.locator('button[title="Spawn a new project bot"]').click()
+        bot_controls.locator('button[title="Spawn a new project bot"]').click()
         spawn_dialog = page.get_by_role("dialog", name="Spawn Project Bot")
         spawn_dialog.get_by_placeholder("e.g. Forge-2").fill(bot_name)
         spawn_dialog.get_by_role("button", name="Spawn Bot").click()
@@ -69,8 +65,7 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     expect(second_cluster.locator(".bf-group-empty-cell")).to_have_count(0)
     expect(second_cluster.locator(".bear-avatar-wrap")).to_have_count(1)
     expect(sidebar).not_to_contain_text("Atlas")
-    open_bot_controls(bots)
-    expect(bots.get_by_label("Bot control target").locator("option")).to_have_count(1)
+    expect(bot_controls.get_by_label("Bot control target").locator("option")).to_have_count(1)
     composer.fill("Draft for the research team")
 
     team.click()
@@ -80,8 +75,8 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     expect(team).to_contain_text(first)
     expect(composer).to_have_value("Draft for the build team")
     expect(sidebar).to_contain_text("Atlas")
-    expect(bots.get_by_label("Bot control target").locator("option", has_text="Atlas")).to_have_count(1)
-    bots.get_by_label("Bot control target").select_option(label="Atlas (idle)")
+    expect(bot_controls.get_by_label("Bot control target").locator("option", has_text="Atlas")).to_have_count(1)
+    bot_controls.get_by_label("Bot control target").select_option(label="Atlas (idle)")
     sidebar.get_by_role("button", name="Task Board").click()
     expect(bots.locator(".todo-board-row", has_text="Playwright V2 Animated Todo")).to_be_visible()
 
@@ -89,7 +84,7 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     search.fill("research")
     search.press("Enter")
     expect(composer).to_have_value("Draft for the research team")
-    expect(bots.get_by_label("Bot control target").locator("option", has_text="Atlas")).to_have_count(0)
+    expect(bot_controls.get_by_label("Bot control target").locator("option", has_text="Atlas")).to_have_count(0)
     sidebar.get_by_role("button", name="Task Board").click()
     expect(bots.locator(".todo-board-row", has_text="Playwright V2 Animated Todo")).to_have_count(0)
     sidebar.get_by_role("button", name="Group Chat").click()
@@ -175,7 +170,7 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     composer.fill("Research notes\n" + "\n".join(f"Finding {i}: Check the implementation." for i in range(25)))
     composer.press("Enter")
     expect(bots.locator(".bcs-bubble.human").last).to_contain_text("Finding 24")
-    scroll = bots.locator(".bots-center-scroll")
+    scroll = bots.locator(".bcs-viewport")
     scroll.evaluate("el => { el.scrollTop = 0; }")
     jump = bots.get_by_role("button", name="Jump to Latest")
     expect(jump).to_be_visible()
@@ -185,6 +180,7 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     assert scroll.evaluate("el => el.scrollTop < 56")
     jump.click()
     expect(jump).to_have_count(0)
+    expect(scroll).to_be_focused()
     assert scroll.evaluate("el => el.scrollHeight - el.clientHeight - el.scrollTop < 56")
 
 
@@ -602,8 +598,10 @@ def main() -> int:
         # 5. Switch via 44px icon rail to Engineering Teams -> verify NO "Debates & Verifier" -> Spawn Atlas -> TodoBoardView
         page.locator('nav.icon-rail button[aria-label="Engineering Teams"]').click()
         bots_shell = page.locator(".bots-center-shell")
+        bots_header_controls = page.locator('.bots-topbar [aria-label="Bot controls"]')
         expect(bots_shell).to_be_visible()
-        expect(bots_shell.locator(".bot-control-tab")).to_be_visible()
+        expect(bots_header_controls).to_be_visible()
+        expect(page.locator(".bot-control-tab")).to_have_count(0)
         expect(bots_shell.locator(".bcs-root")).to_be_visible()
         feed_items = bots_shell.locator(".group-msg-row, .bcs-artifact, .bcs-system, .bcs-verify, .bcs-trace")
         if feed_items.count() == 0:
@@ -623,8 +621,7 @@ def main() -> int:
             raise AssertionError("Legacy 'Debates & Verifier' entry must not exist in Engineering Teams sidebar")
 
         # Click + Bot to open BotSpawnModal and spawn peer bot "Atlas"
-        open_bot_controls(bots_shell)
-        bots_shell.locator('button[title="Spawn a new project bot"]').click()
+        bots_header_controls.locator('button[title="Spawn a new project bot"]').click()
         spawn_dialog = page.get_by_role("dialog", name="Spawn Project Bot")
         expect(spawn_dialog).to_be_visible()
         spawn_dialog.get_by_placeholder("e.g. Forge-2").fill("Atlas")

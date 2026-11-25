@@ -1063,10 +1063,16 @@ export function ImageViewer({
                 onPointerDown={(e) => e.stopPropagation()}
                 style={{
                   position: "absolute",
-                  left: `${Math.min(72, Math.max(4, pendingComment.anchorX * 100 - 20))}%`,
-                  top: `${Math.min(82, Math.max(8, pendingComment.anchorY * 100 + 2))}%`,
+                  ...(pendingComment.anchorX > 0.55
+                    ? { right: `${Math.min(72, Math.max(4, (1 - pendingComment.anchorX) * 100 - 20))}%` }
+                    : { left: `${Math.min(64, Math.max(2, pendingComment.anchorX * 100 - 20))}%` }),
+                  ...(pendingComment.anchorY > 0.6
+                    ? { bottom: `${Math.min(80, Math.max(2, (1 - pendingComment.anchorY) * 100 + 2))}%` }
+                    : { top: `${Math.min(78, Math.max(2, pendingComment.anchorY * 100 + 2))}%` }),
                   width: 268,
-                  maxWidth: "calc(100vw - 48px)",
+                  maxWidth: "calc(100% - 16px)",
+                  maxHeight: "calc(100% - 16px)",
+                  overflowY: "auto",
                   background: "var(--bg-elevated, var(--bg-canvas))",
                   border: "1px solid var(--border-strong)",
                   borderRadius: "var(--radius-lg)",
@@ -1109,9 +1115,9 @@ export function ImageViewer({
                   value={commentText}
                   onChange={(e) => setCommentText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (!destinations && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    if ((!destinations || destinations.length === 1) && e.key === "Enter" && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      void submitCommentPopover();
+                      void submitCommentPopover(destinations?.length === 1 ? destinations[0]?.key : undefined);
                     } else if (e.key === "Escape") {
                       e.preventDefault();
                       setPendingComment(null);

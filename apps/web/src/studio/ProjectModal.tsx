@@ -1,7 +1,8 @@
 import { slugify, type VerifyCheck } from "@bot-factory/shared";
 import { FolderGit2, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useState, type FormEvent, type JSX } from "react";
+import { useEffect, useRef, useState, type FormEvent, type JSX } from "react";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
+import { ModalDialog } from "../components/ModalDialog";
 
 export interface ProjectModalProps {
   open: boolean;
@@ -51,19 +52,11 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
     setBusy(false);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, onClose]);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  if (!open) return null;
+  const requestClose = () => {
+    if (!busy) onClose();
+  };
 
   const autoSlug = name.trim() ? slugify(name.trim()) : "my-project";
 
@@ -129,21 +122,13 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      onClick={() => {
-        if (!busy) onClose();
-      }}
-      role="presentation"
+    <ModalDialog
+      open={open}
+      onClose={requestClose}
+      titleId="project-modal-title"
+      closeOnBackdrop={!busy}
+      initialFocusRef={nameInputRef}
     >
-      <div
-        className="modal-card"
-        style={{ width: 540, maxWidth: "94vw", maxHeight: "88vh", display: "flex", flexDirection: "column" }}
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="project-modal-title"
-      >
         <div
           className="modal-header"
           style={{
@@ -201,7 +186,7 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
                   Project Name
                 </span>
                 <input
-                  autoFocus
+                  ref={nameInputRef}
                   className="field-input"
                   placeholder="e.g. Payments API"
                   value={name}
@@ -384,7 +369,6 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

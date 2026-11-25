@@ -937,12 +937,37 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
   };
 
   const jumpToTask = (taskId: string) => {
+    const task = taskById.get(taskId);
+    if (task) {
+      if (!matchesFilter(task, filterMode)) {
+        setFilterMode("all");
+      }
+      if (isDoneStatus(task.status)) {
+        setCompletedOpenOverride(true);
+      }
+      const botSectionKey = `bot:${task.assignedAgentId ?? "__unassigned__"}`;
+      const statusGroup = STATUS_GROUPS.find((g) => g.statuses.includes(task.status));
+      setCollapsedSections((prev) => {
+        if (!prev[botSectionKey] && !(statusGroup && prev[`status:${statusGroup.id}`]) && !prev["bot:__unassigned__"]) {
+          return prev;
+        }
+        const next = { ...prev };
+        next[botSectionKey] = false;
+        next["bot:__unassigned__"] = false;
+        if (statusGroup) next[`status:${statusGroup.id}`] = false;
+        return next;
+      });
+    }
     setExpandedIds((prev) => new Set(prev).add(taskId));
     setHighlightedTaskId(taskId);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => setHighlightedTaskId(null), 1600);
-    const el = document.getElementById(`todo-row-${taskId}`);
-    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const scrollToRow = () => {
+      const el = document.getElementById(`todo-row-${taskId}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+    scrollToRow();
+    setTimeout(scrollToRow, 80);
   };
 
   const toggleDependency = (depId: string) => {

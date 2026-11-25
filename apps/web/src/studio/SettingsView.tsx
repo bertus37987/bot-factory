@@ -20,6 +20,7 @@ import {
 import { useEffect, useMemo, useState, type JSX } from "react";
 import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
+import { ModalDialog } from "../components/ModalDialog";
 
 export interface SettingsViewProps {
   open: boolean;
@@ -91,6 +92,7 @@ export function SettingsView({
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
   const [customSecretKey, setCustomSecretKey] = useState("");
   const [customSecretValue, setCustomSecretValue] = useState("");
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   // Project routing & checks
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
@@ -113,22 +115,15 @@ export function SettingsView({
     }
     setErrorMsg(null);
     setStatusMsg(null);
+    setConfirmDeleteKey(null);
     void onRefresh().catch((err) => {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     });
   }, [open, onRefresh]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, onClose]);
+  const requestClose = () => {
+    if (!busy) onClose();
+  };
 
   useEffect(() => {
     if (!config) return;
@@ -199,8 +194,6 @@ export function SettingsView({
     }
     return Array.from(set);
   }, [config, targetProject]);
-
-  if (!open) return null;
 
   const runSafe = async (fn: () => Promise<void>, successNotice?: string) => {
     if (busy) return;
@@ -307,21 +300,13 @@ export function SettingsView({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      onClick={() => {
-        if (!busy) onClose();
-      }}
-      role="presentation"
+    <ModalDialog
+      open={open}
+      onClose={requestClose}
+      titleId="settings-modal-title"
+      className="wide settings-modal"
+      closeOnBackdrop={!busy}
     >
-      <div
-        className="modal-card wide settings-modal"
-        style={{ width: 820, maxWidth: "95vw", height: "86vh", display: "flex", flexDirection: "column" }}
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-modal-title"
-      >
         <div
           className="modal-header settings-header"
           style={{
@@ -362,7 +347,7 @@ export function SettingsView({
             <button
               type="button"
               className="btn xs ghost"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={busy}
               aria-label="Close settings"
             >
@@ -714,22 +699,44 @@ export function SettingsView({
                             <span className="mono-tag">{entry.source}</span>
                           )}
                         </div>
-                        {entry.present && (
-                          <button
-                            type="button"
-                            className="btn xs danger"
-                            disabled={busy}
-                            onClick={() =>
-                              void runSafe(async () => {
-                                await onDeleteSecret(entry.key);
-                                await onRefresh();
-                              }, `Removed ${entry.key} from secrets.env.`)
-                            }
-                          >
-                            <Trash2 size={11} strokeWidth={1.6} />
-                            <span>Delete</span>
-                          </button>
-                        )}
+                        {entry.present &&
+                          (confirmDeleteKey === entry.key ? (
+                            <div style={{ display: "flex", alignItems: "center", gap: 4 }} role="group" aria-label={`Confirm deletion of ${entry.key}`}>
+                              <button
+                                type="button"
+                                className="btn xs danger"
+                                disabled={busy}
+                                onClick={() =>
+                                  void runSafe(async () => {
+                                    await onDeleteSecret(entry.key);
+                                    setConfirmDeleteKey(null);
+                                    await onRefresh();
+                                  }, `Removed ${entry.key} from secrets.env.`)
+                                }
+                              >
+                                <Trash2 size={11} strokeWidth={1.6} />
+                                <span>Confirm Delete</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn xs"
+                                disabled={busy}
+                                onClick={() => setConfirmDeleteKey(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn xs danger"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteKey(entry.key)}
+                            >
+                              <Trash2 size={11} strokeWidth={1.6} />
+                              <span>Delete</span>
+                            </button>
+                          ))}
                       </div>
 
                       <div style={{ display: "flex", gap: 6 }}>
@@ -766,11 +773,21 @@ export function SettingsView({
                 <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
                   Add Custom Secret Key
                 </div>
+                <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)", lineHeight: 1.45 }}>
+                  Uppercase letters, digits, and underscores — e.g. <code>MY_PROVIDER_API_KEY</code>
+                </div>
+                {customSecretKey.trim() && !SECRET_KEY_RE.test(customSecretKey.trim()) && (
+                  <div role="alert" style={{ fontSize: "var(--text-2xs)", color: "var(--status-danger-ink)" }}>
+                    Invalid key format — use uppercase letters, digits, and underscores, starting with a letter (2–64 chars).
+                  </div>
+                )}
                 <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.4fr auto", gap: 6 }}>
                   <input
                     className="field-input"
                     style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}
                     placeholder="CUSTOM_API_KEY"
+                    aria-label="Custom secret key name"
+                    aria-invalid={customSecretKey.trim() ? !SECRET_KEY_RE.test(customSecretKey.trim()) : undefined}
                     value={customSecretKey}
                     disabled={busy}
                     onChange={(e) => setCustomSecretKey(e.target.value.toUpperCase())}
@@ -1186,7 +1203,6 @@ export function SettingsView({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

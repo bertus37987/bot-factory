@@ -1,9 +1,10 @@
 import type { ProjectRecord } from "@bot-factory/shared";
 import { Cpu, ShieldCheck, Users, X } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent, type JSX } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type JSX } from "react";
 import type { ProviderSummary } from "../client/useBotFactory";
 import { BotAvatar, resolveBotRole } from "../components/BotAvatars";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
+import { ModalDialog } from "../components/ModalDialog";
 import type { AutonomyLevel } from "../components/PrecisionComposer";
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 
@@ -94,17 +95,11 @@ export function BotSpawnModal({
     setBusy(false);
   }, [open, project?.id]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, onClose]);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const requestClose = () => {
+    if (!busy) onClose();
+  };
 
   const selectedProviderEntry = useMemo(
     () => (provider !== "__auto__" ? providers.find((p) => p.name === provider) ?? null : null),
@@ -115,8 +110,6 @@ export function BotSpawnModal({
     () => resolveBotRole({ scope, name: name.trim() || "Bot", model: model || "default" }),
     [scope, name, model],
   );
-
-  if (!open) return null;
 
   const handleProviderChange = (nextProvider: string) => {
     setProvider(nextProvider);
@@ -162,21 +155,13 @@ export function BotSpawnModal({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      onClick={() => {
-        if (!busy) onClose();
-      }}
-      role="presentation"
+    <ModalDialog
+      open={open}
+      onClose={requestClose}
+      titleId="bot-spawn-modal-title"
+      closeOnBackdrop={!busy}
+      initialFocusRef={nameInputRef}
     >
-      <div
-        className="modal-card"
-        style={{ width: 540, maxWidth: "94vw", maxHeight: "88vh", display: "flex", flexDirection: "column" }}
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="bot-spawn-modal-title"
-      >
         <div
           className="modal-header"
           style={{
@@ -272,7 +257,7 @@ export function BotSpawnModal({
                   Bot Name
                 </span>
                 <input
-                  autoFocus
+                  ref={nameInputRef}
                   className="field-input"
                   placeholder="e.g. Forge-2"
                   value={name}
@@ -480,7 +465,6 @@ export function BotSpawnModal({
             </div>
           </form>
         )}
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

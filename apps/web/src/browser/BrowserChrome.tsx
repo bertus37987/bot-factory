@@ -1039,7 +1039,7 @@ export function BrowserChrome({
               left: 8,
               width: 316,
               maxWidth: "calc(100% - 16px)",
-              maxHeight: "min(440px, calc(100dvh - 108px))",
+              maxHeight: "min(320px, calc(100% - 46px), calc(100dvh - 108px))",
               overflowY: "auto",
               background: "var(--studio-panel)",
               border: "1px solid var(--border-strong)",

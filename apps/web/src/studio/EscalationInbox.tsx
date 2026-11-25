@@ -17,6 +17,13 @@ import type {
   QuietStatusProjection,
 } from "@bot-factory/shared";
 
+const MERGE_RELEVANT_NOTICE_RE =
+  /ready for review|ready to merge|verification (passed|complete|succeeded)|merge conflict|merging|checkpoint|rollback/i;
+
+function isMergeRelevantNotice(message: string): boolean {
+  return MERGE_RELEVANT_NOTICE_RE.test(message);
+}
+
 export interface EscalationInboxProps {
   open: boolean;
   onClose: () => void;
@@ -288,7 +295,7 @@ export function EscalationInbox({
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)", lineHeight: 1.45 }}>
                     {notice.message}
                   </div>
-                  {notice.projectId && (
+                  {notice.projectId && isMergeRelevantNotice(notice.message) && (
                     <div className="escalation-actions">
                       <button
                         type="button"

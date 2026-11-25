@@ -14,9 +14,10 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { RpcCommandInput } from "../client/useBotFactory";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
+import { ModalDialog } from "../components/ModalDialog";
 
 export interface MemoryL1StudioProps {
   open: boolean;
@@ -71,6 +72,10 @@ export function MemoryL1Studio({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
+  const [bgUpdateAvailable, setBgUpdateAvailable] = useState(false);
+  const [pendingDiscard, setPendingDiscard] = useState<{ apply: () => void } | null>(null);
+  const dirtyRef = useRef(false);
+  const lastSyncedContentRef = useRef<string>("");
 
   useEffect(() => {
     const nextId = activeProject?.id ?? projects[0]?.id ?? "";
@@ -89,17 +94,30 @@ export function MemoryL1Studio({
     setErrorMsg(null);
   }, [open, activeTab, selectedProjectId]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, onClose]);
+  const requestClose = () => {
+    if (busy) return;
+    if (dirtyRef.current) {
+      setPendingDiscard({ apply: () => onClose() });
+      return;
+    }
+    onClose();
+  };
+
+  const guardUnsavedSwitch = (apply: () => void) => {
+    if (dirtyRef.current) {
+      setPendingDiscard({ apply });
+      return;
+    }
+    apply();
+  };
+
+  const handleConfirmDiscard = () => {
+    const pending = pendingDiscard;
+    setPendingDiscard(null);
+    if (!pending) return;
+    dirtyRef.current = false;
+    pending.apply();
+  };
 
   const activeEntry = useMemo(() => {
     if (activeTab === "project") {
@@ -117,6 +135,14 @@ export function MemoryL1Studio({
 
   useEffect(() => {
     if (!open) return;
+    if (dirtyRef.current) {
+      if (entryContent !== lastSyncedContentRef.current) {
+        lastSyncedContentRef.current = entryContent;
+        setBgUpdateAvailable(true);
+      }
+      return;
+    }
+    lastSyncedContentRef.current = entryContent;
     setDraftContent(entryContent);
   }, [open, activeTab, selectedProjectId, entryContent]);
 
@@ -132,8 +158,6 @@ export function MemoryL1Studio({
       );
     });
   }, [l2Facts, kindFilter, searchQuery]);
-
-  if (!open) return null;
 
   const maxChars = activeEntry?.maxChars ?? DEFAULT_MAX_CHARS[activeTab];
   const usedChars = draftContent.length;
@@ -158,6 +182,8 @@ export function MemoryL1Studio({
         ...(activeTab === "project" ? { projectId: selectedProjectId } : {}),
         content: draftContent,
       });
+      dirtyRef.current = false;
+      setBgUpdateAvailable(false);
       await onRefreshMemory(selectedProjectId || undefined, searchQuery.trim() || undefined);
       setSavedBanner(`${TAB_LABELS[activeTab].filename} saved (${usedChars}/${maxChars} chars).`);
     } catch (err) {
@@ -180,21 +206,13 @@ export function MemoryL1Studio({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      onClick={() => {
-        if (!busy) onClose();
-      }}
-      role="presentation"
+    <ModalDialog
+      open={open}
+      onClose={requestClose}
+      titleId="memory-studio-title"
+      className="wide memory-studio-modal"
+      closeOnBackdrop={!busy}
     >
-      <div
-        className="modal-card wide memory-studio-modal"
-        style={{ width: 920, maxWidth: "96vw", height: "88vh", display: "flex", flexDirection: "column" }}
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="memory-studio-title"
-      >
         <div
           className="modal-header memory-studio-header"
           style={{
@@ -234,7 +252,7 @@ export function MemoryL1Studio({
             <button
               type="button"
               className="btn xs ghost"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={busy}
               aria-label="Close Memory Studio"
             >
@@ -271,6 +289,70 @@ export function MemoryL1Studio({
             </div>
           )}
 
+          {pendingDiscard && (
+            <div
+              role="alert"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "8px 11px",
+                borderRadius: "var(--radius-sm)",
+                border: "1px solid var(--status-warning-border)",
+                background: "var(--status-warning-bg)",
+                color: "var(--status-warning-ink)",
+                fontSize: "var(--text-xs)",
+              }}
+            >
+              <span style={{ fontWeight: 600 }}>Discard unsaved edits?</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button type="button" className="btn xs danger" onClick={handleConfirmDiscard}>
+                  Discard
+                </button>
+                <button type="button" className="btn xs" onClick={() => setPendingDiscard(null)} autoFocus>
+                  Keep Editing
+                </button>
+              </div>
+            </div>
+          )}
+
+          {bgUpdateAvailable && !pendingDiscard && (
+            <div
+              role="status"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "7px 11px",
+                borderRadius: "var(--radius-sm)",
+                border: "var(--hairline)",
+                background: "var(--bg-surface)",
+                fontSize: "var(--text-xs)",
+                color: "var(--ink-secondary)",
+              }}
+            >
+              <span>A newer version of this memory file was saved in the background.</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn xs"
+                  onClick={() => {
+                    dirtyRef.current = false;
+                    setBgUpdateAvailable(false);
+                    setDraftContent(activeEntry?.content ?? "");
+                  }}
+                >
+                  Reload Latest
+                </button>
+                <button type="button" className="btn xs ghost" onClick={() => setBgUpdateAvailable(false)}>
+                  Keep Editing
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="phase3-split">
             {/* Left: L1 Tabbed Markdown Editor + Live Char Gauge */}
             <div className="kanban-col memory-studio-l1-col">
@@ -281,7 +363,7 @@ export function MemoryL1Studio({
                       key={t}
                       type="button"
                       className={`subview-tab ${activeTab === t ? "active" : ""}`}
-                      onClick={() => setActiveTab(t)}
+                      onClick={() => guardUnsavedSwitch(() => setActiveTab(t))}
                     >
                       <FileText size={11} strokeWidth={1.6} />
                       <span>{TAB_LABELS[t].title}</span>
@@ -294,7 +376,7 @@ export function MemoryL1Studio({
                     className="field-input"
                     style={{ width: 190 }}
                     value={selectedProjectId}
-                    onChange={(e) => setSelectedProjectId(e.target.value)}
+                    onChange={(e) => guardUnsavedSwitch(() => setSelectedProjectId(e.target.value))}
                   >
                     {projects.length === 0 ? (
                       <option value="">No projects</option>
@@ -376,7 +458,10 @@ export function MemoryL1Studio({
                 disabled={busy || (activeTab === "project" && !selectedProjectId)}
                 placeholder={`Write concise curated memory for ${TAB_LABELS[activeTab].filename}…`}
                 value={draftContent}
-                onChange={(e) => setDraftContent(e.target.value)}
+                onChange={(e) => {
+                  dirtyRef.current = true;
+                  setDraftContent(e.target.value);
+                }}
               />
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -384,7 +469,11 @@ export function MemoryL1Studio({
                   type="button"
                   className="btn sm"
                   disabled={busy || !isDirty}
-                  onClick={() => setDraftContent(activeEntry?.content ?? "")}
+                  onClick={() => {
+                    dirtyRef.current = false;
+                    setBgUpdateAvailable(false);
+                    setDraftContent(activeEntry?.content ?? "");
+                  }}
                 >
                   Revert Changes
                 </button>
@@ -496,7 +585,6 @@ export function MemoryL1Studio({
             </div>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

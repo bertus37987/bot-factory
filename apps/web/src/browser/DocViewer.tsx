@@ -102,12 +102,14 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
 
     const fenceMatch = /^\s*(```+|~~~+)\s*([a-zA-Z0-9_+-]*).*$/.exec(line);
     if (fenceMatch) {
-      const fenceToken = fenceMatch[1]!.slice(0, 3);
+      const fence = fenceMatch[1]!;
+      const fenceChar = fence[0]!;
+      const closeFenceRe = new RegExp(`^\\s*${fenceChar}{${fence.length},}\\s*$`);
       const lang = fenceMatch[2] ?? "";
       const start = i;
       i += 1;
       const codeLines: string[] = [];
-      while (i < lines.length && !new RegExp(`^\\s*${fenceToken}`).test(lines[i]!)) {
+      while (i < lines.length && !closeFenceRe.test(lines[i]!)) {
         codeLines.push(lines[i]!);
         i += 1;
       }
@@ -617,6 +619,9 @@ export function DocViewer({
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const commentInputRef = useRef<HTMLTextAreaElement | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyRef = useRef(false);
+  const pendingBgTextRef = useRef<string | null>(null);
+  const [bgUpdateAvailable, setBgUpdateAvailable] = useState(false);
 
   const artifactUrl = `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(filePath)}`;
 
@@ -636,8 +641,13 @@ export function DocViewer({
       })
       .then((t) => {
         if (!alive) return;
+        if (dirtyRef.current) {
+          pendingBgTextRef.current = t;
+          setBgUpdateAvailable(true);
+          return;
+        }
         setText(t);
-        setDraft((prev) => (isEditing ? prev : t));
+        setDraft(t);
       })
       .catch((err) => {
         if (alive) setError(err instanceof Error ? err.message : String(err));
@@ -647,7 +657,19 @@ export function DocViewer({
     };
   }, [artifactUrl, artifactVersion]);
 
+  const prevFilePathRef = useRef(filePath);
   useEffect(() => {
+    if (prevFilePathRef.current === filePath) return;
+    prevFilePathRef.current = filePath;
+    if (
+      dirtyRef.current &&
+      !window.confirm("You have unsaved edits in the previous document. Discard them and switch files?")
+    ) {
+      return;
+    }
+    dirtyRef.current = false;
+    pendingBgTextRef.current = null;
+    setBgUpdateAvailable(false);
     setIsEditing(false);
     setPendingComment(null);
     setCommentText("");
@@ -692,9 +714,21 @@ export function DocViewer({
   };
 
   const cancelEditMode = () => {
+    if (dirtyRef.current && !window.confirm("Discard unsaved edits?")) return;
+    dirtyRef.current = false;
     setIsEditing(false);
     setDraft(text ?? "");
     setSaveError(null);
+  };
+
+  const reloadBackgroundVersion = () => {
+    const t = pendingBgTextRef.current;
+    pendingBgTextRef.current = null;
+    setBgUpdateAvailable(false);
+    if (t === null) return;
+    dirtyRef.current = false;
+    setText(t);
+    setDraft(t);
   };
 
   const saveEdit = async () => {
@@ -718,6 +752,9 @@ export function DocViewer({
         }
         throw new Error(msg);
       }
+      dirtyRef.current = false;
+      pendingBgTextRef.current = null;
+      setBgUpdateAvailable(false);
       setText(draft);
       setIsEditing(false);
       setSavedNotice(true);
@@ -915,6 +952,36 @@ export function DocViewer({
         </div>
       </div>
 
+      {bgUpdateAvailable && (
+        <div
+          role="status"
+          style={{
+            margin: "10px 16px 0",
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "7px 11px",
+            borderRadius: "var(--radius-sm)",
+            border: "1px solid var(--border-hairline)",
+            background: "var(--bg-surface)",
+            fontSize: "var(--text-xs)",
+            color: "var(--ink-secondary)",
+          }}
+        >
+          <span>This document changed in the background. Your unsaved edits are preserved.</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button type="button" className="btn xs" onClick={reloadBackgroundVersion}>
+              Reload Latest
+            </button>
+            <button type="button" className="btn xs ghost" onClick={() => setBgUpdateAvailable(false)}>
+              Keep Editing
+            </button>
+          </div>
+        </div>
+      )}
+
       {saveError && (
         <div
           className="inline-error"
@@ -969,12 +1036,15 @@ export function DocViewer({
               data-testid="doc-editor-textarea"
               aria-label="Edit markdown document"
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setDraft(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
                   e.preventDefault();
                   void saveEdit();
-                } else if (e.key === "Escape" && !isDirty) {
+                } else if (e.key === "Escape") {
                   e.preventDefault();
                   cancelEditMode();
                 }
@@ -1040,6 +1110,12 @@ export function DocViewer({
                   className={`doc-block iab-doc-block ${pinned ? "has-pin" : ""}`}
                   onMouseEnter={() => setHoveredBlockId(b.blockId)}
                   onMouseLeave={() => setHoveredBlockId((cur) => (cur === b.blockId ? null : cur))}
+                  onFocusCapture={() => setHoveredBlockId(b.blockId)}
+                  onBlurCapture={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setHoveredBlockId((cur) => (cur === b.blockId ? null : cur));
+                    }
+                  }}
                   style={{
                     position: "relative",
                     borderRadius: "var(--radius-sm)",
@@ -1168,9 +1244,9 @@ export function DocViewer({
                   value={commentText}
                   onChange={(e) => setCommentText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (!destinations && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    if ((!destinations || destinations.length === 1) && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      submitDocComment();
+                      submitDocComment(destinations?.length === 1 ? destinations[0]?.key : undefined);
                     } else if (e.key === "Escape") {
                       e.preventDefault();
                       setPendingComment(null);

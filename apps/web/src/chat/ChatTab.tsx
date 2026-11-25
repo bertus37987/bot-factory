@@ -52,7 +52,9 @@ interface ChatTabProps {
   onChangeAutonomy: (v: AutonomyLevel) => void;
   attachments?: ComposerAttachment[];
   onRemoveAttachment?: (id: string) => void;
-  onClearAttachments?: () => void;
+  onClearAttachments?: (sent: ComposerAttachment[]) => void;
+  draft?: string;
+  onDraftChange?: (text: string) => void;
   onFocusPane?: () => void;
   onSelectProject: (projectId: string) => void;
   onSendChat: (text: string) => Promise<void>;
@@ -105,6 +107,8 @@ export function ChatTab({
   attachments,
   onRemoveAttachment,
   onClearAttachments,
+  draft,
+  onDraftChange,
   onFocusPane,
   onSelectProject,
   onSendChat,
@@ -244,7 +248,7 @@ export function ChatTab({
                 >
                   {isUser ? (
                     <div className="chat-bubble-human">
-                      <div>{m.content}</div>
+                      <MarkdownRenderer content={m.content} />
                       <span className="chat-turn-time human">{formatTime(m.createdAt)}</span>
                     </div>
                   ) : (
@@ -456,6 +460,8 @@ export function ChatTab({
           attachments={attachments}
           onRemoveAttachment={onRemoveAttachment}
           onClearAttachments={onClearAttachments}
+          draft={draft}
+          onDraftChange={onDraftChange}
           onSubmit={handleSend}
           onSlashAction={handleSlash}
         />

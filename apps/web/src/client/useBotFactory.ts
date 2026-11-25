@@ -113,6 +113,8 @@ export function useBotFactory() {
     agentId: null,
   });
   const contextRefreshTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const codeContextAbortRef = useRef<AbortController | null>(null);
+  const codeContextRequestIdRef = useRef(0);
 
   const [connected, setConnected] = useState(false);
   const [hydrated, setHydrated] = useState(false);
@@ -156,21 +158,38 @@ export function useBotFactory() {
 
   const refreshProjectCodeContext = useCallback(async (projectId: string, agentId?: string | null) => {
     const qs = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
-    const [filesRes, diffRes] = await Promise.all([
-      fetch(`/api/projects/${encodeURIComponent(projectId)}/files${qs}`).catch(() => null),
-      fetch(`/api/projects/${encodeURIComponent(projectId)}/diff${qs}`).catch(() => null),
-    ]);
-    if (filesRes && filesRes.ok) {
-      const data = (await filesRes.json()) as { files?: RepoFileEntry[] };
-      if (Array.isArray(data.files)) {
-        setRepoFilesByProject((prev) => ({ ...prev, [projectId]: data.files! }));
+    codeContextAbortRef.current?.abort();
+    const controller = new AbortController();
+    codeContextAbortRef.current = controller;
+    const requestId = ++codeContextRequestIdRef.current;
+    const isCurrentRequest = () => codeContextAbortRef.current === controller && codeContextRequestIdRef.current === requestId;
+
+    try {
+      const [filesRes, diffRes] = await Promise.all([
+        fetch(`/api/projects/${encodeURIComponent(projectId)}/files${qs}`, { signal: controller.signal }).catch(() => null),
+        fetch(`/api/projects/${encodeURIComponent(projectId)}/diff${qs}`, { signal: controller.signal }).catch(() => null),
+      ]);
+      if (!isCurrentRequest() || controller.signal.aborted) return;
+      if (filesRes?.status === 401 || diffRes?.status === 401) {
+        setAuthRequired(true);
+        return;
       }
-    }
-    if (diffRes && diffRes.ok) {
-      const diff = (await diffRes.json()) as GitDiffResponse;
-      if (diff && typeof diff.filesChanged === "number") {
-        setGitDiffByProject((prev) => ({ ...prev, [projectId]: diff }));
+      if (filesRes && filesRes.ok) {
+        const data = (await filesRes.json()) as { files?: RepoFileEntry[] };
+        if (!isCurrentRequest() || controller.signal.aborted) return;
+        if (Array.isArray(data.files)) {
+          setRepoFilesByProject((prev) => ({ ...prev, [projectId]: data.files! }));
+        }
       }
+      if (diffRes && diffRes.ok) {
+        const diff = (await diffRes.json()) as GitDiffResponse;
+        if (!isCurrentRequest() || controller.signal.aborted) return;
+        if (diff && typeof diff.filesChanged === "number") {
+          setGitDiffByProject((prev) => ({ ...prev, [projectId]: diff }));
+        }
+      }
+    } catch {
+      return;
     }
   }, []);
 
@@ -394,8 +413,10 @@ export function useBotFactory() {
       throw new Error(body.error === "unauthorized" ? "Invalid daemon session token" : `Unlock failed (${res.status})`);
     }
     setAuthRequired(false);
+    setHydrated(false);
     reconnectAttemptRef.current = 0;
     setReconnectingAttempt(0);
+    wsRef.current?.close();
     reconnectNowRef.current?.();
   }, []);
 
@@ -419,7 +440,6 @@ export function useBotFactory() {
         const data = (await res.json()) as { authenticated?: boolean };
         if (data.authenticated === false) {
           setAuthRequired(true);
-          setHydrated(true);
           return false;
         }
         setAuthRequired(false);
@@ -441,25 +461,61 @@ export function useBotFactory() {
       }, delay);
     };
 
-    const connect = async () => {
-      if (closed) return;
+    let connectionGeneration = 0;
+    let connectInFlight: Promise<void> | null = null;
+    const lastSeqByTopic = new Map<SubscriptionTopic, number>();
+
+    const resetAllStreamingBuffers = () => {
+      setStreamingChatText("");
+      setStreamingChatThought("");
+      setStreamingBotTextByAgent({});
+      setStreamingBotThoughtByAgent({});
+    };
+
+    const resetAgentStreamingBuffers = (agentId: string) => {
+      setStreamingBotTextByAgent((prev) => {
+        if (!(agentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[agentId];
+        return next;
+      });
+      setStreamingBotThoughtByAgent((prev) => {
+        if (!(agentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[agentId];
+        return next;
+      });
+    };
+
+    const connect = (): Promise<void> => {
+      if (closed) return Promise.resolve();
+      if (connectInFlight) return connectInFlight;
       const prevWs = wsRef.current;
       if (prevWs && (prevWs.readyState === WebSocket.OPEN || prevWs.readyState === WebSocket.CONNECTING)) {
-        return;
+        return Promise.resolve();
       }
 
+      const generation = ++connectionGeneration;
+      connectInFlight = (async () => {
       const authed = await checkAuthStatus();
-      if (!authed || closed) return;
+      if (!authed || closed || generation !== connectionGeneration) return;
+
+      const recheckedWs = wsRef.current;
+      if (recheckedWs && (recheckedWs.readyState === WebSocket.OPEN || recheckedWs.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
 
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
+      const isCurrentSocket = () => !closed && wsRef.current === ws && generation === connectionGeneration;
 
       ws.onopen = () => {
-        if (closed) {
+        if (!isCurrentSocket()) {
           ws.close();
           return;
         }
+        lastSeqByTopic.clear();
         setConnected(true);
         setAuthRequired(false);
         reconnectAttemptRef.current = 0;
@@ -478,6 +534,10 @@ export function useBotFactory() {
 
         clearHeartbeat();
         heartbeatTimer = setInterval(() => {
+          if (!isCurrentSocket()) {
+            clearHeartbeat();
+            return;
+          }
           if (ws.readyState !== WebSocket.OPEN) return;
           if (Date.now() - lastPongAt > 38_000) {
             ws.close();
@@ -487,12 +547,19 @@ export function useBotFactory() {
         }, 15_000);
       };
 
+      ws.onerror = () => {
+        if (!isCurrentSocket()) return;
+        ws.close();
+      };
+
       ws.onclose = () => {
+        if (wsRef.current !== ws || generation !== connectionGeneration) return;
         clearHeartbeat();
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
         setConnected(false);
+        resetAllStreamingBuffers();
         for (const pending of pendingAcks.current.values()) {
           clearTimeout(pending.timer);
           pending.reject(new Error("Daemon WebSocket connection closed"));
@@ -509,6 +576,7 @@ export function useBotFactory() {
       };
 
       ws.onmessage = (ev) => {
+        if (!isCurrentSocket()) return;
         let msg: WsServerMessage;
         try {
           msg = JSON.parse(String(ev.data)) as WsServerMessage;
@@ -533,6 +601,7 @@ export function useBotFactory() {
         }
 
         if (msg.kind === "snapshot") {
+          lastSeqByTopic.set(msg.topic, msg.seq);
           if (!msg.data || typeof msg.data !== "object") {
             if (msg.topic === "global:status") setHydrated(true);
             return;
@@ -562,6 +631,8 @@ export function useBotFactory() {
             setHydrated(true);
           } else if (msg.topic === "chat:meta") {
             const snap = msg.data as { messages: TimelineItem[]; cards?: ArtifactCardEvent[] };
+            setStreamingChatText("");
+            setStreamingChatThought("");
             setChatMessages(snap.messages ?? []);
             if (snap.cards) {
               setChatCards(snap.cards);
@@ -609,12 +680,18 @@ export function useBotFactory() {
           } else if (msg.topic.endsWith(":timeline")) {
             const agentId = msg.topic.split(":")[1]!;
             const snap = msg.data as { timeline: TimelineItem[] };
+            resetAgentStreamingBuffers(agentId);
             setTimelinesByAgent((prev) => ({ ...prev, [agentId]: snap.timeline ?? [] }));
           }
           return;
         }
 
         if (msg.kind === "event") {
+          const lastSeq = lastSeqByTopic.get(msg.topic);
+          if (lastSeq !== undefined && msg.seq <= lastSeq) {
+            return;
+          }
+          lastSeqByTopic.set(msg.topic, msg.seq);
           if (msg.topic === "global:status") {
             if (msg.eventType === "status.updated") {
               const nextStatus = msg.data as QuietStatusProjection;
@@ -919,16 +996,30 @@ export function useBotFactory() {
           }
         }
       };
+      })().finally(() => {
+        connectInFlight = null;
+      });
+      return connectInFlight;
     };
 
     reconnectNowRef.current = () => {
-      void connect();
+      const inFlight = connectInFlight;
+      if (inFlight) {
+        void inFlight.then(
+          () => void connect(),
+          () => void connect(),
+        );
+      } else {
+        void connect();
+      }
     };
     void connect();
 
     return () => {
       closed = true;
+      connectionGeneration += 1;
       reconnectNowRef.current = null;
+      codeContextAbortRef.current?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearHeartbeat();
       for (const timer of contextRefreshTimersRef.current.values()) {

@@ -47,7 +47,8 @@ export function ReasoningEffortControl({
   const setIndex = useCallback(
     (next: number) => {
       const clamped = Math.max(0, Math.min(ORDER.length - 1, next));
-      onChange(ORDER[clamped]!);
+      const effort = ORDER[clamped];
+      if (effort) onChange(effort);
     },
     [onChange],
   );
@@ -145,6 +146,8 @@ export function ReasoningEffortControl({
             className="bf-effort-slider"
             role="slider"
             tabIndex={disabled ? -1 : 0}
+            aria-label="Reasoning effort"
+            aria-orientation="horizontal"
             aria-valuemin={0}
             aria-valuemax={ORDER.length - 1}
             aria-valuenow={index}

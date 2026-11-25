@@ -50,6 +50,8 @@ export interface PrecisionComposerProps {
   onClearAttachments?: (sent: ComposerAttachment[]) => void;
   draft?: string;
   onDraftChange?: (text: string) => void;
+  /** Truthful destination label for steer-mode composers (for example, an individual bot). */
+  targetLabel?: string;
   onSubmit: (text: string) => Promise<void>;
   onSlashAction?: (command: string) => void;
 }
@@ -247,6 +249,7 @@ export function PrecisionComposer({
   onClearAttachments,
   draft,
   onDraftChange,
+  targetLabel,
   onSubmit,
   onSlashAction,
 }: PrecisionComposerProps): JSX.Element {
@@ -422,11 +425,17 @@ export function PrecisionComposer({
 
   const pickSlash = (cmd: string) => {
     setOpenPop(null);
-    if (cmd === "/goal" || !onSlashAction) {
+    const draftIsSlashCommand = text.trimStart().startsWith("/");
+    const runsImmediateAction = cmd !== "/goal" && Boolean(onSlashAction);
+    if (runsImmediateAction) {
+      // /plan, /verify, /preview, /spawn-bot and /diff are immediate workspace actions;
+      // they must never erase an unrelated message the user was already typing.
+      onSlashAction?.(cmd);
+      if (draftIsSlashCommand) setText("");
+    } else if (draftIsSlashCommand || text.trim().length === 0) {
       setText(`${cmd} `);
     } else {
-      onSlashAction(cmd);
-      setText("");
+      setText(`${cmd} ${text.trimStart()}`);
     }
     textareaRef.current?.focus();
   };
@@ -656,7 +665,7 @@ export function PrecisionComposer({
             {openPop === "attach" && (
               <div className="pc-pop" role="menu">
                 <div className="pc-pop-sec">Quick Actions</div>
-                <button
+                <button role="menuitem"
                   type="button"
                   className="pc-pop-item"
                   disabled={!onViewDiff}
@@ -669,7 +678,7 @@ export function PrecisionComposer({
                   <span>View diff</span>
                   <span className="pc-pi-sub">git</span>
                 </button>
-                <button
+                <button role="menuitem"
                   type="button"
                   className="pc-pop-item"
                   disabled={!onOpenBrowser}
@@ -685,15 +694,15 @@ export function PrecisionComposer({
                 {onSlashAction && (
                   <>
                     <div className="pc-pop-sec">Workflows</div>
-                    <button type="button" className="pc-pop-item" onClick={() => pickSlash("/plan")}>
+                    <button role="menuitem" type="button" className="pc-pop-item" onClick={() => pickSlash("/plan")}>
                       <span className="pc-pi-cmd">/plan</span>
                       <span className="pc-pi-sub">roadmap</span>
                     </button>
-                    <button type="button" className="pc-pop-item" onClick={() => pickSlash("/verify")}>
+                    <button role="menuitem" type="button" className="pc-pop-item" onClick={() => pickSlash("/verify")}>
                       <span className="pc-pi-cmd">/verify</span>
                       <span className="pc-pi-sub">fresh audit</span>
                     </button>
-                    <button type="button" className="pc-pop-item" onClick={() => pickSlash("/spawn-bot")}>
+                    <button role="menuitem" type="button" className="pc-pop-item" onClick={() => pickSlash("/spawn-bot")}>
                       <span className="pc-pi-cmd">/spawn-bot</span>
                       <span className="pc-pi-sub">team</span>
                     </button>
@@ -723,7 +732,7 @@ export function PrecisionComposer({
                   </div>
                 )}
                 {slashItems.map((c, idx) => (
-                  <button
+                  <button role="menuitem"
                     type="button"
                     key={c.cmd}
                     className={`pc-pop-item ${idx === focusedSlashIdx ? "focused" : ""}`.trim()}
@@ -754,7 +763,7 @@ export function PrecisionComposer({
               <div className="pc-pop" role="menu">
                 <div className="pc-pop-sec">Autonomy</div>
                 {AUTONOMY_OPTIONS.map((o) => (
-                  <button
+                  <button role="menuitem"
                     type="button"
                     key={o.value}
                     className={`pc-pop-item ${o.value === autonomy ? "on" : ""}`}
@@ -915,8 +924,8 @@ export function PrecisionComposer({
           <button
             type="button"
             className="pc-send"
-            title={mode === "steer" ? "Send to Team Lead" : "Send message"}
-            aria-label={mode === "steer" ? "Send to Team Lead" : "Send message"}
+            title={mode === "steer" ? `Send: ${targetLabel ?? "Steer → Team Lead"}` : "Send message"}
+            aria-label={mode === "steer" ? `Send: ${targetLabel ?? "Steer → Team Lead"}` : "Send message"}
             aria-busy={sending}
             disabled={!canSend}
             onClick={() => void submit()}
@@ -945,7 +954,7 @@ export function PrecisionComposer({
       <div className="pc-strip">
         <span className="pc-chip static">
           <span className={`pc-mode-dot ${mode === "steer" ? "steer" : ""}`} />
-          {mode === "steer" ? "Steer → Team Lead" : "Local · 127.0.0.1"}
+          {mode === "steer" ? (targetLabel ?? "Steer → Team Lead") : "Local · 127.0.0.1"}
         </span>
         <span className="pc-strip-sep" />
         {projects.length > 0 && (mode === "chat" || onSelectProject) && (
@@ -964,7 +973,7 @@ export function PrecisionComposer({
               <div className="pc-pop" role="menu" style={{ minWidth: 220 }}>
                 <div className="pc-pop-sec">Project</div>
                 {projects.map((p) => (
-                  <button
+                  <button role="menuitem"
                     type="button"
                     key={p.id}
                     className={`pc-pop-item ${p.id === activeProject?.id ? "on" : ""}`}

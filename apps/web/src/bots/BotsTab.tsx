@@ -25,9 +25,9 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { createPortal } from "react-dom";
 import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
-import { BearPawControlIcon } from "../components/BotFactoryIcons";
 import {
   PrecisionComposer,
   type AutonomyLevel,
@@ -68,6 +68,7 @@ export interface BotsTabProps {
   attachments?: ComposerAttachment[];
   onRemoveAttachment?: (id: string) => void;
   onClearAttachments?: (sent: ComposerAttachment[]) => void;
+  headerControlsSlot?: HTMLElement | null;
   onFocusPane?: () => void;
   onSelectSubView: (view: BotsSubView, agentId?: string | null) => void;
   onOpenProjectModal: () => void;
@@ -77,6 +78,7 @@ export interface BotsTabProps {
     kind: "doc" | "image" | "model_3d" | "code" | "diff",
     target: string,
     label?: string,
+    agentId?: string | null,
   ) => void;
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
   onFetchCheckpoints: (projectId: string, agentId?: string) => Promise<CheckpointRecord[]>;
@@ -109,6 +111,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     attachments,
     onRemoveAttachment,
     onClearAttachments,
+    headerControlsSlot,
     onFocusPane,
     onSelectSubView,
     onOpenProjectModal,
@@ -130,10 +133,12 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     setMentions((prev) => ({ ...prev, [conversationKey]: name }));
   const chatOpen = activeSubView === "chat_group" || activeSubView === "chat_single";
   const [controlTargetId, setControlTargetId] = useState<string | null>(null);
-  const [controlDockOpen, setControlDockOpen] = useState(false);
 
   const [uiError, setUiError] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState(false);
+  const [busyActions, setBusyActions] = useState<ReadonlySet<string>>(new Set());
+  const busyActionsRef = useRef<Set<string>>(new Set());
+  const [stopConfirmAgentId, setStopConfirmAgentId] = useState<string | null>(null);
+  const stopConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const projectAgents = useMemo(
     () => (activeProject ? agents.filter((a) => a.projectId === activeProject.id) : []),
@@ -185,20 +190,60 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     });
   }, [isVisible, activeProject?.id, activeSubView, onFetchCheckpoints, onNotifyError]);
 
-  const runSafe = async (fn: () => Promise<void>) => {
-    if (busyAction) return;
-    setBusyAction(true);
-    setUiError(null);
-    try {
-      await fn();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setUiError(msg);
-      onNotifyError(msg);
-    } finally {
-      setBusyAction(false);
-    }
-  };
+  const setActionBusy = useCallback((key: string, busy: boolean) => {
+    if (busy) busyActionsRef.current.add(key);
+    else busyActionsRef.current.delete(key);
+    setBusyActions(new Set(busyActionsRef.current));
+  }, []);
+
+  const runSafe = useCallback(
+    async (key: string, fn: () => Promise<void>) => {
+      if (busyActionsRef.current.has(key)) return;
+      setActionBusy(key, true);
+      setUiError(null);
+      try {
+        await fn();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setUiError(msg);
+        onNotifyError(msg);
+        throw err;
+      } finally {
+        setActionBusy(key, false);
+      }
+    },
+    [onNotifyError, setActionBusy],
+  );
+
+  const isActionBusy = useCallback((key: string) => busyActions.has(key), [busyActions]);
+  const boardBusy = useMemo(
+    () => [...busyActions].some((key) => key.startsWith("board:")),
+    [busyActions],
+  );
+
+  const clearStopConfirm = useCallback(() => {
+    if (stopConfirmTimerRef.current) clearTimeout(stopConfirmTimerRef.current);
+    stopConfirmTimerRef.current = null;
+    setStopConfirmAgentId(null);
+  }, []);
+
+  const armStopConfirm = useCallback(
+    (agentId: string) => {
+      if (stopConfirmTimerRef.current) clearTimeout(stopConfirmTimerRef.current);
+      setStopConfirmAgentId(agentId);
+      stopConfirmTimerRef.current = setTimeout(() => {
+        stopConfirmTimerRef.current = null;
+        setStopConfirmAgentId(null);
+      }, 5000);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (stopConfirmTimerRef.current) clearTimeout(stopConfirmTimerRef.current);
+    };
+  }, []);
 
   const mergedTimeline = useMemo(() => {
     if (activeSubView === "chat_group") {
@@ -229,7 +274,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
   const handleSelectComposerTarget = async (target: ModelTargetSelection) => {
     setSelectedTarget(target);
     if (!activeProject) return;
-    await runSafe(async () => {
+    await runSafe("composer:model", async () => {
       await onSendCommand({
         type: "routing.set_override",
         projectId: activeProject.id,
@@ -248,14 +293,14 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
   };
 
   const handleBotControl = async (agent: AgentRecord, action: "bot.pause" | "bot.resume" | "bot.stop") => {
-    await runSafe(async () => {
+    await runSafe(`bot:${agent.id}:${action}`, async () => {
       await onSendCommand({ type: action, agentId: agent.id });
     });
   };
 
   const handleCreateTodoTask = async (input: TodoCreateInput) => {
     if (!activeProject) return;
-    await runSafe(async () => {
+    await runSafe("board:create", async () => {
       const created = await onSendCommand<{ task?: TaskRecord }>({
         type: "task.create",
         projectId: activeProject.id,
@@ -278,32 +323,34 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
   const handleSlash = (command: string) => {
     if (!activeProject) return;
     if (command === "/diff") {
-      onOpenBrowserItem(activeProject.id, "diff", "diff://HEAD", "Git Diff");
+      openDiff();
     } else if (command === "/preview" || command === "/plan") {
       const doc = artifacts.find((a) => a.kind === "doc") ?? artifacts[0];
       if (doc) {
         const kind = doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc";
         onOpenBrowserItem(activeProject.id, kind, doc.relativePath, doc.name);
       } else {
-        onOpenBrowserItem(activeProject.id, "diff", "diff://HEAD", "Git Diff");
+        openDiff();
       }
     } else if (command === "/spawn-bot") {
       onOpenBotSpawnModal();
     } else if (command === "/verify") {
       const target = tasks.find((t) => t.status === "in_review" || t.status === "blocked");
       if (target) {
-        void runSafe(() =>
+        void runSafe(`board:verify:${target.id}`, () =>
           onSendCommand({ type: "task.verify", projectId: activeProject.id, taskId: target.id }),
-        );
+        ).catch(() => {});
       } else {
         onSelectSubView("board");
       }
     }
   };
 
-  const openDiff = () => {
+  const composerDiffAgentId = activeSubView === "chat_single" ? activeAgent?.id ?? null : null;
+  const openDiff = (agentId?: string | null) => {
     if (!activeProject) return;
-    onOpenBrowserItem(activeProject.id, "diff", "diff://HEAD", "Git Diff");
+    const diffAgentId = agentId === undefined ? composerDiffAgentId : agentId;
+    onOpenBrowserItem(activeProject.id, "diff", "diff://HEAD", "Git Diff", diffAgentId);
   };
 
   const openFirstArtifactOrDiff = () => {
@@ -315,6 +362,130 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
       return;
     }
     openDiff();
+  };
+
+  const renderBotHeaderControls = () => {
+    if (!headerControlsSlot || !activeProject) return null;
+    const target = controlTargetAgent;
+    return createPortal(
+      <div
+        className="bots-header-controls-inner"
+        role="group"
+        aria-label="Bot controls"
+        onBlurCapture={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearStopConfirm();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") clearStopConfirm();
+        }}
+      >
+        {activeSubView === "chat_single" && (
+          <button
+            type="button"
+            className="btn xs ghost"
+            onClick={() => onSelectSubView("chat_group", null)}
+            title="Back to multi-bot Group Chat"
+          >
+            <ArrowLeft size={11} strokeWidth={1.6} />
+            <span>Group</span>
+          </button>
+        )}
+        {target && (
+          <>
+            {activeSubView === "chat_group" ? (
+              <label className="bots-header-target">
+                <span>Bot</span>
+                <select
+                  className="todo-board-select bots-header-select"
+                  aria-label="Bot control target"
+                  value={target.id}
+                  onChange={(e) => {
+                    setControlTargetId(e.target.value);
+                    clearStopConfirm();
+                  }}
+                >
+                  {projectAgents.map((bot) => (
+                    <option key={bot.id} value={bot.id}>
+                      {bot.name} ({bot.status.replaceAll("_", " ")})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <span className="bots-header-target-name" title={`Control target: ${target.name}`}>
+                {target.name}
+              </span>
+            )}
+            {(target.status === "paused" || target.status === "stopped" || target.status === "error") && (
+              <button
+                type="button"
+                className="btn xs"
+                disabled={isActionBusy(`bot:${target.id}:bot.resume`)}
+                onClick={() => void handleBotControl(target, "bot.resume").catch(() => {})}
+                title={`Resume ${target.name}`}
+              >
+                <RotateCw size={11} strokeWidth={1.6} />
+                <span>{isActionBusy(`bot:${target.id}:bot.resume`) ? "Resuming…" : "Resume"}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn xs"
+              disabled={
+                isActionBusy(`bot:${target.id}:bot.pause`) ||
+                target.status === "paused" ||
+                target.status === "stopped"
+              }
+              onClick={() => void handleBotControl(target, "bot.pause").catch(() => {})}
+              title={`Pause ${target.name}`}
+            >
+              <Pause size={11} strokeWidth={1.6} />
+              <span>{isActionBusy(`bot:${target.id}:bot.pause`) ? "Pausing…" : "Pause"}</span>
+            </button>
+            {stopConfirmAgentId === target.id ? (
+              <span className="bots-stop-confirm" role="group" aria-label={`Confirm stopping ${target.name}`}>
+                <button
+                  type="button"
+                  className="btn xs danger"
+                  disabled={isActionBusy(`bot:${target.id}:bot.stop`)}
+                  onClick={() => {
+                    clearStopConfirm();
+                    void handleBotControl(target, "bot.stop").catch(() => {});
+                  }}
+                >
+                  <OctagonX size={11} strokeWidth={1.6} />
+                  <span>{isActionBusy(`bot:${target.id}:bot.stop`) ? "Stopping…" : "Confirm Stop"}</span>
+                </button>
+                <button type="button" className="btn xs ghost" onClick={clearStopConfirm}>
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="btn xs danger"
+                disabled={target.status === "stopped"}
+                onClick={() => armStopConfirm(target.id)}
+                title={`Hard-stop ${target.name}`}
+              >
+                <OctagonX size={11} strokeWidth={1.6} />
+                <span>Stop</span>
+              </button>
+            )}
+          </>
+        )}
+        <button
+          type="button"
+          className="btn xs bots-header-spawn"
+          onClick={onOpenBotSpawnModal}
+          title="Spawn a new project bot"
+        >
+          <Plus size={11} strokeWidth={1.6} />
+          <span>Bot</span>
+        </button>
+      </div>,
+      headerControlsSlot,
+    );
   };
 
   return (
@@ -381,112 +552,12 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             </div>
           )}
 
-          <div className={`bot-control-dock ${controlDockOpen ? "open" : ""}`}>
-            <button
-              type="button"
-              className="bot-control-tab"
-              aria-label="Open bot controls"
-              aria-expanded={controlDockOpen}
-              title="Bot controls"
-              onClick={() => setControlDockOpen((open) => !open)}
-            >
-              <BearPawControlIcon size={16} />
-              <span className="bots-visually-hidden">Bot controls</span>
-            </button>
-            <div className="bot-control-panel" role="group" aria-label="Bot controls panel">
-              <div className="bot-control-panel-head">
-                <span>Bot controls</span>
-                {activeSubView === "chat_single" && (
-                  <button
-                    type="button"
-                    className="btn xs ghost"
-                    onClick={() => onSelectSubView("chat_group")}
-                    title="Back to multi-bot Group Chat"
-                  >
-                    <ArrowLeft size={11} strokeWidth={1.6} />
-                    <span>Group</span>
-                  </button>
-                )}
-              </div>
-              {controlTargetAgent && (
-                <div className="bot-control-target-block">
-                  {activeSubView === "chat_group" ? (
-                    <label className="bots-control-label">
-                      Control target
-                      <select
-                        className="todo-board-select"
-                        aria-label="Bot control target"
-                        value={controlTargetAgent.id}
-                        onChange={(e) => setControlTargetId(e.target.value)}
-                      >
-                        {projectAgents.map((bot) => (
-                          <option key={bot.id} value={bot.id}>
-                            {bot.name} ({bot.status.replaceAll("_", " ")})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : (
-                    <span className="bots-control-label">Target: {controlTargetAgent.name}</span>
-                  )}
-                  <div className="bot-control-actions">
-                    {(controlTargetAgent.status === "paused" ||
-                      controlTargetAgent.status === "stopped" ||
-                      controlTargetAgent.status === "error") && (
-                      <button
-                        type="button"
-                        className="btn xs"
-                        disabled={busyAction}
-                        onClick={() => void handleBotControl(controlTargetAgent, "bot.resume")}
-                        title={`Resume ${controlTargetAgent.name}`}
-                      >
-                        <RotateCw size={11} strokeWidth={1.6} />
-                        <span>Resume</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn xs"
-                      disabled={
-                        busyAction ||
-                        controlTargetAgent.status === "paused" ||
-                        controlTargetAgent.status === "stopped"
-                      }
-                      onClick={() => void handleBotControl(controlTargetAgent, "bot.pause")}
-                      title={`Pause ${controlTargetAgent.name}`}
-                    >
-                      <Pause size={11} strokeWidth={1.6} />
-                      <span>Pause</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn xs danger"
-                      disabled={busyAction || controlTargetAgent.status === "stopped"}
-                      onClick={() => void handleBotControl(controlTargetAgent, "bot.stop")}
-                      title={`Hard-stop ${controlTargetAgent.name}`}
-                    >
-                      <OctagonX size={11} strokeWidth={1.6} />
-                      <span>Stop</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-              <button
-                type="button"
-                className="btn xs bot-control-spawn"
-                disabled={busyAction}
-                onClick={onOpenBotSpawnModal}
-                title="Spawn a new project bot"
-              >
-                <Plus size={11} strokeWidth={1.6} />
-                <span>Spawn bot</span>
-              </button>
-            </div>
-          </div>
         </>
       )}
 
-      <div className="bots-center-scroll">
+      {renderBotHeaderControls()}
+
+      <div className={`bots-center-scroll ${chatOpen ? "chat-mode" : ""}`.trim()}>
         {uiError && (
           <div style={{ padding: "10px 18px 0" }}>
             <div className="inline-error">
@@ -508,7 +579,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               Create a project workspace or attach a local Git repository — Bot-Factory provisions a Team Lead,
               isolated bot worktrees, and annotatable preview artifacts.
             </p>
-            <button type="button" className="btn primary" disabled={busyAction} onClick={onOpenProjectModal}>
+            <button type="button" className="btn primary" onClick={onOpenProjectModal}>
               <Plus size={14} strokeWidth={1.6} />
               <span>Create Project Workspace</span>
             </button>
@@ -535,15 +606,15 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               const kind = art.kind === "image" ? "image" : art.kind === "model_3d" ? "model_3d" : "doc";
               onOpenBrowserItem(activeProject.id, kind, art.relativePath, art.name);
             }}
-            onOpenDiffInBrowser={() => openDiff()}
+            onOpenDiffInBrowser={(agentId) => openDiff(agentId)}
             onVerifyTask={(taskId) =>
-              runSafe(() => onSendCommand({ type: "task.verify", projectId: activeProject.id, taskId }))
+              runSafe(`board:verify:${taskId}`, () => onSendCommand({ type: "task.verify", projectId: activeProject.id, taskId }))
             }
             onDispatchTask={(taskId) =>
-              runSafe(() => onSendCommand({ type: "task.dispatch", projectId: activeProject.id, taskId }))
+              runSafe(`board:dispatch:${taskId}`, () => onSendCommand({ type: "task.dispatch", projectId: activeProject.id, taskId }))
             }
             onMergeTask={(taskId) =>
-              runSafe(() =>
+              runSafe(`board:merge:${taskId}`, () =>
                 onSendCommand({
                   type: "task.merge",
                   projectId: activeProject.id,
@@ -565,10 +636,10 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             agents={projectAgents}
             goals={goals}
             verifications={verifications}
-            busyAction={busyAction}
+            busyAction={boardBusy}
             onCreateTask={handleCreateTodoTask}
             onDispatchTask={(taskId, agentId) =>
-              runSafe(() =>
+              runSafe(`board:dispatch:${taskId}`, () =>
                 onSendCommand({
                   type: "task.dispatch",
                   projectId: activeProject.id,
@@ -578,7 +649,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               )
             }
             onVerifyTask={(taskId) =>
-              runSafe(() =>
+              runSafe(`board:verify:${taskId}`, () =>
                 onSendCommand({
                   type: "task.verify",
                   projectId: activeProject.id,
@@ -587,7 +658,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               )
             }
             onMergeTask={(taskId) =>
-              runSafe(() =>
+              runSafe(`board:merge:${taskId}`, () =>
                 onSendCommand({
                   type: "task.merge",
                   projectId: activeProject.id,
@@ -649,11 +720,15 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
         )}
       </div>
 
-      {/* Factory Precision Composer (Steer-to-Team Lead Dock) */}
+      {/* Factory Precision Composer targeted at the visible conversation. */}
       {activeProject && chatOpen && (
         <div className="bots-composer-wrap">
           <div className="bots-compose-destination">
-            {teamLead ? `Steer Team Lead: ${teamLead.name}` : "No Team Lead to steer"}
+            {activeSubView === "chat_single" && activeAgent
+              ? `Message → ${activeAgent.name}`
+              : teamLead
+                ? `Steer Team Lead: ${teamLead.name}`
+                : "No Team Lead to steer"}
           </div>
           {mentionPrefix && (
             <div style={{ maxWidth: 704, margin: "0 auto 6px", display: "flex", alignItems: "center", gap: 6 }}>
@@ -672,12 +747,14 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             key={conversationKey}
             mode="steer"
             placeholder={
-              mentionPrefix
-                ? `Send steer mentioning @${mentionPrefix}… (/ for commands)`
-                : "Steer the Team Lead… (/ for commands)"
+              activeSubView === "chat_single" && activeAgent
+                ? `Message ${activeAgent.name} directly… (/ for commands)`
+                : mentionPrefix
+                  ? `Send steer mentioning @${mentionPrefix}… (/ for commands)`
+                  : "Steer the Team Lead… (/ for commands)"
             }
-            busy={busyAction || sendingByConversation[conversationKey]}
-            disabled={!teamLead}
+            busy={Boolean(sendingByConversation[conversationKey])}
+            disabled={activeSubView === "chat_single" ? !activeAgent : !teamLead}
             activeProject={activeProject}
             projects={projects}
             draft={drafts[conversationKey] ?? ""}
@@ -685,7 +762,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             activeModelLabel={activeModelLabel}
             providers={providers}
             selectedTarget={selectedTarget}
-            onSelectTarget={(target) => void handleSelectComposerTarget(target)}
+            onSelectTarget={(target) => void handleSelectComposerTarget(target).catch(() => {})}
             gitDiff={gitDiff}
             showDiffTray={true}
             onViewDiff={openDiff}
@@ -697,17 +774,34 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             attachments={attachments}
             onRemoveAttachment={onRemoveAttachment}
             onClearAttachments={onClearAttachments}
+            targetLabel={
+              activeSubView === "chat_single" && activeAgent
+                ? `Message → ${activeAgent.name}`
+                : teamLead
+                  ? `Steer → Team Lead: ${teamLead.name}`
+                  : "No Team Lead"
+            }
             onSubmit={async (msg) => {
               const finalMsg = mentionPrefix ? `@${mentionPrefix} ${msg}` : msg;
               setSendingByConversation((prev) => ({ ...prev, [conversationKey]: true }));
               try {
-                await onSendCommand({
-                  type: "steer.submit",
-                  projectId: activeProject.id,
-                  message: finalMsg,
-                  reasoningEffort: effort,
-                  autonomyLevel: autonomy,
-                });
+                if (activeSubView === "chat_single" && activeAgent) {
+                  await onSendCommand({
+                    type: "bot.message",
+                    projectId: activeProject.id,
+                    agentId: activeAgent.id,
+                    message: finalMsg,
+                    senderRole: "user",
+                  });
+                } else {
+                  await onSendCommand({
+                    type: "steer.submit",
+                    projectId: activeProject.id,
+                    message: finalMsg,
+                    reasoningEffort: effort,
+                    autonomyLevel: autonomy,
+                  });
+                }
                 setMentionPrefix(null);
               } finally {
                 setSendingByConversation((prev) => ({ ...prev, [conversationKey]: false }));

@@ -8,6 +8,7 @@ import {
   Kanban,
   Layers,
   Lock,
+  PanelLeftOpen,
   Plus,
   Search,
   WifiOff,
@@ -40,6 +41,7 @@ import {
   ImageTabIcon,
 } from "./components/BotFactoryIcons";
 import { BotThinkingOrb } from "./components/BotThinkingOrb";
+import { ModalDialog } from "./components/ModalDialog";
 import type { AutonomyLevel, ModelTargetSelection } from "./components/PrecisionComposer";
 import type { ReasoningEffort } from "./components/ReasoningEffortSlider";
 import { ResizeSplitter } from "./components/ResizeSplitter";
@@ -137,7 +139,8 @@ export function App() {
   const [drawerWidth, setDrawerWidth] = useState<number>(() =>
     clampDrawerWidth(readStoredNumber(LS_DRAWER_W, 256)),
   );
-  const [focusedChatPane, setFocusedChatPane] = useState<"chat" | "bots">("chat");
+  const [chatDraftsByKey, setChatDraftsByKey] = useState<Record<string, string>>({});
+  const [botsControlsSlot, setBotsControlsSlot] = useState<HTMLElement | null>(null);
   const [composerAttachmentsByTarget, setComposerAttachmentsByTarget] = useState<
     Record<string, ComposerAttachment[]>
   >({});
@@ -158,6 +161,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
+  const paletteInputRef = useRef<HTMLInputElement>(null);
 
   const [inboxOpen, setInboxOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
@@ -178,6 +182,12 @@ export function App() {
   const browserTabsRef = useRef<BrowserTab[]>([]);
   browserTabsRef.current = browserTabs;
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  // A fullscreen browser hides the center column; any navigation to Main/Teams/chat must leave it
+  // so the destination is actually visible (UX-04).
+  const exitBrowserFullscreen = useCallback(() => {
+    setBrowserDockMode((mode) => (mode === "fullscreen" ? "right" : mode));
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -229,6 +239,10 @@ export function App() {
     [projectAgents, selectedAgentId],
   );
 
+  // Diff/file context follows the visible composer target: an individual bot only in
+  // single-bot chat; project/Team Lead context in group chat and Main Chat.
+  const activeCodeAgentId = world === "bots" && botsSubView === "chat_single" ? activeAgent?.id ?? null : null;
+
   const metaAgent = useMemo(() => bf.agents.find((a) => a.scope === "global") ?? null, [bf.agents]);
 
   const effectiveChatTarget = useMemo<ModelTargetSelection | null>(() => {
@@ -263,8 +277,8 @@ export function App() {
 
   // Keep active project/agent context synced in useBotFactory for auto-refresh
   useEffect(() => {
-    bf.setActiveCodeContext(activeProject?.id ?? null, activeAgent?.id ?? null);
-  }, [activeProject?.id, activeAgent?.id, bf.setActiveCodeContext]);
+    bf.setActiveCodeContext(activeProject?.id ?? null, activeCodeAgentId);
+  }, [activeProject?.id, activeCodeAgentId, bf.setActiveCodeContext]);
 
   // Always hydrate lightweight config & L1 memory once connected so model selector & Context Ring show live data
   useEffect(() => {
@@ -288,12 +302,12 @@ export function App() {
     const boardTopic = `project:${activeProject.id}:board` as const;
     bf.subscribe(previewsTopic);
     bf.subscribe(boardTopic);
-    void bf.refreshProjectCodeContext(activeProject.id, activeAgent?.id);
+    void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
     return () => {
       bf.unsubscribe(previewsTopic);
       bf.unsubscribe(boardTopic);
     };
-  }, [activeProject?.id, activeAgent?.id, bf.subscribe, bf.unsubscribe, bf.refreshProjectCodeContext]);
+  }, [activeProject?.id, activeCodeAgentId, bf.subscribe, bf.unsubscribe, bf.refreshProjectCodeContext]);
 
   // Keep BotsTab subscriptions active while the Bots world is mounted.
   const botsVisible = world === "bots";
@@ -332,11 +346,8 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
         e.preventDefault();
-        setWorld((w) => {
-          const next = w === "chat" ? "bots" : "chat";
-          setFocusedChatPane(next);
-          return next;
-        });
+        setWorld((w) => (w === "chat" ? "bots" : "chat"));
+        setBrowserDockMode((mode) => (mode === "fullscreen" ? "right" : mode));
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((o) => !o);
@@ -403,9 +414,11 @@ export function App() {
       kind: "doc" | "image" | "model_3d" | "code" | "diff",
       target: string,
       label?: string,
+      agentId?: string | null,
     ) => {
       if (kind === "diff") {
-        void bf.refreshProjectCodeContext(projectId, activeAgent?.id);
+        // undefined -> fall back to the visible composer target; null -> project-level (Team Lead) diff.
+        void bf.refreshProjectCodeContext(projectId, agentId === undefined ? activeCodeAgentId : agentId);
       }
       openBrowserTab({
         projectId,
@@ -414,7 +427,7 @@ export function App() {
         label: label ?? (kind === "diff" ? "Git Diff" : target.split("/").pop() ?? target),
       });
     },
-    [activeAgent?.id, bf.refreshProjectCodeContext, openBrowserTab],
+    [activeCodeAgentId, bf.refreshProjectCodeContext, openBrowserTab],
   );
 
   const openArtifactInBrowser = useCallback(
@@ -433,7 +446,7 @@ export function App() {
     (overrideProjectId?: string) => {
       const pid = overrideProjectId ?? activeProject?.id;
       if (!pid) return;
-      void bf.refreshProjectCodeContext(pid, activeAgent?.id);
+      void bf.refreshProjectCodeContext(pid, activeCodeAgentId);
       openBrowserTab({
         projectId: pid,
         kind: "diff",
@@ -441,7 +454,7 @@ export function App() {
         label: "Changes (Diff)",
       });
     },
-    [activeProject?.id, activeAgent?.id, bf.refreshProjectCodeContext, openBrowserTab],
+    [activeProject?.id, activeCodeAgentId, bf.refreshProjectCodeContext, openBrowserTab],
   );
 
   const toggleBrowserSidebar = useCallback(() => {
@@ -481,7 +494,7 @@ export function App() {
     openDiffInBrowser,
   ]);
 
-  const chatTargetKey = "chat";
+  const chatTargetKey = `chat:${activeProject?.id ?? "none"}`;
   const botsTargetKey =
     botsSubView === "chat_single" && activeAgent
       ? `bots:${activeAgent.id}`
@@ -494,7 +507,7 @@ export function App() {
     attachmentDestinations.push({
       key: botsTargetKey,
       label: botsSubView === "chat_single" && activeAgent
-        ? `${activeProject.name} / ${activeAgent.name} (Team Lead draft)`
+        ? `${activeProject.name} / ${activeAgent.name} (direct bot draft)`
         : `${activeProject.name} team`,
     });
   }
@@ -529,19 +542,14 @@ export function App() {
     }));
   }, []);
 
-  const clearComposerAttachments = useCallback((targetKey: string) => {
-    setComposerAttachmentsByTarget((prev) => {
-      if (!(targetKey in prev) || (prev[targetKey]?.length ?? 0) === 0) return prev;
-      return { ...prev, [targetKey]: [] };
-    });
-  }, []);
-
   const clearSentAttachments = useCallback((targetKey: string, sent: ComposerAttachment[]) => {
     if (!sent.length) return;
-    const sentItems = new Set(sent);
+    // Remove only the attachments that were part of the submitted message (by id) so anything
+    // added while the request was in flight stays in the draft.
+    const sentIds = new Set(sent.map((item) => item.id));
     setComposerAttachmentsByTarget((prev) => ({
       ...prev,
-      [targetKey]: (prev[targetKey] ?? []).filter((item) => !sentItems.has(item)),
+      [targetKey]: (prev[targetKey] ?? []).filter((item) => !sentIds.has(item.id)),
     }));
   }, []);
 
@@ -609,16 +617,18 @@ export function App() {
     setSelectedProjectId(projectId);
     setSelectedAgentId(null);
     setBotsSubView("chat_group");
-    setFocusedChatPane("bots");
+    setBrowserDockMode((mode) => (mode === "fullscreen" ? "right" : mode));
     if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
   }, []);
 
   const selectRosterBot = (agentId: string) => {
+    exitBrowserFullscreen();
     handleSelectSubView("chat_single", agentId);
     if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
   };
 
   const selectBotsWorkspace = (view: BotsSubView) => {
+    exitBrowserFullscreen();
     handleSelectSubView(view);
     if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
   };
@@ -704,12 +714,13 @@ export function App() {
       if (entry.kind === "project") {
         if (world === "bots") selectBotsTeam(entry.projectId);
         else setSelectedProjectId(entry.projectId);
+        exitBrowserFullscreen();
       } else if (entry.kind === "bot") {
         if (entry.agent.projectId) setSelectedProjectId(entry.agent.projectId);
         setSelectedAgentId(entry.agent.id);
         setBotsSubView("chat_single");
         setWorld("bots");
-        setFocusedChatPane("bots");
+        exitBrowserFullscreen();
       } else if (entry.kind === "artifact") {
         setSelectedProjectId(entry.projectId);
         openArtifactInBrowser(entry.artifact);
@@ -724,14 +735,8 @@ export function App() {
       }
       setPaletteOpen(false);
     },
-    [world, selectBotsTeam, openArtifactInBrowser, openBrowserTab],
+    [world, selectBotsTeam, exitBrowserFullscreen, openArtifactInBrowser, openBrowserTab],
   );
-
-  const brandActivity = !bf.connected
-    ? "connecting"
-    : bf.quietStatus.runningBots > 0
-      ? "working"
-      : "idle";
 
   const activeBotMeta = activeAgent ? resolveBotRole(activeAgent) : null;
   const mainStatus = bf.streamingChatText || bf.streamingChatThought ? "working" : metaAgent?.status;
@@ -824,7 +829,7 @@ export function App() {
             className={`rail-mode-btn ${world === "chat" ? "active" : ""}`}
             onClick={() => {
               setWorld("chat");
-              setFocusedChatPane("chat");
+              exitBrowserFullscreen();
               setDrawerOpen(true);
             }}
             title="Main Agent (Ctrl+E)"
@@ -839,9 +844,11 @@ export function App() {
             type="button"
             className={`rail-mode-btn ${world === "bots" && botsSubView !== "board" ? "active" : ""}`}
             onClick={() => {
+              // Only default to the group chat when entering Teams from elsewhere; re-clicking the rail
+              // while already in Teams must not discard Board / Checkpoints / Self-Mod / bot views.
+              if (world !== "bots") handleSelectSubView("chat_group");
               setWorld("bots");
-              handleSelectSubView("chat_group");
-              setFocusedChatPane("bots");
+              exitBrowserFullscreen();
               setDrawerOpen(true);
             }}
             title="Engineering Teams (Ctrl+E)"
@@ -1008,11 +1015,11 @@ export function App() {
                           <div className="drawer-thread-list">
                             <button
                               type="button"
-                              className={`drawer-thread-item ${isActive && focusedChatPane === "chat" ? "active" : ""}`}
+                              className={`drawer-thread-item ${isActive && world === "chat" ? "active" : ""}`}
                               onClick={() => {
                                 setSelectedProjectId(p.id);
                                 setWorld("chat");
-                                setFocusedChatPane("chat");
+                                exitBrowserFullscreen();
                                 if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
                               }}
                             >
@@ -1024,13 +1031,13 @@ export function App() {
                             </button>
                             <button
                               type="button"
-                              className={`drawer-thread-item ${isActive && focusedChatPane === "bots" ? "active" : ""}`}
+                              className="drawer-thread-item"
                               onClick={() => {
                                 setSelectedProjectId(p.id);
                                 setSelectedAgentId(null);
                                 setBotsSubView("chat_group");
                                 setWorld("bots");
-                                setFocusedChatPane("bots");
+                                exitBrowserFullscreen();
                                 if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
                               }}
                             >
@@ -1086,7 +1093,7 @@ export function App() {
           ) : (
             <>
               <div className="drawer-header">
-                <span className="drawer-title">Conversations</span>
+                <span className="drawer-title">Team Workspace</span>
                 <button
                   type="button"
                   className="btn xs"
@@ -1307,6 +1314,17 @@ export function App() {
 
           <header className={`center-header${world === "bots" ? " bots-topbar" : ""}`}>
             <div className="center-header-left">
+              {!drawerOpen && (
+                <button
+                  type="button"
+                  className="btn xs ghost drawer-reopen-btn"
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label="Open navigation panel"
+                  title="Open panel (Ctrl+B)"
+                >
+                  <PanelLeftOpen size={15} strokeWidth={1.7} />
+                </button>
+              )}
               {world === "bots" && (
                 <TeamSwitcher projects={bf.projects} agents={bf.agents} project={activeProject} onSelect={selectBotsTeam} />
               )}
@@ -1339,15 +1357,16 @@ export function App() {
               ) : (
                 <span className="center-header-title">
                   {botsSubView === "board"
-                    ? `Task Board · ${activeProject?.name ?? ""}`
+                    ? "Task Board"
                     : botsSubView === "checkpoints"
-                      ? `Checkpoints & Merge · ${activeProject?.name ?? ""}`
+                      ? "Checkpoints & Merge"
                       : "Self-Mod Sandbox"}
                 </span>
               )}
             </div>
 
             <div className="center-header-right">
+              {world === "bots" && <div className="bots-header-controls" ref={setBotsControlsSlot} />}
               {bf.pendingPermissions.length > 0 && (
                 <button
                   type="button"
@@ -1392,8 +1411,9 @@ export function App() {
                 onChangeAutonomy={setAutonomy}
                 attachments={composerAttachmentsByTarget[chatTargetKey] ?? []}
                 onRemoveAttachment={(id) => removeComposerAttachment(chatTargetKey, id)}
-                onClearAttachments={() => clearComposerAttachments(chatTargetKey)}
-                onFocusPane={() => setFocusedChatPane("chat")}
+                onClearAttachments={(sent) => clearSentAttachments(chatTargetKey, sent)}
+                draft={chatDraftsByKey[chatTargetKey] ?? ""}
+                onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [chatTargetKey]: text }))}
                 onSelectProject={setSelectedProjectId}
                 onSendChat={async (text) => {
                   await bf.sendCommand({
@@ -1427,7 +1447,7 @@ export function App() {
                   if (projectId) setSelectedProjectId(projectId);
                   setBotsSubView("chat_group");
                   setWorld("bots");
-                  setFocusedChatPane("bots");
+                  exitBrowserFullscreen();
                 }}
                 onOpenMemoryStudio={() => {
                   setMemoryStudioOpen(true);
@@ -1474,7 +1494,7 @@ export function App() {
                 attachments={composerAttachmentsByTarget[botsTargetKey] ?? []}
                 onRemoveAttachment={(id) => removeComposerAttachment(botsTargetKey, id)}
                 onClearAttachments={(sent) => clearSentAttachments(botsTargetKey, sent)}
-                onFocusPane={() => setFocusedChatPane("bots")}
+                headerControlsSlot={botsControlsSlot}
                 onSelectSubView={handleSelectSubView}
                 onOpenProjectModal={() => setProjectModalOpen(true)}
                 onOpenBotSpawnModal={() => setBotSpawnModalOpen(true)}
@@ -1495,7 +1515,7 @@ export function App() {
               annotations={activeAnnotations}
               repoFiles={activeRepoFiles}
               gitDiff={activeGitDiff}
-              activeAgentId={activeAgent?.id ?? null}
+              activeAgentId={activeCodeAgentId}
               tabs={projectBrowserTabs}
               activeTabId={activeBrowserTabId}
               expanded={browserDockMode === "fullscreen"}
@@ -1512,7 +1532,7 @@ export function App() {
               onImportToChat={handleImportAttachment}
               onArtifactSaved={(filePath) => {
                 if (activeProject) {
-                  void bf.refreshProjectCodeContext(activeProject.id, activeAgent?.id);
+                  void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
                   pushToast(`Saved ${filePath}`, "success");
                 }
               }}
@@ -1532,7 +1552,7 @@ export function App() {
               }}
               onRefreshContext={() => {
                 if (activeProject) {
-                  void bf.refreshProjectCodeContext(activeProject.id, activeAgent?.id);
+                  void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
                 }
               }}
               onCreateAnnotation={async (params) => {
@@ -1574,7 +1594,7 @@ export function App() {
         onJumpToProjectMerge={(projectId) => {
           setSelectedProjectId(projectId);
           setWorld("bots");
-          setFocusedChatPane("bots");
+          exitBrowserFullscreen();
           setBotsSubView("checkpoints");
         }}
       />
@@ -1621,7 +1641,7 @@ export function App() {
           setSelectedAgentId(res.agent.id);
           setBotsSubView("chat_single");
           setWorld("bots");
-          setFocusedChatPane("bots");
+          exitBrowserFullscreen();
           pushToast(`Spawned ${res.agent.name}`, "success");
         }}
       />
@@ -1653,92 +1673,90 @@ export function App() {
       />
 
       {/* Ctrl+K Quick-Jump Command Palette */}
-      {paletteOpen && (
-        <div className="modal-backdrop" onClick={() => setPaletteOpen(false)}>
-          <div
-            className="palette-card"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-label="Quick Jump Palette"
-          >
-            <div className="palette-search-row">
-              <Search size={14} strokeWidth={1.6} color="var(--ink-muted)" />
-              <input
-                autoFocus
-                className="composer-input"
-                placeholder="Jump to bot, subagent, project, artifact, or repo file…"
-                value={paletteQuery}
-                onChange={(e) => {
-                  setPaletteQuery(e.target.value);
-                  setPaletteIndex(0);
-                }}
-                onKeyDown={(e) => {
-                  if (paletteEntries.length === 0) return;
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setPaletteIndex((i) => (i + 1) % paletteEntries.length);
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setPaletteIndex((i) => (i - 1 + paletteEntries.length) % paletteEntries.length);
-                  } else if (e.key === "Enter") {
-                    e.preventDefault();
-                    const picked = paletteEntries[paletteIndex] ?? paletteEntries[0];
-                    if (picked) executePaletteEntry(picked);
-                  }
-                }}
-              />
-              <span className="kbd-chip">Esc</span>
-            </div>
-            <div className="palette-list">
-              {paletteEntries.length === 0 && (
-                <div style={{ padding: "14px 10px", color: "var(--ink-muted)", fontSize: "var(--text-xs)" }}>
-                  No matching projects, bots, artifacts, or files found.
-                </div>
-              )}
-              {paletteEntries.map((entry, idx) => {
-                const isSelected = idx === paletteIndex;
-                return (
-                  <button
-                    type="button"
-                    key={entry.id}
-                    className={`palette-item ${isSelected ? "selected" : ""}`}
-                    onMouseEnter={() => setPaletteIndex(idx)}
-                    onClick={() => executePaletteEntry(entry)}
-                  >
-                    <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-                      {entry.kind === "bot" ? (
-                        <BotAvatar
-                          role={resolveBotRole(entry.agent).role}
-                          size={24}
-                          active={entry.agent.status === "working"}
-                          agentStatus={entry.agent.status}
-                          seed={entry.agent.id}
-                        />
-                      ) : entry.kind === "project" ? (
-                        <Folder size={15} strokeWidth={1.6} color="var(--ink-muted)" />
-                      ) : entry.kind === "artifact" ? (
-                        entry.artifact.kind === "image" ? (
-                          <ImageTabIcon size={15} />
-                        ) : entry.artifact.kind === "model_3d" ? (
-                          <Cube3DTabIcon size={15} />
-                        ) : (
-                          <DocTabIcon size={15} />
-                        )
-                      ) : (
-                        <CodeTabIcon size={15} />
-                      )}
-                      <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {entry.title}
-                      </span>
-                    </span>
-                    <span className="mono-tag">{entry.subtitle}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+      <ModalDialog
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        ariaLabel="Quick Jump Palette"
+        className="palette-card"
+        initialFocusRef={paletteInputRef}
+      >
+        <div className="palette-search-row">
+          <Search size={14} strokeWidth={1.6} color="var(--ink-muted)" />
+          <input
+            ref={paletteInputRef}
+            className="composer-input"
+            placeholder="Jump to bot, subagent, project, artifact, or repo file…"
+            aria-label="Search bots, projects, artifacts, and files"
+            value={paletteQuery}
+            onChange={(e) => {
+              setPaletteQuery(e.target.value);
+              setPaletteIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (paletteEntries.length === 0) return;
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setPaletteIndex((i) => (i + 1) % paletteEntries.length);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setPaletteIndex((i) => (i - 1 + paletteEntries.length) % paletteEntries.length);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                const picked = paletteEntries[paletteIndex] ?? paletteEntries[0];
+                if (picked) executePaletteEntry(picked);
+              }
+            }}
+          />
+          <span className="kbd-chip">Esc</span>
         </div>
-      )}
+        <div className="palette-list">
+          {paletteEntries.length === 0 && (
+            <div style={{ padding: "14px 10px", color: "var(--ink-muted)", fontSize: "var(--text-xs)" }}>
+              No matching projects, bots, artifacts, or files found.
+            </div>
+          )}
+          {paletteEntries.map((entry, idx) => {
+            const isSelected = idx === paletteIndex;
+            return (
+              <button
+                type="button"
+                key={entry.id}
+                className={`palette-item ${isSelected ? "selected" : ""}`}
+                onMouseEnter={() => setPaletteIndex(idx)}
+                onClick={() => executePaletteEntry(entry)}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+                  {entry.kind === "bot" ? (
+                    <BotAvatar
+                      role={resolveBotRole(entry.agent).role}
+                      size={24}
+                      active={entry.agent.status === "working"}
+                      agentStatus={entry.agent.status}
+                      seed={entry.agent.id}
+                    />
+                  ) : entry.kind === "project" ? (
+                    <Folder size={15} strokeWidth={1.6} color="var(--ink-muted)" />
+                  ) : entry.kind === "artifact" ? (
+                    entry.artifact.kind === "image" ? (
+                      <ImageTabIcon size={15} />
+                    ) : entry.artifact.kind === "model_3d" ? (
+                      <Cube3DTabIcon size={15} />
+                    ) : (
+                      <DocTabIcon size={15} />
+                    )
+                  ) : (
+                    <CodeTabIcon size={15} />
+                  )}
+                  <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {entry.title}
+                  </span>
+                </span>
+                <span className="mono-tag">{entry.subtitle}</span>
+              </button>
+            );
+          })}
+        </div>
+      </ModalDialog>
 
       {/* Unified Toast Stack */}
       {toasts.length > 0 && (
