@@ -31,7 +31,7 @@
 
 .center-header.bots-topbar {
   position: relative;
-  z-index: 6;
+  z-index: var(--z-sticky);
   padding-block: 8px;
 }
 
@@ -236,7 +236,6 @@
   .bots-topbar .bots-inspected-model { display: none; }
   .bots-topbar button[aria-label="Browser"] > span { display: none; }
   .bots-topbar button[aria-label="Browser"] { min-width: 32px; min-height: 32px; }
-  .bots-inbox-active .toast-stack { bottom: 215px; max-width: calc(100% - 56px); }
 }
 
 /* Retractable bear-paw control dock: quiet edge tab, explicit panel on hover/focus/tap. */

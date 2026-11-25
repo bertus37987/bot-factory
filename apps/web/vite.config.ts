@@ -38,6 +38,24 @@ function resolveDaemonToken(): string {
   return readTokenFile(devRuntimeTokenPath);
 }
 
+const DAEMON_PORT = process.env.BOT_FACTORY_PORT?.trim() || "4310";
+const ALLOW_VITE_AUTO_TOKEN = process.env.BOT_FACTORY_VITE_AUTO_TOKEN === "1";
+const ALLOWED_VITE_ORIGINS = new Set([
+  "http://127.0.0.1:5173",
+  "http://localhost:5173",
+  "http://[::1]:5173",
+]);
+
+function maybeInjectDevToken(proxyReq: { setHeader(name: string, value: string): void; getHeader?(name: string): unknown }, req?: { headers?: { origin?: string } }): void {
+  if (!ALLOW_VITE_AUTO_TOKEN) return;
+  const origin = req?.headers?.origin?.toLowerCase();
+  if (origin && !ALLOWED_VITE_ORIGINS.has(origin)) return;
+  const token = resolveDaemonToken();
+  if (token) {
+    proxyReq.setHeader("x-bf-token", token);
+  }
+}
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -50,31 +68,22 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:4310",
+        target: `http://127.0.0.1:${DAEMON_PORT}`,
         configure: (proxy) => {
-          proxy.on("proxyReq", (proxyReq) => {
-            const token = resolveDaemonToken();
-            if (token) {
-              proxyReq.setHeader("x-bf-token", token);
-            }
+          proxy.on("proxyReq", (proxyReq, req) => {
+            maybeInjectDevToken(proxyReq, req);
           });
         },
       },
       "/ws": {
-        target: "ws://127.0.0.1:4310",
+        target: `ws://127.0.0.1:${DAEMON_PORT}`,
         ws: true,
         configure: (proxy) => {
-          proxy.on("proxyReq", (proxyReq) => {
-            const token = resolveDaemonToken();
-            if (token) {
-              proxyReq.setHeader("x-bf-token", token);
-            }
+          proxy.on("proxyReq", (proxyReq, req) => {
+            maybeInjectDevToken(proxyReq, req);
           });
-          proxy.on("proxyReqWs", (proxyReq) => {
-            const token = resolveDaemonToken();
-            if (token) {
-              proxyReq.setHeader("x-bf-token", token);
-            }
+          proxy.on("proxyReqWs", (proxyReq, req) => {
+            maybeInjectDevToken(proxyReq, req);
           });
         },
       },

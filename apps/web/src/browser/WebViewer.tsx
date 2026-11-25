@@ -22,7 +22,7 @@ export function WebViewer({ url }: WebViewerProps): JSX.Element {
           gap: 10,
           padding: 32,
           textAlign: "center",
-          background: "#FAFAFA",
+          background: "var(--bg-surface)",
         }}
       >
         <ShieldAlert size={22} strokeWidth={1.4} color="var(--status-warning-ink)" />
@@ -54,12 +54,13 @@ export function WebViewer({ url }: WebViewerProps): JSX.Element {
       title={validation.normalizedUrl}
       src={validation.normalizedUrl}
       sandbox="allow-scripts allow-forms"
+      referrerPolicy="no-referrer"
       style={{
         width: "100%",
         height: "100%",
         border: "none",
         display: "block",
-        background: "#FFFFFF",
+        background: "var(--bg-canvas)",
       }}
     />
   );

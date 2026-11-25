@@ -677,12 +677,12 @@ kbd {
 
 .toast-stack {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  top: 56px;
+  right: 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 380px;
+  max-width: min(380px, calc(100vw - 88px));
   z-index: var(--z-toast);
   pointer-events: none;
 }
@@ -1337,37 +1337,16 @@ kbd {
 
 .pc-bar .pc-autonomy,
 .bf-effort-root .bf-effort-trigger {
-  border-color: var(--accent-cyan-border);
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.018)),
-    var(--accent-cyan-soft);
-  color: var(--accent-cyan-ink);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 0 12px rgba(56, 189, 248, 0.11);
-  backdrop-filter: blur(14px) saturate(150%);
-  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border-color: var(--border-strong);
+  background: var(--bg-surface-subtle);
+  color: var(--ink-primary);
 }
 
 .pc-bar .pc-autonomy:hover:not(:disabled),
 .bf-effort-root .bf-effort-trigger:hover:not(:disabled) {
-  border-color: var(--accent-cyan);
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.03)),
-    var(--accent-cyan-soft);
-  color: var(--ink-primary);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 0 18px var(--accent-cyan-glow);
-}
-
-.bf-effort-popover {
-  border-color: var(--accent-cyan-border);
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.025)),
-    rgba(4, 10, 17, 0.92);
-  backdrop-filter: blur(20px) saturate(155%);
-  -webkit-backdrop-filter: blur(20px) saturate(155%);
+  border-color: var(--accent-orange-border);
+  background: var(--accent-orange-soft);
+  color: var(--accent-orange-ink);
 }
 
 .bf-effort-popover {
@@ -1377,7 +1356,7 @@ kbd {
   width: 248px;
   border-radius: 12px;
   border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
+  background: var(--studio-panel);
   box-shadow: var(--shadow-popover);
   padding: 15px 16px 12px;
   z-index: var(--z-popover);
@@ -1426,8 +1405,7 @@ kbd {
   top: 0;
   bottom: 0;
   border-radius: 9999px;
-  background: linear-gradient(90deg, var(--accent-cyan-strong), var(--accent-cyan));
-  box-shadow: 0 0 12px var(--accent-cyan-glow);
+  background: var(--accent-orange);
 }
 
 .bf-effort-inner-track {
@@ -1456,9 +1434,9 @@ kbd {
   height: 20px;
   border-radius: 50%;
   transform: translate(-50%, -50%);
-  background: #dff6ff;
-  border: 1.5px solid var(--accent-cyan-border);
-  box-shadow: 0 0 10px var(--accent-cyan-glow), 0 1px 4px rgba(0, 0, 0, 0.35);
+  background: var(--bg-elevated);
+  border: 2px solid var(--accent-orange);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
   pointer-events: none;
 }
 
@@ -4294,14 +4272,16 @@ kbd {
   gap: 5px;
   padding: 5px 7px;
   border-radius: var(--radius-lg);
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.025)),
-    rgba(5, 9, 15, 0.78);
-  border: 1px solid rgba(191, 232, 255, 0.18);
-  box-shadow: var(--shadow-popover), inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  background: var(--studio-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
   z-index: 12;
+}
+
+[data-theme="vanta"] .iab-image-toolbar {
+  background: rgba(16, 16, 20, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .iab-image-tool {
@@ -4321,16 +4301,15 @@ kbd {
 }
 
 .iab-image-tool.active {
-  border-color: var(--accent-cyan-border);
-  background: var(--accent-cyan-soft);
-  color: var(--accent-cyan-ink);
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.12);
+  border-color: var(--accent-orange-border);
+  background: var(--accent-orange-soft);
+  color: var(--accent-orange-ink);
 }
 
 .iab-image-toolbar-hint {
   padding-inline: 2px 4px;
-  color: var(--ink-faint);
-  font-size: 10px;
+  color: var(--ink-muted);
+  font-size: 10.5px;
   white-space: nowrap;
 }
 
@@ -4444,27 +4423,22 @@ kbd {
 [data-theme="vanta"] .pc-btn,
 [data-theme="vanta"] .pc-context-ring,
 [data-theme="vanta"] .pc-diff-btn,
-[data-theme="vanta"] .btn,
+[data-theme="vanta"] .btn:not(.primary):not(.accent):not(.danger):not(.ghost):not(.active-outline),
 [data-theme="vanta"] .pc-model-search,
 [data-theme="vanta"] .field-input,
 [data-theme="vanta"] .field-textarea {
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.052), rgba(255, 255, 255, 0.014)),
-    rgba(8, 13, 20, 0.58);
-  border-color: rgba(191, 232, 255, 0.11);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  background: var(--bg-surface-subtle);
+  border-color: var(--border-hairline);
 }
 
 [data-theme="vanta"] .pc-model-btn:hover:not(:disabled),
 [data-theme="vanta"] .pc-btn:hover:not(:disabled),
-[data-theme="vanta"] .btn:hover:not(:disabled),
+[data-theme="vanta"] .btn:not(.primary):not(.accent):not(.danger):not(.ghost):not(.active-outline):hover:not(:disabled),
 [data-theme="vanta"] .pc-model-search:focus,
 [data-theme="vanta"] .field-input:focus,
 [data-theme="vanta"] .field-textarea:focus {
-  border-color: rgba(125, 211, 252, 0.34);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 0 14px rgba(56, 189, 248, 0.08);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
 }
 
 [data-theme="vanta"] .chat-root .chat-prose-assistant.role-orchestrator,
@@ -4511,27 +4485,10 @@ kbd {
   background: rgba(4, 7, 12, 0.88);
 }
 
-[data-theme="light"] .bf-effort-root .bf-effort-trigger,
-[data-theme="light"] .pc-bar .pc-autonomy {
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.42)),
-    var(--accent-cyan-soft);
-  box-shadow: 0 0 12px var(--accent-cyan-glow);
-}
-
-[data-theme="light"] .bf-effort-root .bf-effort-popover {
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.94), rgba(244, 251, 255, 0.9)),
-    rgba(255, 255, 255, 0.94);
-}
-
-
 [data-theme="vanta"] .pc-pop {
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.095), rgba(255, 255, 255, 0.026) 42%, rgba(125, 211, 252, 0.032)),
-    rgba(4, 8, 14, 0.91);
-  backdrop-filter: blur(30px) saturate(165%);
-  -webkit-backdrop-filter: blur(30px) saturate(165%);
+  background: rgba(16, 16, 20, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 

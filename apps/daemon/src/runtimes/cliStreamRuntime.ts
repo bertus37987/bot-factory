@@ -298,7 +298,7 @@ export class CliStreamRuntime implements AgentRuntime {
     if (adapter === "claude" && spec.mcpServers && spec.mcpServers.length > 0) {
       const mcpDir = join(this.logsDir, "mcp-configs");
       mkdirSync(mcpDir, { recursive: true });
-      mcpConfigPath = join(mcpDir, `${spec.sessionId}.json`);
+      mcpConfigPath = join(mcpDir, `${spec.sessionId}-${crypto.randomUUID().slice(0, 8)}.json`);
       const mcpServersObj: Record<string, { command: string; args: string[]; env?: Record<string, string> }> = {};
       for (const srv of spec.mcpServers) {
         mcpServersObj[srv.name] = {

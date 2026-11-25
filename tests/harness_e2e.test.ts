@@ -143,6 +143,37 @@ describe("Bot-Factory Phase 1 + Phase 2 Core E2E", () => {
     expect(evilRes.status).toBe(403);
     const loopbackProxyRes = await fetch(`${app.url}/api/health`, { headers: { Origin: "http://127.0.0.1:59263" } });
     expect(loopbackProxyRes.status).toBe(200);
+    // Foreign loopback port MUST NOT execute state-changing cookie-only POSTs or hijack WS
+    const daemonToken = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
+    const authRes = await fetch(`${app.url}/api/auth/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: daemonToken }),
+    });
+    const cookieVal = (authRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const csrfPostRes = await fetch(`${app.url}/api/command`, {
+      method: "POST",
+      headers: {
+        Origin: "http://127.0.0.1:59263",
+        Cookie: cookieVal,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ commandId: "csrf_1", type: "project.create", name: "CSRF", seedDemoArtifacts: false }),
+    });
+    expect(csrfPostRes.status).toBe(403);
+    const plainPostRes = await fetch(`${app.url}/api/command`, {
+      method: "POST",
+      headers: {
+        Cookie: cookieVal,
+        "content-type": "text/plain",
+      },
+      body: JSON.stringify({ commandId: "csrf_2", type: "project.create", name: "Plain", seedDemoArtifacts: false }),
+    });
+    expect(plainPostRes.status).toBe(415);
+    const foreignWsRes = await fetch(`${app.url}/ws`, {
+      headers: { Origin: "http://127.0.0.1:59263", Cookie: cookieVal },
+    });
+    expect(foreignWsRes.status).toBe(403);
     const prevKey = process.env.MISTRAL_API_KEY;
     process.env.MISTRAL_API_KEY = "sk-should-never-leak-to-acp";
     try {

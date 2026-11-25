@@ -147,18 +147,75 @@ export function resolveSafeProjectFile(projectRoot: string, relPath: string): st
   return check.absTarget;
 }
 
-function isAllowedLocalOrigin(req: Request): boolean {
+function isJsonContentType(req: Request): boolean {
+  const ct = (req.headers.get("content-type") ?? "").toLowerCase();
+  return /^application\/(?:[a-z0-9.+-]+\+)?json(?:\s*;|$)/.test(ct);
+}
+
+function isAllowedLoopbackOriginValue(origin: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(origin);
+}
+
+function isStrictDaemonOrigin(origin: string, boundPort: number): boolean {
+  const lower = origin.toLowerCase();
+  const allowed = new Set([
+    `http://127.0.0.1:${boundPort}`,
+    `http://localhost:${boundPort}`,
+    `http://[::1]:${boundPort}`,
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://[::1]:5173",
+  ]);
+  const extra = process.env.BOT_FACTORY_ALLOWED_ORIGINS;
+  if (extra) {
+    for (const item of extra.split(",")) {
+      const trimmed = item.trim().toLowerCase();
+      if (trimmed && isAllowedLoopbackOriginValue(trimmed)) allowed.add(trimmed);
+    }
+  }
+  return allowed.has(lower);
+}
+
+function isAllowedLocalOrigin(req: Request, url: URL, boundPort: number): boolean {
   const hostHeader = (req.headers.get("host") ?? "").toLowerCase();
-  if (hostHeader && !/^((127\.0\.0\.1|localhost|\[::1\])(:\d+)?)$/.test(hostHeader)) {
+  if (!hostHeader || !/^((127\.0\.0\.1|localhost|\[::1\])(:\d+)?)$/.test(hostHeader)) {
     return false;
   }
   const origin = req.headers.get("origin");
   if (!origin) return true; // Non-browser local clients (CLI/tests)
-  // Browser preview/dev proxies use ephemeral loopback ports. They remain
-  // same-machine loopback clients, while DNS names and remote origins stay
-  // rejected by both this check and the Host allowlist above.
-  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(origin);
+  if (!isAllowedLoopbackOriginValue(origin)) return false;
+  if (isStrictDaemonOrigin(origin, boundPort)) return true;
+
+  // Allow read-only unauthenticated health probes or explicit token-header calls
+  // from same-machine ephemeral preview proxies, while strictly blocking
+  // cross-port cookie-authenticated requests and WebSocket hijacking.
+  if (req.method === "GET" && url.pathname === "/api/health") {
+    return true;
+  }
+  const explicitToken = extractAuthToken(req);
+  if (explicitToken && url.pathname !== "/ws") {
+    return true;
+  }
+  return false;
 }
+
+function isValidSubscriptionTopic(topic: unknown): topic is SubscriptionTopic {
+  if (typeof topic !== "string" || topic.length > 160) return false;
+  return (
+    topic === "global:status" ||
+    topic === "global:selfmod" ||
+    topic === "chat:meta" ||
+    /^project:[A-Za-z0-9_-]{1,80}:(board|previews|debates)$/.test(topic) ||
+    /^bot:[A-Za-z0-9_-]{1,80}:timeline$/.test(topic)
+  );
+}
+
+const MAX_REQUEST_BODY_BYTES = 12 * 1024 * 1024;
+const STATIC_SECURITY_HEADERS = {
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "frame-ancestors 'none'",
+} as const;
 
 export class DaemonServer {
   private server: Server | null = null;
@@ -204,11 +261,12 @@ export class DaemonServer {
     this.server = Bun.serve<WsClientData, Record<string, never>>({
       hostname: host,
       port,
+      maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
       fetch: async (req, server) => {
         const url = new URL(req.url);
         const boundPort = server.port ?? port;
 
-        if (!isAllowedLocalOrigin(req)) {
+        if (!isAllowedLocalOrigin(req, url, boundPort)) {
           return new Response("Forbidden origin/host", { status: 403 });
         }
 
@@ -231,6 +289,9 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/api/auth/session" && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
           let body: { token?: unknown };
           try {
             const raw = await req.json();
@@ -292,6 +353,9 @@ export class DaemonServer {
           const isMasterToken = Boolean(token) && timingSafeStringEqual(token, this.runtimeCfg.sessionToken);
           if (!bound && !isMasterToken) {
             return Response.json({ error: "unauthorized_mcp_token" }, { status: 401 });
+          }
+          if (!isJsonContentType(req)) {
+            return Response.json({ error: "unsupported_content_type" }, { status: 415 });
           }
           const toolName = safeDecodeParam(url.pathname.slice("/api/mcp/".length));
           if (toolName === null || !toolName || toolName.includes("/")) {
@@ -367,6 +431,9 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/api/command" && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
           try {
             const raw = await req.json();
             const cmd = RpcCommandSchema.parse(raw);
@@ -381,7 +448,15 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/api/config" && req.method === "GET") {
-          return Response.json({ config: this.runtimeCfg.config });
+          return Response.json({
+            config: {
+              ...this.runtimeCfg.config,
+              hub: {
+                ...this.runtimeCfg.config.hub,
+                port: boundPort,
+              },
+            },
+          });
         }
 
         if (url.pathname === "/api/secrets" && req.method === "GET") {
@@ -392,6 +467,9 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/api/secrets" && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
           let body: { key?: unknown; value?: unknown };
           try {
             const raw = await req.json();
@@ -412,7 +490,7 @@ export class DaemonServer {
           try {
             writeSecretToEnvFile(this.runtimeCfg.secretsPath, key, body.value, this.runtimeCfg.secrets);
             this.scrubber.updateSecrets(this.runtimeCfg.secrets);
-            (this.engine as unknown as { reloadSecrets?: () => void }).reloadSecrets?.();
+            this.engine.reloadSecrets();
             return Response.json({ ok: true, key, present: true });
           } catch (err) {
             return Response.json(
@@ -423,6 +501,9 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/api/secrets/test" && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, detail: "unsupported_content_type" }, { status: 415 });
+          }
           let body: { provider?: unknown };
           try {
             const raw = await req.json();
@@ -452,7 +533,7 @@ export class DaemonServer {
           }
           const removed = deleteSecretFromEnvFile(this.runtimeCfg.secretsPath, key, this.runtimeCfg.secrets);
           this.scrubber.updateSecrets(this.runtimeCfg.secrets);
-          (this.engine as unknown as { reloadSecrets?: () => void }).reloadSecrets?.();
+          this.engine.reloadSecrets();
           return Response.json({ ok: true, key, removed });
         }
 
@@ -525,6 +606,9 @@ export class DaemonServer {
         }
 
         if (artifactMatch && req.method === "PUT") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
           const projectId = safeDecodeParam(artifactMatch[1]!);
           if (projectId === null) {
             return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
@@ -853,22 +937,35 @@ export class DaemonServer {
   }
 
   private serveStaticUi(pathname: string): Response {
-    if (!existsSync(this.webDistDir)) {
-      return new Response(
-        "Bot-Factory Daemon is running. Build web UI (`bun run build:web`) or run Vite dev server (`bun run dev:web`).",
-        { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } },
-      );
-    }
-
     const decoded = safeDecodeParam(pathname);
     if (decoded === null) {
-      return new Response("Bad Request", { status: 400 });
+      return new Response("Bad Request", { status: 400, headers: STATIC_SECURITY_HEADERS });
     }
 
     const candidateRel = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "") || "index.html";
+    // Reject cross-drive Windows paths, UNC prefixes, NUL bytes, and NTFS ADS cross-platform (including Linux CI)
+    if (
+      /^[A-Za-z]:/.test(candidateRel) ||
+      candidateRel.startsWith("\\\\") ||
+      candidateRel.includes("\0") ||
+      candidateRel.includes(":")
+    ) {
+      return new Response("Forbidden", { status: 403, headers: STATIC_SECURITY_HEADERS });
+    }
+
+    if (!existsSync(this.webDistDir)) {
+      return new Response(
+        "Bot-Factory Daemon is running. Build web UI (`bun run build:web`) or run Vite dev server (`bun run dev:web`).",
+        {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=utf-8", ...STATIC_SECURITY_HEADERS },
+        },
+      );
+    }
+
     const check = isPathStrictlyWithinRoot(this.webDistDir, candidateRel);
     if (!check.ok) {
-      return new Response("Forbidden", { status: 403 });
+      return new Response("Forbidden", { status: 403, headers: STATIC_SECURITY_HEADERS });
     }
 
     let abs = check.absTarget;
@@ -877,24 +974,32 @@ export class DaemonServer {
     }
     const ext = extname(abs).toLowerCase();
     return new Response(Bun.file(abs), {
-      headers: { "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream" },
+      headers: {
+        "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
+        ...STATIC_SECURITY_HEADERS,
+      },
     });
   }
 
   private handleWsMessage(ws: ServerWebSocket<WsClientData>, raw: string): void {
     let msg: WsClientMessage;
     try {
-      msg = JSON.parse(raw) as WsClientMessage;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      msg = parsed as WsClientMessage;
     } catch {
       return;
     }
 
     if (msg.kind === "ping") {
-      this.send(ws, { kind: "pong", ts: msg.ts });
+      if (typeof msg.ts === "number" && Number.isFinite(msg.ts)) {
+        this.send(ws, { kind: "pong", ts: msg.ts });
+      }
       return;
     }
 
     if (msg.kind === "subscribe") {
+      if (!isValidSubscriptionTopic(msg.topic)) return;
       let set = this.topicSubscribers.get(msg.topic);
       if (!set) {
         set = new Set();
@@ -913,6 +1018,7 @@ export class DaemonServer {
     }
 
     if (msg.kind === "unsubscribe") {
+      if (!isValidSubscriptionTopic(msg.topic)) return;
       ws.data.topics.delete(msg.topic);
       const set = this.topicSubscribers.get(msg.topic);
       set?.delete(ws);

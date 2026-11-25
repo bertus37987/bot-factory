@@ -113,10 +113,10 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
       <path d="M12 3 L14 10 L21 12 L14 14 L12 21 L10 14 L3 12 L10 10 Z" fill={`url(#${gradientId})`} />
     );
   } else if (key.includes("anthropic") || key.includes("claude")) {
-    mark = <path d="M5 18 L12 5 L19 18 H15.7 L12 10.8 L8.3 18 Z" fill="#f4b183" />;
+    mark = <path d="M5 18 L12 5 L19 18 H15.7 L12 10.8 L8.3 18 Z" fill="var(--accent-orange-ink)" />;
   } else if (key.includes("openai")) {
     mark = (
-      <g fill="none" stroke="#d8f3ff" strokeWidth="2" strokeLinecap="round">
+      <g fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
         <circle cx="12" cy="12" r="7" />
         <path d="M12 5 V19 M5 12 H19 M7 7 L17 17 M17 7 L7 17" opacity="0.58" />
       </g>
@@ -124,23 +124,23 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
   } else if (key.includes("devin") || key.includes("acp")) {
     mark = (
       <>
-        <path d="M12 3 L19 7 V17 L12 21 L5 17 V7 Z" fill="#8fd8ff" opacity="0.92" />
-        <path d="M9 8 H12.3 A4.2 4.2 0 0 1 12.3 16 H9 Z" fill="#06101a" />
+        <path d="M12 3 L19 7 V17 L12 21 L5 17 V7 Z" fill="var(--status-active-ink)" opacity="0.92" />
+        <path d="M9 8 H12.3 A4.2 4.2 0 0 1 12.3 16 H9 Z" fill="var(--bg-canvas)" />
       </>
     );
   } else {
     const initials = label.split(" ").map((part) => part.charAt(0)).join("").slice(0, 2).toUpperCase();
-    mark = <text x="12" y="15" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#dff6ff">{initials}</text>;
+    mark = <text x="12" y="15" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="var(--ink-secondary)">{initials}</text>;
   }
   return (
     <svg className="pc-provider-logo" width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={`${label} provider`}>
       <defs>
         <linearGradient id={gradientId} x1="4" y1="4" x2="20" y2="20">
-          <stop offset="0" stopColor="#8fd8ff" />
-          <stop offset="1" stopColor="#b99cff" />
+          <stop offset="0" stopColor="var(--accent-orange)" />
+          <stop offset="1" stopColor="var(--status-active-ink)" />
         </linearGradient>
       </defs>
-      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="rgba(125, 211, 252, 0.1)" stroke="rgba(191, 232, 255, 0.24)" />
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="var(--bg-surface-subtle)" stroke="var(--border-strong)" />
       {mark}
     </svg>
   );
@@ -603,7 +603,10 @@ export function PrecisionComposer({
             if (openPop === "slash" && !e.target.value.startsWith("/")) setOpenPop(null);
           }}
           onScroll={(e) => {
-            if (highlightRef.current) highlightRef.current.scrollTop = e.currentTarget.scrollTop;
+            if (highlightRef.current) {
+              highlightRef.current.scrollTop = e.currentTarget.scrollTop;
+              highlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
+            }
           }}
           onKeyDown={(e) => {
             if (slashOpen && slashItems.length > 0) {

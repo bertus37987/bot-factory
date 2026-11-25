@@ -166,20 +166,19 @@ export class OrchestrationEngine {
   }
 
   private async abortAndCloseAgentSession(agent: AgentRecord, mode: "pause" | "hard_stop"): Promise<void> {
-    if (mode === "hard_stop") {
-      this.revokeMcpTokensForAgent(agent.id);
-    }
+    this.revokeMcpTokensForAgent(agent.id);
     const handle = this.sessionHandles.get(agent.activeSessionId ?? "");
     if (!handle) return;
+    const runtime = this.getRuntime(handle.runtimeKind);
     try {
-      await this.getRuntime(agent.runtimeType).abort(handle, mode);
+      await runtime.abort(handle, mode);
     } catch {
       // Best-effort runtime abort
     }
     if (mode === "hard_stop") {
       this.sessionHandles.delete(handle.sessionId);
       try {
-        await this.getRuntime(agent.runtimeType).closeSession(handle);
+        await runtime.closeSession(handle);
       } catch {
         // Best-effort close
       }
@@ -1953,15 +1952,22 @@ export class OrchestrationEngine {
     // old model.
     if (
       handle &&
-      handle.provider !== undefined &&
-      handle.model !== undefined &&
-      (handle.provider !== agent.provider || handle.model !== agent.model)
+      ((handle.provider !== undefined && handle.provider !== agent.provider) ||
+        (handle.model !== undefined && handle.model !== agent.model) ||
+        handle.runtimeKind !== agent.runtimeType)
     ) {
       const staleHandle = handle;
       this.sessionHandles.delete(session.id);
       this.revokeMcpTokensForAgent(agent.id);
       handle = undefined;
       await this.getRuntime(staleHandle.runtimeKind).closeSession(staleHandle).catch(() => {});
+      const latestAfterClose = this.db.getAgent(agent.id);
+      if (!latestAfterClose || latestAfterClose.status === "stopped" || latestAfterClose.status === "paused") {
+        this.db.runAtomicWrite(() => {
+          this.db.updateAdmissionStatus(admission.id, "terminal");
+        });
+        return { ok: false, text: "", error: `agent_${latestAfterClose?.status ?? "missing"}` };
+      }
     }
 
     let finalText = "";
