@@ -422,7 +422,10 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 {target.name}
               </span>
             )}
-            {(target.status === "paused" || target.status === "stopped" || target.status === "error") && (
+            {(target.status === "paused" ||
+              target.status === "stopped" ||
+              target.status === "error" ||
+              target.status === "requires_action") && (
               <button
                 type="button"
                 className="btn xs"

@@ -176,7 +176,7 @@
 .rail-label {
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  font-size: 8.5px;
+  font-size: 9.5px;
 }
 
 .drawer-title,
@@ -203,6 +203,12 @@
   color: #ffffff;
   border: 1px solid var(--accent-purple-ink);
   box-shadow: var(--glow-purple-xs);
+}
+
+[data-theme="vanta"] .rail-badge.danger {
+  background: var(--status-danger-ink);
+  color: #050508;
+  border-color: #fda4af;
 }
 
 .drawer-item.active,

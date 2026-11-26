@@ -192,8 +192,15 @@ export function ChatTab({
         )}
 
         <div className="chat-stream-frame">
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: The scrollable transcript needs a keyboard entry point. */}
-        <section className="chat-stream" ref={viewportRef} tabIndex={0} aria-label="Main Agent conversation">
+        <section
+          className="chat-stream"
+          ref={viewportRef}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: The scrollable transcript needs a keyboard entry point.
+          tabIndex={0}
+          aria-label="Main Agent conversation"
+          aria-live="polite"
+          aria-relevant="additions"
+        >
           <div className="chat-stream-content" ref={contentRef}>
           {isEmpty && (
             <div className="chat-empty">

@@ -179,7 +179,7 @@ export function Model3DViewer({
 
   const [loadStatus, setLoadStatus] = useState("Loading 3D asset...");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [_reloadNonce, setReloadNonce] = useState(0);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [contextLost, setContextLost] = useState(false);
   const [pendingHit, setPendingHit] = useState<PendingMeshHit | null>(null);
   const [commentText, setCommentText] = useState("");
@@ -197,6 +197,7 @@ export function Model3DViewer({
   }, [pendingHit]);
 
   useEffect(() => {
+    void reloadNonce;
     const host = hostRef.current;
     const stage = stageRef.current;
     if (!host || !stage) return;
@@ -508,7 +509,7 @@ export function Model3DViewer({
       renderer.dispose();
       renderer.forceContextLoss();
     };
-  }, [artifactUrl, filePath]);
+  }, [artifactUrl, filePath, reloadNonce]);
 
   // Sync 3D annotation pin spheres & request demand render
   useEffect(() => {

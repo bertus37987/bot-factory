@@ -499,7 +499,12 @@ export async function runAgentTurn(
           // Handled synchronously via acpRuntime.setOnPermissionRequest
         } else if (evt.type === "permission_escalated") {
           ctx.db.runAtomicWrite(() => {
-            ctx.db.updateAgentStatus(agent.id, "requires_action", { lastSummary: evt.reason });
+            const isTimedOutOrClosed =
+              evt.reason.startsWith("permission_timeout:") ||
+              !ctx.acpRuntime.listPendingPermissions().some((p) => p.agentId === agent.id);
+            ctx.db.updateAgentStatus(agent.id, isTimedOutOrClosed ? "error" : "requires_action", {
+              lastSummary: evt.reason,
+            });
             ctx.db.addInboxNotice("action", `Permission escalated for ${agent.name}: ${evt.reason}`, {
               projectId: agent.projectId ?? undefined,
               agentId: agent.id,

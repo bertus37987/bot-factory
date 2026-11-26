@@ -1,5 +1,15 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname } from "node:path";
 import {
   newId,
@@ -88,6 +98,7 @@ export class StateDatabase {
   public readonly db: Database;
   public readonly epoch: number;
   public readonly instanceId: string;
+  private readonly dbPath: string;
   private readonly lockPath: string;
   private ownsLock = false;
   private ftsStale = false;
@@ -96,19 +107,43 @@ export class StateDatabase {
 
   constructor(dbPath: string) {
     mkdirSync(dirname(dbPath), { recursive: true });
+    this.dbPath = dbPath;
     this.lockPath = `${dbPath}.writer.lock`;
     this.acquireWriterLock();
 
-    this.db = new Database(dbPath, { create: true, strict: false });
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA synchronous = NORMAL;");
-    this.db.exec("PRAGMA foreign_keys = ON;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
+    let openedDb: Database | null = null;
+    try {
+      openedDb = new Database(dbPath, { create: true, strict: false });
+      this.db = openedDb;
+      this.db.exec("PRAGMA journal_mode = WAL;");
+      this.db.exec("PRAGMA synchronous = NORMAL;");
+      this.db.exec("PRAGMA foreign_keys = ON;");
+      this.db.exec("PRAGMA busy_timeout = 5000;");
 
-    this.instanceId = newId("inst");
-    this.migrate();
-    this.epoch = this.bumpRuntimeEpoch();
-    this.checkAndRecoverFtsOnBoot();
+      this.instanceId = newId("inst");
+      this.migrate();
+      this.epoch = this.bumpRuntimeEpoch();
+      this.checkAndRecoverFtsOnBoot();
+    } catch (err) {
+      try {
+        openedDb?.close(false);
+      } catch {
+        // ignore close failure during failed boot
+      }
+      this.releaseWriterLock();
+      throw err;
+    }
+  }
+
+  private releaseWriterLock(): void {
+    if (this.ownsLock && existsSync(this.lockPath)) {
+      try {
+        unlinkSync(this.lockPath);
+      } catch {
+        // ignore
+      }
+      this.ownsLock = false;
+    }
   }
 
   private tryCreateExclusiveLock(): boolean {
@@ -569,56 +604,76 @@ export class StateDatabase {
       (this.db.query("PRAGMA table_info(team_goals)").all() as Array<{ name: string }>).map((c) => c.name),
     );
     if (tgCols.has("goal_id") && !tgCols.has("id")) {
-      const legacyRows = this.db.query("SELECT * FROM team_goals").all() as Array<Record<string, unknown>>;
-      this.db.exec(`
-        ALTER TABLE team_goals RENAME TO team_goals_v4_legacy;
-        CREATE TABLE team_goals (
-          id TEXT PRIMARY KEY,
-          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-          goal TEXT NOT NULL,
-          status TEXT NOT NULL CHECK(status IN ('active','completed','blocked')) DEFAULT 'active',
-          autonomy_level TEXT,
-          reasoning_effort TEXT,
-          reported INTEGER NOT NULL DEFAULT 0,
-          created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_team_goals_project ON team_goals(project_id, updated_at);
-        CREATE INDEX IF NOT EXISTS idx_team_goals_project_status ON team_goals(project_id, status, updated_at);
-      `);
-      const insertGoal = this.db.query(
-        `INSERT OR REPLACE INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      const linkTask = this.db.query("UPDATE tasks SET goal_id = coalesce(goal_id, ?), is_autonomous = 1 WHERE id = ?");
-      for (const r of legacyRows) {
-        const gid = String(r.goal_id);
-        const rawStatus = String(r.status ?? "active");
-        const normalizedStatus =
-          rawStatus === "completed" || rawStatus === "blocked" ? rawStatus : "active";
-        insertGoal.run(
-          gid,
-          String(r.project_id),
-          String(r.goal),
-          normalizedStatus,
-          r.autonomy_level ? String(r.autonomy_level) : null,
-          r.reasoning_effort ? String(r.reasoning_effort) : null,
-          Number(r.reported ?? 0),
-          Number(r.created_at),
-          Number(r.updated_at),
-        );
+      if (this.dbPath !== ":memory:" && existsSync(this.dbPath)) {
         try {
-          const tids = JSON.parse(String(r.task_ids_json || "[]")) as unknown;
-          if (Array.isArray(tids)) {
-            for (const tid of tids) {
-              if (typeof tid === "string" && tid) linkTask.run(gid, tid);
-            }
-          }
+          copyFileSync(this.dbPath, `${this.dbPath}.pre-v5-${Date.now()}.bak`);
         } catch {
-          // ignore malformed legacy json
+          // best-effort pre-migration backup
         }
       }
-      this.db.exec("DROP TABLE team_goals_v4_legacy;");
+      this.db.exec("PRAGMA foreign_keys = OFF;");
+      try {
+        const tx = this.db.transaction(() => {
+          const validProjectIds = new Set(
+            (this.db.query("SELECT id FROM projects").all() as Array<{ id: string }>).map((p) => p.id),
+          );
+          const legacyRows = this.db.query("SELECT * FROM team_goals").all() as Array<Record<string, unknown>>;
+          this.db.exec(`
+            ALTER TABLE team_goals RENAME TO team_goals_v4_legacy;
+            CREATE TABLE team_goals (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+              goal TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('active','completed','blocked')) DEFAULT 'active',
+              autonomy_level TEXT,
+              reasoning_effort TEXT,
+              reported INTEGER NOT NULL DEFAULT 0,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_team_goals_project ON team_goals(project_id, updated_at);
+            CREATE INDEX IF NOT EXISTS idx_team_goals_project_status ON team_goals(project_id, status, updated_at);
+          `);
+          const insertGoal = this.db.query(
+            `INSERT OR REPLACE INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          );
+          const linkTask = this.db.query("UPDATE tasks SET goal_id = coalesce(goal_id, ?), is_autonomous = 1 WHERE id = ?");
+          for (const r of legacyRows) {
+            const projectId = String(r.project_id ?? "");
+            if (!validProjectIds.has(projectId)) continue;
+            const gid = String(r.goal_id);
+            const rawStatus = String(r.status ?? "active");
+            const normalizedStatus =
+              rawStatus === "completed" || rawStatus === "blocked" ? rawStatus : "active";
+            insertGoal.run(
+              gid,
+              projectId,
+              String(r.goal),
+              normalizedStatus,
+              r.autonomy_level ? String(r.autonomy_level) : null,
+              r.reasoning_effort ? String(r.reasoning_effort) : null,
+              Number(r.reported ?? 0),
+              Number(r.created_at),
+              Number(r.updated_at),
+            );
+            try {
+              const tids = JSON.parse(String(r.task_ids_json || "[]")) as unknown;
+              if (Array.isArray(tids)) {
+                for (const tid of tids) {
+                  if (typeof tid === "string" && tid) linkTask.run(gid, tid);
+                }
+              }
+            } catch {
+              // ignore malformed legacy json
+            }
+          }
+          this.db.exec("DROP TABLE team_goals_v4_legacy;");
+        });
+        tx();
+      } finally {
+        this.db.exec("PRAGMA foreign_keys = ON;");
+      }
     }
 
     // Recreate live_memory_facts view cleanly for epoch-ms forget_after comparisons
@@ -828,6 +883,7 @@ export class StateDatabase {
     unknownAdmissions: number;
     resetAgents: number;
     resetSelfMods: number;
+    requeuedTasks: number;
   } {
     this.assertWritable();
     return this.runAtomicWrite(() => {
@@ -844,11 +900,30 @@ export class StateDatabase {
       const sm = this.db
         .query("UPDATE self_mod_proposals SET status = 'staged', updated_at = ? WHERE status = 'verifying'")
         .run(now);
+      const orphanedClaims = this.db
+        .query(
+          `SELECT t.id, t.project_id, t.title
+           FROM tasks t
+           LEFT JOIN agents a ON a.id = t.assigned_agent_id
+           WHERE t.status = 'claimed'
+             AND (t.assigned_agent_id IS NULL OR a.id IS NULL OR a.status IN ('idle', 'stopped', 'error'))`,
+        )
+        .all() as Array<{ id: string; project_id: string; title: string }>;
+      const requeueTask = this.db.query(
+        "UPDATE tasks SET status = 'ready', assigned_agent_id = NULL, retry_count = retry_count + 1, updated_at = ? WHERE id = ?",
+      );
+      for (const task of orphanedClaims) {
+        requeueTask.run(now, task.id);
+        this.addInboxNotice("action", `Task "${task.title}" was requeued after daemon restart.`, {
+          projectId: task.project_id,
+        });
+      }
       return {
         retiredEffects: eff.changes,
         unknownAdmissions: adm.changes,
         resetAgents: ag.changes,
         resetSelfMods: sm.changes,
+        requeuedTasks: orphanedClaims.length,
       };
     });
   }
@@ -2429,14 +2504,7 @@ export class StateDatabase {
         this.db.close(false);
       }
     } finally {
-      if (this.ownsLock && existsSync(this.lockPath)) {
-        try {
-          unlinkSync(this.lockPath);
-        } catch {
-          // ignore
-        }
-        this.ownsLock = false;
-      }
+      this.releaseWriterLock();
     }
   }
 }

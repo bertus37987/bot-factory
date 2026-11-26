@@ -158,8 +158,8 @@
 }
 
 @container pc-card (max-width: 380px) {
-  .pc-input,
-  .pc-input-highlight {
+  .pc-card .pc-input,
+  .pc-card .pc-input-highlight {
     padding: 10px 10px 6px;
     min-height: 64px;
     font-size: 12.5px;

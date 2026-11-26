@@ -517,7 +517,15 @@ export function BotChatStream({
   };
 
   return (
-    <div className="bcs-viewport" ref={viewportRef} tabIndex={-1}>
+    <section
+      className="bcs-viewport"
+      ref={viewportRef}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: The scrollable bot transcript needs a keyboard entry point.
+      tabIndex={0}
+      aria-label={mode === "group" ? "Team group conversation" : `${activeAgent?.name ?? "Bot"} conversation`}
+      aria-live="polite"
+      aria-relevant="additions"
+    >
       {!following && (
         <div className="bots-jump-slot">
           <button type="button" className="btn xs" onClick={jumpToLatest}>Jump to Latest</button>
@@ -993,6 +1001,6 @@ export function BotChatStream({
       )}
 
       </div>
-    </div>
+    </section>
   );
 }

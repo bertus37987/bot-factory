@@ -64,7 +64,7 @@ export function DestinationRail({
           aria-label="Main Agent"
           aria-current={world === "chat" ? "page" : undefined}
         >
-          <AgentChatApertureIcon size={17} />
+          <AgentChatApertureIcon size={16} />
           <span className="rail-label">Main</span>
         </button>
 
@@ -73,10 +73,10 @@ export function DestinationRail({
           className={`rail-mode-btn ${world === "bots" && botsSubView !== "board" ? "active" : ""}`}
           onClick={onOpenTeams}
           title="Engineering Teams (Ctrl+E)"
-          aria-label="Engineering Teams"
+          aria-label={runningBots > 0 ? `Engineering Teams (${runningBots} active)` : "Engineering Teams"}
           aria-current={world === "bots" && botsSubView !== "board" ? "page" : undefined}
         >
-          <BotsLatticeIcon size={17} />
+          <BotsLatticeIcon size={16} />
           <span className="rail-label">Teams</span>
           {runningBots > 0 && <span className="rail-badge">{runningBots}</span>}
         </button>
@@ -89,7 +89,7 @@ export function DestinationRail({
           aria-label="Browser"
           aria-pressed={browserOpen}
         >
-          <BrowserPaneIcon size={15} />
+          <BrowserPaneIcon size={16} />
           <span className="rail-label">Browser</span>
         </button>
 
@@ -112,7 +112,7 @@ export function DestinationRail({
           className={`rail-util-btn ${inboxOpen ? "active" : ""}`}
           onClick={onToggleInbox}
           title="Escalation Inbox"
-          aria-label="Escalation Inbox"
+          aria-label={inboxAlertCount > 0 ? `Escalation Inbox (${inboxAlertCount} alerts)` : "Escalation Inbox"}
           aria-pressed={inboxOpen}
         >
           <InboxSignalIcon size={16} />

@@ -625,6 +625,7 @@ export function PrecisionComposer({
           ref={textareaRef}
           className="pc-input pc-input-resizable"
           rows={1}
+          aria-label={placeholder}
           placeholder={placeholder}
           value={text}
           readOnly={draft !== undefined && isBusy}

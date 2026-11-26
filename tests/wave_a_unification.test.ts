@@ -103,7 +103,9 @@ describe("Wave A — Unified Security, Schema v5 Migration, Worktree Guard & Boo
         updated_at INTEGER NOT NULL
       );
       INSERT INTO team_goals (goal_id, project_id, goal, autonomy_level, reasoning_effort, task_ids_json, status, reported, created_at, updated_at)
-      VALUES ('goal_v4_1', 'proj_mig', 'Finish v4 goal', 'high', 'high', '["task_v4_1"]', 'running', 0, 1700000000000, 1700000000000);
+      VALUES
+        ('goal_v4_1', 'proj_mig', 'Finish v4 goal', 'high', 'high', '["task_v4_1"]', 'running', 0, 1700000000000, 1700000000000),
+        ('goal_v4_orphan', 'proj_deleted', 'Orphaned goal', 'medium', 'medium', '[]', 'active', 0, 1700000000000, 1700000000000);
     `);
     raw.close();
 
@@ -114,6 +116,8 @@ describe("Wave A — Unified Security, Schema v5 Migration, Worktree Guard & Boo
       };
       expect(meta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
       expect(CURRENT_SCHEMA_VERSION).toBe(5);
+      const fkViolations = db.db.query("PRAGMA foreign_key_check").all();
+      expect(fkViolations).toHaveLength(0);
       const goals = db.listTeamGoals("proj_mig");
       expect(goals).toHaveLength(1);
       expect(goals[0]?.goalId).toBe("goal_v4_1");
@@ -128,6 +132,60 @@ describe("Wave A — Unified Security, Schema v5 Migration, Worktree Guard & Boo
     } finally {
       db.close();
     }
+  });
+
+  it("requeues orphaned claimed tasks cleanly on restart recovery with an inbox notice", () => {
+    process.env.BOT_FACTORY_OFFLINE_MOCK = "1";
+    const rootDir = makeTempDir("bf-orphan-claim-");
+    const app1 = startBotFactoryDaemon({ rootDir, port: 0 });
+    runningApps.push(app1);
+
+    const proj = (
+      app1.engine.executeCommand({
+        commandId: "oc_p1",
+        type: "project.create",
+        name: "Orphan Claim Studio",
+        seedDemoArtifacts: false,
+      }) as { project: { id: string } }
+    ).project;
+
+    const peer = (
+      app1.engine.executeCommand({
+        commandId: "oc_bot1",
+        type: "bot.spawn",
+        projectId: proj.id,
+        name: "Peer-Crash",
+        scope: "peer",
+      }) as { agent: { id: string } }
+    ).agent;
+
+    const task = (
+      app1.engine.executeCommand({
+        commandId: "oc_t1",
+        type: "task.create",
+        projectId: proj.id,
+        title: "Interrupted Claimed Task",
+        specMd: "Was running when daemon crashed",
+        priority: 1,
+      }) as { task: { id: string } }
+    ).task;
+
+    // Simulate mid-turn crash state: task claimed + agent working
+    app1.db.db.query("UPDATE tasks SET status = 'claimed', assigned_agent_id = ? WHERE id = ?").run(peer.id, task.id);
+    app1.db.db.query("UPDATE agents SET status = 'working' WHERE id = ?").run(peer.id);
+
+    app1.stop();
+    runningApps.pop();
+
+    const app2 = startBotFactoryDaemon({ rootDir, port: 0 });
+    runningApps.push(app2);
+
+    const recoveredTask = app2.db.getTask(task.id);
+    expect(recoveredTask?.status).toBe("ready");
+    expect(recoveredTask?.assignedAgentId).toBeNull();
+    expect(recoveredTask?.retryCount).toBeGreaterThanOrEqual(1);
+    const notices = app2.db.listInboxNotices(10);
+    expect(notices.some((n) => n.level === "action" && n.message.includes("Interrupted Claimed Task"))).toBe(true);
   });
 
   it("redacts sensitive provider env values for GET /api/config and restores placeholders on update", () => {
