@@ -509,14 +509,18 @@
 }
 
 .todo-board-btn.is-accent {
-  background: var(--accent-orange);
-  border-color: var(--accent-orange);
-  color: var(--action-primary-fg);
+  background: var(--accent-purple);
+  border-color: var(--accent-purple-border);
+  color: #ffffff;
+}
+
+.todo-board-btn.is-accent:disabled {
+  opacity: 0.62;
 }
 
 .todo-board-btn.is-accent:hover:not(:disabled) {
-  background: var(--accent-orange-hover);
-  border-color: var(--accent-orange-hover);
+  background: var(--accent-purple-hover);
+  border-color: var(--accent-purple-ink);
 }
 
 .todo-board-btn.is-success {

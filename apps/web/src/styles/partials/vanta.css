@@ -1,6 +1,268 @@
 /* ==========================================================================
-   Vanta Black Studio Surface System (Monochrome Hairlines + Burnt-Orange Focus)
-   Backdrop blur is reserved strictly for floating overlays/popovers/modals.
+   Vanta Omarchy Purple — Vanta Black (#000000) + Sharp 0px Edges + Purple Glow
+   ========================================================================== */
+
+.bf-pixel-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  image-rendering: pixelated;
+}
+
+/* Global sharp-edge enforcement for Omarchy geometry across both themes */
+:is(
+  .rail-mode-btn,
+  .rail-util-btn,
+  .rail-badge,
+  .drawer-close-btn,
+  .drawer-new-btn,
+  .drawer-proj-title,
+  .drawer-item,
+  .drawer-thread-item,
+  .subagent-tree-toggle,
+  .subagent-node,
+  .bot-roster-row,
+  .btn,
+  .pill,
+  .mono-tag,
+  .kbd-chip,
+  .field-input,
+  .field-textarea,
+  .field-select,
+  .inline-error,
+  .pc-card,
+  .pc-diff-tray,
+  .pc-diff-btn,
+  .pc-diff-close,
+  .pc-btn,
+  .pc-autonomy,
+  .pc-model-btn,
+  .pc-model-static,
+  .pc-context-ring,
+  .pc-send,
+  .pc-sending,
+  .pc-pop,
+  .pc-pop.pc-model-pop,
+  .pc-pop-item,
+  .pc-pop-slash .pc-pop-item,
+  .pc-model-search,
+  .pc-model-option,
+  .pc-model-radio,
+  .pc-model-runtime,
+  .pc-model-type,
+  .pc-chip,
+  .pc-mode-dot,
+  .pc-att-chip,
+  .pc-att-thumb,
+  .pc-att-icon,
+  .pc-att-remove,
+  .pc-resize-grip-bar,
+  .pc-command-token,
+  .bf-effort-trigger,
+  .bf-effort-dot-pill,
+  .bf-effort-popover,
+  .bf-effort-track-bg,
+  .bf-effort-track-fill,
+  .bf-effort-stop-dot,
+  .bf-effort-thumb,
+  .chat-bubble-human,
+  .chat-prose-assistant,
+  .chat-memory-badge,
+  .chat-thought-pill,
+  .chat-thinking-row,
+  .chat-jump-latest.btn,
+  .inline-preview-card,
+  .inline-preview-icon,
+  .delivery-card,
+  .bcs-bubble,
+  .bcs-bubble.bot,
+  .bcs-bubble.human,
+  .bcs-time-sep > span,
+  .bcs-msg-eyebrow,
+  .bcs-trace-head,
+  .bcs-trace-diff,
+  .bcs-artifact,
+  .bcs-verify-chip,
+  .bcs-verify-tag,
+  .bcs-progress,
+  .bcs-task,
+  .bcs-task-status,
+  .bcs-task-btn,
+  .bcs-team-pill,
+  .bots-team-trigger,
+  .bots-team-pop,
+  .bots-team-pop input,
+  .bots-team-pop [role="option"],
+  .bots-jump-slot button,
+  .kanban-col,
+  .task-card,
+  .debate-msg,
+  .subview-tabs,
+  .subview-tab,
+  .browser-tab,
+  .browser-tab-close,
+  .browser-omnibox,
+  .image-zoom-toolbar,
+  .iab-image-toolbar,
+  .iab-image-tool,
+  .modal-card,
+  .settings-tabs,
+  .memory-studio-tabs,
+  .secret-row,
+  .checkpoint-row,
+  .memory-gauge,
+  .memory-gauge-fill,
+  .palette-card,
+  .palette-search-row,
+  .palette-item,
+  .auth-gate-card,
+  .escalation-inbox,
+  .escalation-card,
+  .escalation-cmd,
+  .toast-item,
+  .skeleton-bar,
+  .agent-profile-trigger,
+  .agent-profile-card,
+  .attachment-action.btn,
+  .reply-quote-bar,
+  .mention-chip,
+  .bf-job-pill,
+  .todo-board-error,
+  .todo-board-header,
+  .todo-board-goal-chip,
+  .todo-board-pct,
+  .todo-board-progress-track,
+  .todo-board-progress-fill,
+  .todo-board-segmented,
+  .todo-board-tab,
+  .todo-board-filter-pill,
+  .todo-board-quickadd,
+  .todo-board-quickadd-icon,
+  .todo-board-select,
+  .todo-board-btn,
+  .todo-board-textarea,
+  .todo-board-dag-chip,
+  .todo-board-section-toggle,
+  .todo-board-section-count,
+  .todo-board-group-bot-btn,
+  .todo-board-rows-card,
+  .todo-board-chevron-btn,
+  .todo-board-pill,
+  .todo-board-priority,
+  .todo-board-bot-pill,
+  .todo-board-spec-box,
+  .todo-board-dep-btn,
+  .todo-board-verify-box,
+  .todo-board-branch-tag,
+  .todo-board-empty
+) {
+  border-radius: 0px;
+}
+
+/* Omarchy crisp monospace chrome labels */
+.rail-label,
+.drawer-title,
+.center-header-title,
+.drawer-proj-title,
+.section-eyebrow,
+.bots-team-trigger-copy > span,
+.subview-tab,
+.todo-board-tab,
+.todo-board-filter-pill,
+.bf-job-pill,
+.pill {
+  font-family: var(--font-mono);
+}
+
+.rail-label {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 8.5px;
+}
+
+.drawer-title,
+.center-header-title {
+  letter-spacing: 0.02em;
+}
+
+/* Active navigation & selection — Glowing Dark Purple */
+.rail-mode-btn.active,
+.rail-util-btn.active {
+  background: var(--studio-selected);
+  color: var(--accent-purple-ink);
+  border-color: var(--accent-purple-border);
+  box-shadow: inset 2px 0 0 var(--accent-purple-hover), var(--glow-purple-sm);
+}
+
+.rail-mode-btn.active .bf-pixel-icon,
+.rail-util-btn.active .bf-pixel-icon {
+  filter: drop-shadow(0 0 4px rgba(168, 85, 247, 0.72));
+}
+
+.rail-badge {
+  background: var(--accent-purple);
+  color: #ffffff;
+  border: 1px solid var(--accent-purple-ink);
+  box-shadow: var(--glow-purple-xs);
+}
+
+.drawer-item.active,
+.drawer-thread-item.active,
+.bot-roster-row.active,
+.subagent-node.active,
+.bots-inbox-drawer :is(.bot-roster-row, .subagent-node)[aria-current="true"] {
+  background: var(--studio-selected);
+  border-color: var(--accent-purple-border);
+  box-shadow: inset 2px 0 0 var(--accent-purple-hover);
+}
+
+/* Primary & Accent CTAs — Glowing Dark Purple */
+.btn.primary,
+.btn.accent,
+.todo-board-btn.is-primary,
+.todo-board-btn.is-accent {
+  background: var(--action-primary-bg);
+  border-color: var(--accent-purple-border);
+  color: #ffffff;
+  box-shadow: var(--glow-purple-sm);
+}
+
+.btn.primary:hover:not(:disabled),
+.btn.accent:hover:not(:disabled),
+.todo-board-btn.is-primary:hover:not(:disabled),
+.todo-board-btn.is-accent:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+  border-color: var(--accent-purple-ink);
+  box-shadow: var(--glow-purple-md);
+}
+
+.pc-send:not(:disabled) {
+  background: var(--action-primary-bg);
+  border: 1px solid var(--accent-purple-border);
+  color: #ffffff;
+  box-shadow: var(--glow-purple-sm);
+}
+
+.pc-send:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+  border-color: var(--accent-purple-ink);
+  box-shadow: var(--glow-purple-md);
+}
+
+.bf-effort-track-fill,
+.todo-board-progress-fill:not(.is-complete),
+.memory-gauge-fill {
+  background: linear-gradient(90deg, var(--accent-purple-deep) 0%, var(--accent-purple) 55%, var(--accent-purple-hover) 100%);
+  box-shadow: var(--glow-purple-xs);
+}
+
+.bf-effort-thumb {
+  background: var(--bg-canvas);
+  border: 2px solid var(--accent-purple-hover);
+  box-shadow: var(--glow-purple-sm);
+}
+
+/* ==========================================================================
+   Vanta Black Theme Overrides ([data-theme="vanta"])
    ========================================================================== */
 
 [data-theme="vanta"] .app-shell-v3 {
@@ -18,23 +280,32 @@
   border-color: var(--border-hairline);
 }
 
+[data-theme="vanta"] .center-header {
+  background: #000000;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
 [data-theme="vanta"] .chat-root,
 [data-theme="vanta"] .bots-center-shell,
 [data-theme="vanta"] .iab-shell {
-  background: var(--bg-canvas);
+  background: #000000;
+}
+
+/* Subtle Omarchy architectural corner grid accent on pure Vanta empty canvas */
+[data-theme="vanta"] .chat-empty,
+[data-theme="vanta"] .bots-empty-state {
+  border: 1px solid var(--border-hairline);
+  background: #050508;
+  box-shadow: inset 0 1px 0 rgba(168, 85, 247, 0.22), 0 0 28px rgba(109, 40, 217, 0.12);
 }
 
 [data-theme="vanta"] :is(
   .drawer-new-btn,
-  .drawer-item.active,
-  .drawer-thread-item.active,
-  .bot-roster-row.active,
   .goal-banner,
   .kanban-col,
   .task-card,
   .debate-msg,
   .subview-tabs,
-  .browser-tab.active,
   .delivery-card,
   .chat-thinking-row,
   .chat-memory-badge,
@@ -44,14 +315,13 @@
   border-color: var(--border-hairline);
 }
 
-[data-theme="vanta"] :is(
-  .drawer-item.active,
-  .drawer-thread-item.active,
-  .bot-roster-row.active,
-  .browser-tab.active
-) {
+[data-theme="vanta"] .browser-tab.active,
+[data-theme="vanta"] .subview-tab.active,
+[data-theme="vanta"] .todo-board-tab.is-active {
   background: var(--studio-selected);
-  border-color: var(--border-strong);
+  border-color: var(--accent-purple-border);
+  color: var(--accent-purple-ink);
+  box-shadow: inset 0 -2px 0 var(--accent-purple-hover);
 }
 
 [data-theme="vanta"] :is(
@@ -75,32 +345,33 @@
 [data-theme="vanta"] .pc-card,
 [data-theme="vanta"] .pc-diff-tray {
   background: var(--studio-panel);
-  border-color: var(--border-strong);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.7);
 }
 
 [data-theme="vanta"] .chat-root .pc-card {
   background: var(--studio-panel);
-  border-color: var(--border-strong);
+  border: 1px solid var(--border-strong);
 }
 
 [data-theme="vanta"] .pc-card:focus-within {
-  border-color: var(--accent-orange-border);
-  box-shadow:
-    0 0 0 1px var(--accent-orange-soft),
-    0 10px 28px rgba(0, 0, 0, 0.5);
+  border-color: var(--accent-purple-hover);
+  box-shadow: var(--glow-purple-md), 0 10px 30px rgba(0, 0, 0, 0.8);
 }
 
-/* Floating overlays/popovers/modals only: subtle translucent surface */
+/* Floating overlays/popovers/modals: razor-sharp Vanta obsidian with dark purple edge halo */
 [data-theme="vanta"] .pc-pop,
 [data-theme="vanta"] .palette-card,
 [data-theme="vanta"] .modal-card,
-[data-theme="vanta"] .escalation-inbox {
-  background: rgba(12, 12, 16, 0.94);
-  border-color: var(--border-strong);
+[data-theme="vanta"] .escalation-inbox,
+[data-theme="vanta"] .bots-team-pop,
+[data-theme="vanta"] .bf-effort-popover,
+[data-theme="vanta"] .agent-profile-card {
+  background: rgba(7, 6, 13, 0.96);
+  border: 1px solid var(--accent-purple-border);
   box-shadow: var(--shadow-modal);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 [data-theme="vanta"] .pc-model-btn,
@@ -110,9 +381,10 @@
 [data-theme="vanta"] .btn:not(.primary):not(.accent):not(.danger):not(.ghost):not(.active-outline),
 [data-theme="vanta"] .pc-model-search,
 [data-theme="vanta"] .field-input,
-[data-theme="vanta"] .field-textarea {
+[data-theme="vanta"] .field-textarea,
+[data-theme="vanta"] .field-select {
   background: var(--bg-surface-subtle);
-  border-color: var(--border-hairline);
+  border: 1px solid var(--border-hairline);
 }
 
 [data-theme="vanta"] .pc-model-btn:hover:not(:disabled),
@@ -121,11 +393,18 @@
 [data-theme="vanta"] .pc-model-search:focus,
 [data-theme="vanta"] .field-input:focus,
 [data-theme="vanta"] .field-textarea:focus {
-  border-color: var(--border-strong);
+  border-color: var(--accent-purple-border);
   background: var(--bg-hover);
+  box-shadow: var(--glow-purple-xs);
 }
 
-[data-theme="vanta"] .chat-root .chat-prose-assistant.role-orchestrator,
+/* Sharp Chat Messages — Vanta Obsidian Assistant + Glowing Dark Purple User */
+[data-theme="vanta"] .chat-root .chat-prose-assistant.role-orchestrator {
+  background: var(--studio-message);
+  border: 1px solid #26203a;
+  box-shadow: inset 2px 0 0 var(--accent-purple);
+}
+
 [data-theme="vanta"] .chat-root :is(.inline-preview-card, .delivery-card),
 [data-theme="vanta"] .bcs-root .bcs-artifact {
   background: var(--studio-message);
@@ -133,9 +412,18 @@
   box-shadow: none;
 }
 
-[data-theme="vanta"] .bcs-bubble.bot,
-[data-theme="vanta"] .chat-bubble-human {
-  box-shadow: none;
+[data-theme="vanta"] .chat-root .chat-bubble-human,
+[data-theme="vanta"] .bots-center-shell .bcs-root .bcs-bubble.human {
+  background: var(--studio-outgoing);
+  color: var(--studio-outgoing-ink);
+  border: 1px solid var(--accent-purple);
+  box-shadow: inset 2px 0 0 var(--accent-purple-ink), 0 0 14px rgba(124, 58, 237, 0.24);
+}
+
+[data-theme="vanta"] .bots-center-shell .bcs-root .bcs-bubble.bot {
+  background: var(--studio-message);
+  border: 1px solid var(--border-hairline);
+  box-shadow: inset 2px 0 0 var(--border-strong);
 }
 
 [data-theme="vanta"] .bot-roster-row {
@@ -143,18 +431,43 @@
 }
 
 [data-theme="vanta"] .modal-backdrop {
-  background: rgba(0, 0, 0, 0.68);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
 [data-theme="vanta"] .pc-model-option.on,
 [data-theme="vanta"] .pc-pop-item.on,
 [data-theme="vanta"] .palette-item.selected {
   background: var(--studio-selected);
-  box-shadow: inset 2px 0 0 var(--accent-orange);
+  box-shadow: inset 2px 0 0 var(--accent-purple-hover);
 }
 
 [data-theme="vanta"] .pc-model-provider-head {
-  background: rgba(12, 12, 16, 0.96);
+  background: rgba(7, 6, 13, 0.98);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Light Mode Message Framing (Sharp Edges + High Contrast Timestamps) */
+[data-theme="light"] .chat-root .chat-prose-assistant.role-orchestrator {
+  background: var(--studio-message);
+  border: 1px solid var(--border-hairline);
+  box-shadow: inset 2px 0 0 var(--accent-purple);
+}
+
+[data-theme="light"] .chat-root .chat-bubble-human,
+[data-theme="light"] .bots-center-shell .bcs-root .bcs-bubble.human {
+  background: var(--studio-outgoing);
+  color: var(--studio-outgoing-ink);
+  border: 1px solid var(--accent-purple);
+  box-shadow: inset 2px 0 0 #c4b5fd;
+}
+
+[data-theme="light"] .chat-turn-time.human {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+[data-theme="light"] .pc-card:focus-within {
+  border-color: var(--accent-purple);
+  box-shadow: var(--glow-purple-focus);
 }

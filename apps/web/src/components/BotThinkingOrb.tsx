@@ -22,8 +22,8 @@ function useIsDarkTheme(): boolean {
 }
 
 const ORB_TINT_DARK: Record<OrbTone, string | undefined> = {
-  neutral: "#f5f5f7",
-  active: "#67b7ff",
+  neutral: "#e9d5ff",
+  active: "#a855f7",
   success: "#4ade80",
   warning: "#fbbf24",
   danger: "#fb7185",
@@ -31,7 +31,7 @@ const ORB_TINT_DARK: Record<OrbTone, string | undefined> = {
 
 const ORB_TINT_LIGHT: Record<OrbTone, string | undefined> = {
   neutral: undefined,
-  active: "#1e4e79",
+  active: "#6d28d9",
   success: "#165e3d",
   warning: "#8a530b",
   danger: "#9e2626",

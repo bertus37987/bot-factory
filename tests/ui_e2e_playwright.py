@@ -413,10 +413,10 @@ def main() -> int:
         expect(assistant_row.locator(".bear-eye-rig")).to_be_visible()
         expect(assistant_row.locator(".bear-portrait-stage")).to_have_css("animation-name", "none")
         assert_all_images_loaded(page, require_bear_avatar=True)
-        expect(assistant_turn).to_have_css("background-color", "rgb(19, 19, 25)")
+        expect(assistant_turn).to_have_css("background-color", "rgb(15, 15, 23)")
         capture_studio(page, "main-agent-vanta")
         theme_toggle_btn.click()
-        expect(assistant_turn).to_have_css("background-color", "rgb(242, 240, 238)")
+        expect(assistant_turn).to_have_css("background-color", "rgb(241, 238, 247)")
         capture_studio(page, "main-agent-light")
         theme_toggle_btn.click()
 

@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Bot-Factory Studio — Design Tokens ("Vanta Black" Default + Crisp Light Mode)
-   Phase 4 V2 Dual-Theme Design System & Per-Role Messenger Palette
+   Bot-Factory Studio — Design Tokens ("Vanta Omarchy Purple" + Crisp Light)
+   Vanta Black (#000000) · Razor-Sharp Edges (0px) · Glowing Dark Purple
    ========================================================================== */
 
 :root,
@@ -11,87 +11,102 @@
      1. Vanta Black (#000000) Studio Surface & Ink Palette
      ------------------------------------------------------------------------ */
   --bg-canvas: #000000;
-  --bg-surface: #07070a;
-  --bg-surface-subtle: #0e0e13;
-  --bg-elevated: #14141b;
-  --bg-hover: #181820;
-  --bg-pill: #15151c;
-  --bg-active: #1f1f29;
-  --bg-overlay: rgba(0, 0, 0, 0.74);
+  --bg-surface: #050508;
+  --bg-surface-subtle: #0c0c14;
+  --bg-elevated: #12111d;
+  --bg-hover: #161224;
+  --bg-pill: #110f1b;
+  --bg-active: #1d1533;
+  --bg-overlay: rgba(0, 0, 0, 0.8);
 
-  --studio-panel: #0a0a0e;
-  --studio-message: #131319;
-  --studio-selected: #1c1a18;
-  --studio-outgoing: #9b481d;
-  --studio-outgoing-ink: #fff8f2;
-  --studio-row-radius: 10px;
-  --studio-panel-radius: 12px;
-  --studio-message-radius: 16px;
-  --studio-composer-radius: 16px;
+  --studio-panel: #08080e;
+  --studio-message: #0f0f17;
+  --studio-selected: #1a1130;
+  --studio-outgoing: #241042;
+  --studio-outgoing-ink: #f4eeff;
 
-  /* Hairline Borders */
-  --border-subtle: #14141b;
-  --border-hairline: #1f1f29;
-  --border-strong: #2f2f3d;
+  /* Omarchy Sharp Geometry (0px edges) */
+  --studio-row-radius: 0px;
+  --studio-panel-radius: 0px;
+  --studio-message-radius: 0px;
+  --studio-composer-radius: 0px;
 
-  /* Ink Typography Scale (High-contrast WCAG AA+ on #000000 / #0A0A0E) */
-  --ink-primary: #f5f5f7;
-  --ink-secondary: #b8b8c6;
-  --ink-muted: #9494a4;
-  --ink-faint: #828294;
+  /* Architectural Hairline Borders */
+  --border-subtle: #14121f;
+  --border-hairline: #201c30;
+  --border-strong: #372b57;
 
-  /* Primary Action (Crisp Pearl Ink) & Warm Burnt-Orange Signature Accent */
-  --action-primary-bg: #f5f5f7;
-  --action-primary-hover: #ffffff;
-  --action-primary-active: #e2e2e8;
-  --action-primary-fg: #050507;
+  /* Ink Typography Scale (WCAG AA+ on #000000 / #08080E) */
+  --ink-primary: #f0eef8;
+  --ink-secondary: #b6b1c9;
+  --ink-muted: #938da8;
+  --ink-faint: #7d7794;
 
-  /* Burnt-Orange Signature Accent */
-  --accent-orange: #e86b2c;
-  --accent-orange-hover: #f27c40;
-  --accent-orange-soft: rgba(232, 107, 44, 0.14);
-  --accent-orange-border: rgba(232, 107, 44, 0.42);
-  --accent-orange-ink: #ff9c66;
+  /* Glowing Dark Purple Signature Accent */
+  --accent-purple: #7c3aed;
+  --accent-purple-deep: #4c1d95;
+  --accent-purple-hover: #8b5cf6;
+  --accent-purple-soft: rgba(124, 58, 237, 0.17);
+  --accent-purple-border: rgba(168, 85, 247, 0.58);
+  --accent-purple-ink: #c4b5fd;
 
-  /* Per-Role Messenger Bubble Tokens (High-Contrast Vanta Black) */
-  --bubble-user-bg: #b94815;
-  --bubble-user-border: #e26a2e;
-  --bubble-user-fg: #ffffff;
+  --glow-purple-xs: 0 0 8px rgba(139, 92, 246, 0.34);
+  --glow-purple-sm: 0 0 12px rgba(124, 58, 237, 0.42), 0 0 2px rgba(192, 132, 252, 0.45);
+  --glow-purple-md: 0 0 22px rgba(124, 58, 237, 0.38), inset 0 0 12px rgba(124, 58, 237, 0.14);
+  --glow-purple-focus: 0 0 0 1px #a855f7, 0 0 14px rgba(139, 92, 246, 0.5);
 
-  --bubble-orch-bg: #261907;
-  --bubble-orch-border: #b87818;
-  --bubble-orch-accent: #f5b041;
-  --bubble-orch-fg: #fff7ea;
+  /* Primary Action (Glowing Dark Purple CTA) */
+  --action-primary-bg: #6d28d9;
+  --action-primary-hover: #7c3aed;
+  --action-primary-active: #5b21b6;
+  --action-primary-fg: #ffffff;
 
-  --bubble-lead-bg: #072117;
-  --bubble-lead-border: #1b7a52;
+  /* Compatibility aliases so all existing accent rules use Glowing Dark Purple */
+  --accent-orange: var(--accent-purple);
+  --accent-orange-hover: var(--accent-purple-hover);
+  --accent-orange-soft: var(--accent-purple-soft);
+  --accent-orange-border: var(--accent-purple-border);
+  --accent-orange-ink: var(--accent-purple-ink);
+
+  /* Per-Role Messenger Bubble Tokens (Sharp Vanta + Distinct Role Rails) */
+  --bubble-user-bg: #241042;
+  --bubble-user-border: #7c3aed;
+  --bubble-user-fg: #f4eeff;
+
+  --bubble-orch-bg: #0f0f17;
+  --bubble-orch-border: #372b57;
+  --bubble-orch-accent: #a855f7;
+  --bubble-orch-fg: #f0eef8;
+
+  --bubble-lead-bg: #071913;
+  --bubble-lead-border: #175c40;
   --bubble-lead-accent: #34d399;
   --bubble-lead-fg: #ecfdf5;
 
-  --bubble-builder-bg: #081d2f;
-  --bubble-builder-border: #2171a8;
+  --bubble-builder-bg: #071626;
+  --bubble-builder-border: #1e5b88;
   --bubble-builder-accent: #38bdf8;
   --bubble-builder-fg: #f0f9ff;
 
-  --bubble-artist-bg: #20102e;
-  --bubble-artist-border: #853ec2;
+  --bubble-artist-bg: #180d29;
+  --bubble-artist-border: #7c3aed;
   --bubble-artist-accent: #c084fc;
   --bubble-artist-fg: #faf5ff;
 
-  --bubble-research-bg: #072224;
-  --bubble-research-border: #1b7c80;
+  --bubble-research-bg: #061c1f;
+  --bubble-research-border: #19686e;
   --bubble-research-accent: #2dd4bf;
   --bubble-research-fg: #f0fdfa;
 
-  --bubble-verifier-bg: #2a1017;
-  --bubble-verifier-border: #a83b58;
+  --bubble-verifier-bg: #210c14;
+  --bubble-verifier-border: #8f2d49;
   --bubble-verifier-accent: #fb7185;
   --bubble-verifier-fg: #fff1f2;
 
-  --bubble-cub-bg: #1c1714;
-  --bubble-cub-border: #8b7355;
-  --bubble-cub-accent: #d4b08c;
-  --bubble-cub-fg: #f7efe7;
+  --bubble-cub-bg: #15121e;
+  --bubble-cub-border: #594b78;
+  --bubble-cub-accent: #a78bfa;
+  --bubble-cub-fg: #ede9fe;
 
   /* Legacy aliases */
   --human-bubble-bg: var(--bubble-user-bg);
@@ -100,60 +115,55 @@
   /* ------------------------------------------------------------------------
      2. Semantic Status Tokens (Vanta Black High-Contrast)
      ------------------------------------------------------------------------ */
-  --status-active-ink: #67b7ff;
-  --status-active-bg: #0b1e33;
-  --status-active-border: #1b436e;
+  --status-active-ink: #c4b5fd;
+  --status-active-bg: #180f30;
+  --status-active-border: #5b21b6;
 
   --status-success-ink: #4ade80;
-  --status-success-bg: #072115;
-  --status-success-border: #175434;
+  --status-success-bg: #061c12;
+  --status-success-border: #165232;
 
   --status-warning-ink: #fbbf24;
-  --status-warning-bg: #261907;
-  --status-warning-border: #6e4810;
+  --status-warning-bg: #221606;
+  --status-warning-border: #6b4510;
 
   --status-danger-ink: #fb7185;
-  --status-danger-bg: #2a0f16;
+  --status-danger-bg: #240c13;
   --status-danger-border: #6f2032;
 
   /* 3D Studio Stage */
-  --stage-3d-bg: #07070a;
-  --stage-3d-grid: #1e1e27;
-  --stage-3d-pin-bg: #f5f5f7;
-  --stage-3d-pin-fg: #050507;
+  --stage-3d-bg: #040407;
+  --stage-3d-grid: #241b38;
+  --stage-3d-pin-bg: #7c3aed;
+  --stage-3d-pin-fg: #ffffff;
 
   /* ------------------------------------------------------------------------
-     3. Thinking Orbs — Dark Obsidian Shell & Semantic Shimmers
+     3. Thinking Orbs — Vanta Obsidian Shell & Purple Shimmers
      ------------------------------------------------------------------------ */
-  --orb-ink: #f5f5f7;
-  --orb-ink-soft: rgba(245, 245, 247, 0.58);
-  --orb-shell-bg: radial-gradient(
-    circle at 32% 28%,
-    rgba(32, 32, 42, 0.96) 0%,
-    rgba(18, 18, 25, 0.94) 62%,
-    rgba(10, 10, 15, 0.92) 100%
-  );
-  --orb-shell-border: rgba(245, 245, 247, 0.14);
-  --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --orb-ink: #f0eef8;
+  --orb-ink-soft: rgba(240, 238, 248, 0.62);
+  --orb-shell-bg: linear-gradient(180deg, #141022 0%, #07060c 100%);
+  --orb-shell-border: rgba(168, 85, 247, 0.36);
+  --orb-shell-highlight: inset 0 1px 0 rgba(196, 181, 253, 0.16);
 
-  /* Resting / Idle quiet ring */
-  --orb-idle-size: 8px;
-  --orb-idle-bg: #14141b;
-  --orb-idle-ring: #3d3d4e;
+  /* Resting / Idle quiet square pixel dot */
+  --orb-idle-size: 7px;
+  --orb-idle-bg: #141122;
+  --orb-idle-ring: #4c3b73;
 
   /* Semantic shimmers */
-  --orb-shimmer-neutral: rgba(245, 245, 247, 0.12);
-  --orb-shimmer-active: rgba(103, 183, 255, 0.22);
-  --orb-shimmer-success: rgba(74, 222, 128, 0.2);
-  --orb-shimmer-warning: rgba(251, 191, 36, 0.22);
-  --orb-shimmer-danger: rgba(251, 113, 133, 0.24);
+  --orb-shimmer-neutral: rgba(168, 85, 247, 0.28);
+  --orb-shimmer-active: rgba(139, 92, 246, 0.42);
+  --orb-shimmer-success: rgba(74, 222, 128, 0.26);
+  --orb-shimmer-warning: rgba(251, 191, 36, 0.26);
+  --orb-shimmer-danger: rgba(251, 113, 133, 0.3);
 
   /* Purpose-tuned canvas dimensions */
   --orb-size-inline: 20px;
   --orb-size-focus: 64px;
 
   /* ------------------------------------------------------------------------
-     4. Typography — Neo-Grotesk Precision (Self-Hosted Fontsource)
+     4. Typography — Omarchy Terminal Mono + Crisp Neo-Grotesk
      ------------------------------------------------------------------------ */
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;
@@ -174,9 +184,9 @@
   --leading-prose: 1.65;
 
   --tracking-tight: -0.02em;
-  --tracking-snug: -0.012em;
-  --tracking-normal: -0.005em;
-  --tracking-wide: 0.04em;
+  --tracking-snug: -0.01em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.06em;
 
   --weight-regular: 400;
   --weight-medium: 500;
@@ -185,13 +195,13 @@
   --measure-prose: 68ch;
 
   /* ------------------------------------------------------------------------
-     5. Hybrid-Balance Geometry, Hairlines & Overlay Elevation
+     5. Sharp Omarchy Geometry (0px Edges), Hairlines & Purple-Lit Overlays
      ------------------------------------------------------------------------ */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
-  --radius-pill: 9999px;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-pill: 0px;
 
   --hairline: 1px solid var(--border-hairline);
   --hairline-subtle: 1px solid var(--border-subtle);
@@ -199,14 +209,16 @@
 
   --shadow-none: none;
   --shadow-popover:
-    0 2px 6px rgba(0, 0, 0, 0.55),
-    0 10px 28px -4px rgba(0, 0, 0, 0.78);
+    0 0 0 1px rgba(139, 92, 246, 0.28),
+    0 0 20px rgba(109, 40, 217, 0.22),
+    0 12px 30px rgba(0, 0, 0, 0.86);
   --shadow-modal:
-    0 4px 12px rgba(0, 0, 0, 0.65),
-    0 22px 52px -8px rgba(0, 0, 0, 0.88);
+    0 0 0 1px rgba(139, 92, 246, 0.36),
+    0 0 32px rgba(109, 40, 217, 0.26),
+    0 24px 56px rgba(0, 0, 0, 0.92);
 
-  /* Accessible Keyboard Focus Ring */
-  --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 3.5px var(--ink-primary);
+  /* Accessible Glowing Keyboard Focus Ring */
+  --focus-ring: 0 0 0 1px #a855f7, 0 0 12px rgba(139, 92, 246, 0.48);
 
   /* ------------------------------------------------------------------------
      6. Spacing Scale (4px Base)
@@ -230,17 +242,17 @@
   --density-row-h: 34px;
 
   /* ------------------------------------------------------------------------
-     7. Motion — Meditative & Organic
+     7. Motion — Crisp & Snappy
      ------------------------------------------------------------------------ */
   --ease-out-quiet: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-organic: cubic-bezier(0.37, 0, 0.63, 1);
 
   --duration-instant: 0ms;
-  --duration-fast: 150ms;
-  --duration-base: 200ms;
-  --duration-slow: 260ms;
-  --duration-orb-breath: 5200ms;
-  --duration-orb-drift: 6000ms;
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 240ms;
+  --duration-orb-breath: 4800ms;
+  --duration-orb-drift: 5600ms;
 
   /* Z-Index Layers */
   --z-base: 0;
@@ -251,59 +263,72 @@
 
   /* Scrollbar Tokens */
   --scrollbar-size: 6px;
-  --scrollbar-thumb: rgba(245, 245, 247, 0.16);
-  --scrollbar-thumb-hover: rgba(245, 245, 247, 0.3);
+  --scrollbar-thumb: rgba(168, 85, 247, 0.28);
+  --scrollbar-thumb-hover: rgba(168, 85, 247, 0.52);
 }
 
 /* ==========================================================================
-   Light Mode Override ("Monochrome Ink" Crisp Pearl)
+   Light Mode Override ("Omarchy Crisp Paper + Royal Dark Purple")
    ========================================================================== */
 [data-theme="light"] {
   color-scheme: light;
 
-  --studio-panel: #faf8f6;
-  --studio-message: #f2f0ee;
-  --studio-selected: #f0e5dd;
-  --studio-outgoing: #8a4624;
+  --studio-panel: #f7f5fc;
+  --studio-message: #f1eef7;
+  --studio-selected: #eae2fa;
+  --studio-outgoing: #4c1d95;
+  --studio-outgoing-ink: #ffffff;
 
   --bg-canvas: #ffffff;
-  --bg-surface: #fafafa;
-  --bg-surface-subtle: #f5f5f5;
+  --bg-surface: #faf9fd;
+  --bg-surface-subtle: #f3f0f9;
   --bg-elevated: #ffffff;
-  --bg-hover: #f2f2f3;
-  --bg-pill: #f2f2f3;
-  --bg-active: #eaeaeb;
-  --bg-overlay: rgba(23, 23, 23, 0.24);
+  --bg-hover: #efeaf8;
+  --bg-pill: #f1edf9;
+  --bg-active: #e6ddf7;
+  --bg-overlay: rgba(17, 12, 28, 0.34);
 
-  --border-subtle: #f2f2f2;
-  --border-hairline: #ebebeb;
-  --border-strong: #d9d9dc;
+  --border-subtle: #ebe6f4;
+  --border-hairline: #ddd6ec;
+  --border-strong: #c0b3dc;
 
-  --ink-primary: #171717;
-  --ink-secondary: #525252;
-  --ink-muted: #666666;
-  --ink-faint: #737373;
+  --ink-primary: #14121d;
+  --ink-secondary: #433c59;
+  --ink-muted: #5c5475;
+  --ink-faint: #6c6486;
 
-  --action-primary-bg: #171717;
-  --action-primary-hover: #2b2b2b;
-  --action-primary-active: #0a0a0a;
+  --accent-purple: #6d28d9;
+  --accent-purple-deep: #4c1d95;
+  --accent-purple-hover: #5b21b6;
+  --accent-purple-soft: rgba(109, 40, 217, 0.1);
+  --accent-purple-border: rgba(109, 40, 217, 0.42);
+  --accent-purple-ink: #5b21b6;
+
+  --glow-purple-xs: 0 0 6px rgba(109, 40, 217, 0.18);
+  --glow-purple-sm: 0 0 10px rgba(109, 40, 217, 0.22);
+  --glow-purple-md: 0 0 16px rgba(109, 40, 217, 0.2);
+  --glow-purple-focus: 0 0 0 1.5px #6d28d9, 0 0 10px rgba(109, 40, 217, 0.24);
+
+  --action-primary-bg: #5b21b6;
+  --action-primary-hover: #6d28d9;
+  --action-primary-active: #4c1d95;
   --action-primary-fg: #ffffff;
 
-  --accent-orange: #d95d22;
-  --accent-orange-hover: #c24e1a;
-  --accent-orange-soft: #fff7f2;
-  --accent-orange-border: #f5d3bf;
-  --accent-orange-ink: #b84312;
+  --accent-orange: var(--accent-purple);
+  --accent-orange-hover: var(--accent-purple-hover);
+  --accent-orange-soft: var(--accent-purple-soft);
+  --accent-orange-border: var(--accent-purple-border);
+  --accent-orange-ink: var(--accent-purple-ink);
 
-  /* Per-Role Messenger Bubble Tokens (Crisp Pastel Light Mode) */
-  --bubble-user-bg: #d95d22;
-  --bubble-user-border: #c24e1a;
+  /* Per-Role Messenger Bubble Tokens (Sharp Light Paper) */
+  --bubble-user-bg: #4c1d95;
+  --bubble-user-border: #6d28d9;
   --bubble-user-fg: #ffffff;
 
-  --bubble-orch-bg: #fff8eb;
-  --bubble-orch-border: #e5b869;
-  --bubble-orch-accent: #b87818;
-  --bubble-orch-fg: #2c1d05;
+  --bubble-orch-bg: #f1eef7;
+  --bubble-orch-border: #c4b5fd;
+  --bubble-orch-accent: #6d28d9;
+  --bubble-orch-fg: #14121d;
 
   --bubble-lead-bg: #ecfdf5;
   --bubble-lead-border: #86efac;
@@ -315,8 +340,8 @@
   --bubble-builder-accent: #0369a1;
   --bubble-builder-fg: #082032;
 
-  --bubble-artist-bg: #f6f0ff;
-  --bubble-artist-border: #d8b4fe;
+  --bubble-artist-bg: #f5f0ff;
+  --bubble-artist-border: #c4b5fd;
   --bubble-artist-accent: #7e22ce;
   --bubble-artist-fg: #260d3d;
 
@@ -330,64 +355,61 @@
   --bubble-verifier-accent: #be123c;
   --bubble-verifier-fg: #330b16;
 
-  --bubble-cub-bg: #f7f3ef;
-  --bubble-cub-border: #c4a98b;
-  --bubble-cub-accent: #8c6b48;
-  --bubble-cub-fg: #261d14;
+  --bubble-cub-bg: #f5f3fa;
+  --bubble-cub-border: #b8a7db;
+  --bubble-cub-accent: #6d28d9;
+  --bubble-cub-fg: #211833;
 
   --human-bubble-bg: var(--bubble-user-bg);
   --human-bubble-fg: var(--bubble-user-fg);
 
-  --status-active-ink: #1e4e79;
-  --status-active-bg: #f3f6fa;
-  --status-active-border: #dae5f0;
+  --status-active-ink: #5b21b6;
+  --status-active-bg: #f3effc;
+  --status-active-border: #d4c4f5;
 
   --status-success-ink: #165e3d;
   --status-success-bg: #f2f8f5;
-  --status-success-border: #d6eae0;
+  --status-success-border: #c5e3d4;
 
   --status-warning-ink: #8a530b;
   --status-warning-bg: #fbf7f0;
-  --status-warning-border: #efe0c6;
+  --status-warning-border: #e6cfa9;
 
   --status-danger-ink: #9e2626;
   --status-danger-bg: #fcf4f4;
-  --status-danger-border: #f1d6d6;
+  --status-danger-border: #ecc8c8;
 
-  --stage-3d-bg: #f5f5f5;
-  --stage-3d-grid: #e3e3e6;
-  --stage-3d-pin-bg: #171717;
+  --stage-3d-bg: #f4f2f8;
+  --stage-3d-grid: #dcd6ea;
+  --stage-3d-pin-bg: #5b21b6;
   --stage-3d-pin-fg: #ffffff;
 
-  --orb-ink: #171717;
-  --orb-ink-soft: rgba(23, 23, 23, 0.56);
-  --orb-shell-bg: radial-gradient(
-    circle at 32% 28%,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(246, 246, 247, 0.92) 62%,
-    rgba(236, 236, 239, 0.88) 100%
-  );
-  --orb-shell-border: rgba(23, 23, 23, 0.09);
+  --orb-ink: #14121d;
+  --orb-ink-soft: rgba(20, 18, 29, 0.56);
+  --orb-shell-bg: linear-gradient(180deg, #ffffff 0%, #f1edf9 100%);
+  --orb-shell-border: rgba(109, 40, 217, 0.28);
   --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.92);
 
-  --orb-idle-bg: #fafafa;
-  --orb-idle-ring: #c9c9ce;
+  --orb-idle-bg: #faf9fd;
+  --orb-idle-ring: #b3a4d4;
 
-  --orb-shimmer-neutral: rgba(23, 23, 23, 0.08);
-  --orb-shimmer-active: rgba(30, 78, 121, 0.14);
-  --orb-shimmer-success: rgba(22, 94, 61, 0.13);
-  --orb-shimmer-warning: rgba(138, 83, 11, 0.14);
-  --orb-shimmer-danger: rgba(158, 38, 38, 0.15);
+  --orb-shimmer-neutral: rgba(109, 40, 217, 0.14);
+  --orb-shimmer-active: rgba(109, 40, 217, 0.24);
+  --orb-shimmer-success: rgba(22, 94, 61, 0.15);
+  --orb-shimmer-warning: rgba(138, 83, 11, 0.15);
+  --orb-shimmer-danger: rgba(158, 38, 38, 0.16);
 
   --shadow-popover:
-    0 1px 2px rgba(23, 23, 23, 0.04),
-    0 6px 18px -4px rgba(23, 23, 23, 0.07);
+    0 0 0 1px rgba(109, 40, 217, 0.18),
+    0 8px 22px -4px rgba(20, 18, 29, 0.12);
   --shadow-modal:
-    0 1px 2px rgba(23, 23, 23, 0.05),
-    0 16px 40px -8px rgba(23, 23, 23, 0.12);
+    0 0 0 1px rgba(109, 40, 217, 0.22),
+    0 18px 44px -8px rgba(20, 18, 29, 0.18);
 
-  --scrollbar-thumb: rgba(23, 23, 23, 0.12);
-  --scrollbar-thumb-hover: rgba(23, 23, 23, 0.24);
+  --focus-ring: 0 0 0 1.5px #6d28d9, 0 0 10px rgba(109, 40, 217, 0.24);
+
+  --scrollbar-thumb: rgba(109, 40, 217, 0.22);
+  --scrollbar-thumb-hover: rgba(109, 40, 217, 0.42);
 }
 
 /* ==========================================================================
@@ -417,7 +439,7 @@
 }
 
 /* ==========================================================================
-   Thinking Orb Shell Primitives
+   Thinking Orb Shell Primitives (Sharp Omarchy Frame)
    ========================================================================== */
 
 @keyframes bf-orb-breath {
@@ -426,12 +448,12 @@
     box-shadow:
       var(--orb-shell-highlight),
       0 0 0 0px var(--orb-shimmer-color, var(--orb-shimmer-neutral));
-    opacity: 0.94;
+    opacity: 0.95;
   }
   50% {
     box-shadow:
       var(--orb-shell-highlight),
-      0 0 0 3px var(--orb-shimmer-color, var(--orb-shimmer-neutral));
+      0 0 10px 2px var(--orb-shimmer-color, var(--orb-shimmer-neutral));
     opacity: 1;
   }
 }
@@ -442,7 +464,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-pill);
+  border-radius: 0px;
   background: var(--orb-shell-bg);
   border: 1px solid var(--orb-shell-border);
   box-shadow: var(--orb-shell-highlight);
@@ -474,7 +496,7 @@
   display: inline-block;
   width: var(--orb-idle-size);
   height: var(--orb-idle-size);
-  border-radius: var(--radius-pill);
+  border-radius: 0px;
   background: var(--orb-idle-bg);
   border: 1px solid var(--orb-idle-ring);
   flex-shrink: 0;

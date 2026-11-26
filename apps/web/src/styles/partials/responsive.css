@@ -74,16 +74,16 @@
 .chat-root .chat-bubble-human {
   background: var(--studio-outgoing);
   color: var(--studio-outgoing-ink);
-  border: 0;
-  border-radius: var(--studio-message-radius) 6px var(--studio-message-radius) var(--studio-message-radius);
+  border: 1px solid var(--accent-purple);
+  border-radius: 0px;
 }
 
 .chat-root .chat-prose-assistant.role-orchestrator {
   background: var(--studio-message);
   color: var(--ink-primary);
-  border: 0;
-  border-radius: 6px var(--studio-message-radius) var(--studio-message-radius) var(--studio-message-radius);
-  box-shadow: none;
+  border: 1px solid var(--border-hairline);
+  border-radius: 0px;
+  box-shadow: inset 2px 0 0 var(--accent-purple);
 }
 
 .chat-root .pc-card {

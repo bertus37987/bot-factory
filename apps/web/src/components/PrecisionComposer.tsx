@@ -1,5 +1,5 @@
 import type { GitDiffResponse, ProjectRecord } from "@bot-factory/shared";
-import { Box, Check, ChevronDown, FileText, FolderGit2, Image as ImageIcon, Plus, X } from "lucide-react";
+import { Box, FileText, Image as ImageIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useId, type JSX } from "react";
 import type { ComposerAttachment } from "../browser/types";
 import type { ProviderSummary } from "../client/useBotFactory";
@@ -7,6 +7,11 @@ import {
   AutonomyBarsIcon,
   BrowserPaneIcon,
   DiffBranchIcon,
+  PixelCheckIcon as Check,
+  PixelChevronDownIcon as ChevronDown,
+  PixelCloseIcon as X,
+  PixelFolderIcon as FolderGit2,
+  PixelPlusIcon as Plus,
   SendArrowIcon,
   SlashKeyIcon,
 } from "./BotFactoryIcons";
@@ -138,11 +143,11 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
     <svg className="pc-provider-logo" width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={`${label} provider`}>
       <defs>
         <linearGradient id={gradientId} x1="4" y1="4" x2="20" y2="20">
-          <stop offset="0" stopColor="var(--accent-orange)" />
-          <stop offset="1" stopColor="var(--status-active-ink)" />
+          <stop offset="0" stopColor="var(--accent-purple)" />
+          <stop offset="1" stopColor="var(--accent-purple-ink)" />
         </linearGradient>
       </defs>
-      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="var(--bg-surface-subtle)" stroke="var(--border-strong)" />
+      <rect x="1.5" y="1.5" width="21" height="21" rx="0" fill="var(--bg-surface-subtle)" stroke="var(--border-strong)" />
       {mark}
     </svg>
   );
@@ -186,15 +191,13 @@ function formatComposerSubmission(text: string, attachments?: ComposerAttachment
 
 function ContextRingGauge({ percent, tooltip }: { percent: number; tooltip?: string }): JSX.Element {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-  const r = 6;
-  const c = 2 * Math.PI * r;
-  const offset = c - (clamped / 100) * c;
-  const strokeColor =
+  const filledBars = Math.max(0, Math.min(4, Math.ceil((clamped / 100) * 4)));
+  const activeFill =
     clamped >= 85
-      ? "var(--accent-orange, #D95D22)"
+      ? "var(--status-danger-ink, #fb7185)"
       : clamped >= 65
-        ? "var(--status-warning-ink, #8A530B)"
-        : "var(--ink-primary, #171717)";
+        ? "var(--status-warning-ink, #fbbf24)"
+        : "var(--accent-purple-ink, #c4b5fd)";
 
   return (
     <span
@@ -203,20 +206,28 @@ function ContextRingGauge({ percent, tooltip }: { percent: number; tooltip?: str
       title={tooltip ?? `L1 Memory & Context budget: ${clamped}%`}
       aria-label={tooltip ?? `Context usage ${clamped}%`}
     >
-      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-        <circle cx="8" cy="8" r={r} fill="none" stroke="var(--border-hairline, #E5E5E7)" strokeWidth="2" />
-        <circle
-          cx="8"
-          cy="8"
-          r={r}
+      <svg width="14" height="14" viewBox="0 0 14 14" shapeRendering="crispEdges" aria-hidden="true">
+        <rect
+          x="0"
+          y="0"
+          width="14"
+          height="14"
           fill="none"
-          stroke={strokeColor}
-          strokeWidth="2"
-          strokeDasharray={c}
-          strokeDashoffset={offset}
-          strokeLinecap="round"
-          transform="rotate(-90 8 8)"
+          stroke="currentColor"
+          strokeOpacity="0.45"
+          strokeWidth="1"
         />
+        {[0, 1, 2, 3].map((idx) => (
+          <rect
+            key={idx}
+            x={2 + idx * 3}
+            y={idx === 0 ? 8 : idx === 1 ? 6 : idx === 2 ? 4 : 2}
+            width="2"
+            height={idx === 0 ? 4 : idx === 1 ? 6 : idx === 2 ? 8 : 10}
+            fill={idx < filledBars ? activeFill : "currentColor"}
+            fillOpacity={idx < filledBars ? 1 : 0.22}
+          />
+        ))}
       </svg>
       <span>{clamped}%</span>
     </span>
@@ -292,6 +303,10 @@ export function PrecisionComposer({
     if (!el) return;
     if (manualHeight !== null) {
       el.style.height = `${manualHeight}px`;
+      return;
+    }
+    if (text.length === 0) {
+      el.style.height = "";
       return;
     }
     el.style.height = "auto";

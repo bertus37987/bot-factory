@@ -268,18 +268,18 @@
 }
 
 .pc-send {
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+  border-radius: 0px;
   background: var(--action-primary-bg);
   color: var(--action-primary-fg);
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid transparent;
+  border: 1px solid var(--accent-purple-border);
   cursor: pointer;
   flex: 0 0 auto;
-  transition: background var(--duration-fast) var(--ease-out-quiet);
+  transition: background var(--duration-fast) var(--ease-out-quiet), box-shadow var(--duration-fast) var(--ease-out-quiet);
 }
 
 .pc-send:hover:not(:disabled) {
@@ -466,7 +466,8 @@
 }
 
 .pc-mode-dot.steer {
-  background: #d97706;
+  background: var(--accent-purple-hover);
+  box-shadow: var(--glow-purple-xs);
 }
 
 .pc-strip-sep {

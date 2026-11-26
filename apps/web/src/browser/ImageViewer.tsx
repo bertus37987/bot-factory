@@ -220,7 +220,7 @@ export function ImageViewer({
 
       if (opts?.highlightRect) {
         ctx.save();
-        ctx.strokeStyle = "#D95D22";
+        ctx.strokeStyle = "#7C3AED";
         ctx.lineWidth = Math.max(3, lineWidth * 1.2);
         ctx.strokeRect(
           opts.highlightRect.x * baseW,
@@ -236,7 +236,7 @@ export function ImageViewer({
         const py = opts.highlightPin.y * baseH;
         const r = Math.max(8, Math.round(Math.min(baseW, baseH) * 0.018));
         ctx.save();
-        ctx.fillStyle = "#D95D22";
+        ctx.fillStyle = "#7C3AED";
         ctx.strokeStyle = "#FFFFFF";
         ctx.lineWidth = Math.max(2, Math.round(r * 0.28));
         ctx.beginPath();
@@ -624,7 +624,7 @@ export function ImageViewer({
               if (ann.anchor.kind !== "image") return null;
               const isFocused = focusAnnotationId === ann.id;
               const isApproved = ann.status === "approved";
-              const markerColor = isApproved ? "#165E3D" : "#D95D22";
+              const markerColor = isApproved ? "#165E3D" : "#7C3AED";
 
               if (ann.anchor.pin) {
                 return (

@@ -1,18 +1,20 @@
 import type { ReactNode } from "react";
 
 /* --------------------------------------------------------------------------
- * Bot-Factory Harness — Handcrafted Icon Set ("Monochrome Ink")
- * Minimalist geometric 1.5px-stroke SVG icons for the Light-Mode harness.
- * Every glyph: stroke="currentColor", round caps/joins, no fills unless the
- * mark itself is a focal ink dot. No cartoon robots, no emojis.
+ * Bot-Factory Harness — Omarchy Pixel Icon Set (16x16 Integer Pixel Grid)
+ * Every glyph is constructed from integer-aligned <rect> pixels rendered
+ * with shape-rendering="crispEdges" and fill="currentColor".
+ * Zero smooth curves, zero rounded strokes, zero emojis, zero external CDNs.
  * ------------------------------------------------------------------------ */
 
 export interface BotFactoryIconProps {
   size?: number;
   className?: string;
+  strokeWidth?: number;
+  "aria-hidden"?: boolean | "true" | "false";
 }
 
-function IconFrame({
+function PixelFrame({
   size = 16,
   className,
   children,
@@ -21,13 +23,10 @@ function IconFrame({
     <svg
       width={size}
       height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.5}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      shapeRendering="crispEdges"
+      className={className ? `bf-pixel-icon ${className}` : "bf-pixel-icon"}
       aria-hidden="true"
       focusable="false"
     >
@@ -36,118 +35,197 @@ function IconFrame({
   );
 }
 
-/** Top-left rail #1 — architectural rounded aperture frame + focal ink dot. */
+/** Top-left rail #1 — Omarchy pixel terminal window `[>_]` for Main Agent. */
 export function AgentChatApertureIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
-      <circle cx="12" cy="12" r="4.6" />
-      <path d="M14.4 9.6 L17.8 6.2" />
-      <path d="M14.4 14.4 L17.8 17.8" />
-      <path d="M9.6 14.4 L6.2 17.8" />
-      <path d="M9.6 9.6 L6.2 6.2" />
-      <circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* Outer sharp terminal border */}
+      <rect x="1" y="2" width="14" height="1" />
+      <rect x="1" y="13" width="14" height="1" />
+      <rect x="1" y="3" width="1" height="10" />
+      <rect x="14" y="3" width="1" height="10" />
+      {/* Prompt chevron > */}
+      <rect x="4" y="5" width="1" height="1" />
+      <rect x="5" y="6" width="1" height="1" />
+      <rect x="6" y="7" width="1" height="2" />
+      <rect x="5" y="9" width="1" height="1" />
+      <rect x="4" y="10" width="1" height="1" />
+      {/* Pixel cursor block _ */}
+      <rect x="8" y="9" width="4" height="2" />
+    </PixelFrame>
   );
 }
 
-/** Top-left rail #2 — precision 3-node factory hex-lattice with conduits. */
+/** Top-left rail #2 — 3-node pixel bot swarm lattice for Engineering Teams. */
 export function BotsLatticeIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M10.9 8.7 L7.6 14.5" />
-      <path d="M13.1 8.7 L16.4 14.5" />
-      <path d="M8.1 16.9 L15.9 16.9" />
-      <path d="M12 4.2 L14 5.35 L14 7.65 L12 8.8 L10 7.65 L10 5.35 Z" />
-      <path d="M6 14.6 L8 15.75 L8 18.05 L6 19.2 L4 18.05 L4 15.75 Z" />
-      <path d="M18 14.6 L20 15.75 L20 18.05 L18 19.2 L16 18.05 L16 15.75 Z" />
-      <circle cx="12" cy="6.5" r="0.9" fill="currentColor" stroke="none" />
-      <circle cx="6" cy="16.9" r="0.9" fill="currentColor" stroke="none" />
-      <circle cx="18" cy="16.9" r="0.9" fill="currentColor" stroke="none" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* Top commander node */}
+      <rect x="6" y="1" width="4" height="4" />
+      {/* Conduits */}
+      <rect x="7" y="5" width="2" height="3" />
+      <rect x="3" y="7" width="10" height="1" />
+      <rect x="3" y="8" width="1" height="3" />
+      <rect x="12" y="8" width="1" height="3" />
+      {/* Bottom worker nodes */}
+      <rect x="1" y="11" width="5" height="4" />
+      <rect x="10" y="11" width="5" height="4" />
+      {/* Pixel eye cutouts via opacity strips */}
+      <rect x="7" y="2" width="2" height="1" opacity="0.25" />
+      <rect x="3" y="12" width="1" height="1" opacity="0.25" />
+      <rect x="12" y="12" width="1" height="1" opacity="0.25" />
+    </PixelFrame>
   );
 }
 
-/** Split-pane browser frame with subtle address bar line. */
+/** Split-pane pixel browser frame with address bar + split divider. */
 export function BrowserPaneIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <rect x="3" y="4.5" width="18" height="15" rx="3" />
-      <path d="M3.5 9.25 H20.5" />
-      <path d="M6.2 6.85 H10.6" />
-      <path d="M13.4 9.5 V19.5" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="1" y="2" width="14" height="1" />
+      <rect x="1" y="13" width="14" height="1" />
+      <rect x="1" y="3" width="1" height="10" />
+      <rect x="14" y="3" width="1" height="10" />
+      {/* Top chrome divider */}
+      <rect x="2" y="5" width="12" height="1" />
+      {/* Window pixel controls */}
+      <rect x="3" y="3" width="1" height="1" />
+      <rect x="5" y="3" width="1" height="1" />
+      <rect x="8" y="3" width="4" height="1" opacity="0.6" />
+      {/* Vertical split */}
+      <rect x="9" y="6" width="1" height="7" />
+      <rect x="4" y="8" width="3" height="1" opacity="0.65" />
+      <rect x="4" y="10" width="3" height="1" opacity="0.65" />
+    </PixelFrame>
   );
 }
 
-
-/** Search — aperture loupe with the factory focal dot. */
+/** Pixel search loupe for Quick Jump (Ctrl+K). */
 export function SearchApertureIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <circle cx="10.8" cy="10.8" r="5.8" />
-      <path d="M15.3 15.3 L20 20" />
-      <path d="M8.2 10.8 H13.4" />
-      <circle cx="10.8" cy="10.8" r="1" fill="currentColor" stroke="none" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="4" y="2" width="5" height="1" />
+      <rect x="3" y="3" width="1" height="1" />
+      <rect x="9" y="3" width="1" height="1" />
+      <rect x="2" y="4" width="1" height="5" />
+      <rect x="10" y="4" width="1" height="5" />
+      <rect x="3" y="9" width="1" height="1" />
+      <rect x="9" y="9" width="1" height="1" />
+      <rect x="4" y="10" width="5" height="1" />
+      {/* Focal pixel */}
+      <rect x="6" y="6" width="1" height="1" />
+      {/* Stepped pixel handle */}
+      <rect x="10" y="10" width="2" height="2" />
+      <rect x="11" y="11" width="2" height="2" />
+      <rect x="12" y="12" width="2" height="2" />
+    </PixelFrame>
   );
 }
 
-/** Escalation inbox — quiet tray with one rising signal. */
+/** Pixel escalation inbox tray with rising beacon pixel. */
 export function InboxSignalIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M4.5 13.2 L7 7.2 H17 L19.5 13.2 V17.5 C19.5 18.3 18.8 19 18 19 H6 C5.2 19 4.5 18.3 4.5 17.5 Z" />
-      <path d="M4.5 13.2 H9.2 C9.7 14.8 10.7 15.5 12 15.5 C13.3 15.5 14.3 14.8 14.8 13.2 H19.5" />
-      <path d="M12 3.8 V6" />
-      <circle cx="12" cy="3.8" r="0.9" fill="currentColor" stroke="none" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* Rising signal */}
+      <rect x="7" y="1" width="2" height="2" />
+      <rect x="7" y="4" width="2" height="3" opacity="0.7" />
+      {/* Tray */}
+      <rect x="2" y="6" width="3" height="1" />
+      <rect x="11" y="6" width="3" height="1" />
+      <rect x="1" y="7" width="1" height="7" />
+      <rect x="14" y="7" width="1" height="7" />
+      <rect x="1" y="13" width="14" height="1" />
+      {/* Tray lip */}
+      <rect x="2" y="9" width="4" height="1" />
+      <rect x="10" y="9" width="4" height="1" />
+      <rect x="5" y="10" width="1" height="1" />
+      <rect x="10" y="10" width="1" height="1" />
+      <rect x="6" y="11" width="4" height="1" />
+    </PixelFrame>
   );
 }
 
-/** Memory studio — layered core crystal. */
+/** Memory Studio — pixel memory chip / diamond core. */
 export function MemoryCoreIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M12 3.8 L17.8 7.1 V13.8 L12 17.1 L6.2 13.8 V7.1 Z" />
-      <path d="M12 7.1 L15 8.8 V12.2 L12 13.9 L9 12.2 V8.8 Z" />
-      <path d="M8 18.2 H16" />
-      <circle cx="12" cy="10.5" r="0.9" fill="currentColor" stroke="none" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* Pins top/bottom */}
+      <rect x="5" y="1" width="1" height="2" />
+      <rect x="10" y="1" width="1" height="2" />
+      <rect x="5" y="13" width="1" height="2" />
+      <rect x="10" y="13" width="1" height="2" />
+      {/* Pins left/right */}
+      <rect x="1" y="5" width="2" height="1" />
+      <rect x="1" y="10" width="2" height="1" />
+      <rect x="13" y="5" width="2" height="1" />
+      <rect x="13" y="10" width="2" height="1" />
+      {/* Outer chip package */}
+      <rect x="3" y="3" width="10" height="1" />
+      <rect x="3" y="12" width="10" height="1" />
+      <rect x="3" y="4" width="1" height="8" />
+      <rect x="12" y="4" width="1" height="8" />
+      {/* Inner core die */}
+      <rect x="6" y="6" width="4" height="4" />
+    </PixelFrame>
   );
 }
 
-/** Settings — compact factory cog around a control bolt. */
+/** Settings — crisp 8-tooth pixel cog. */
 export function SettingsFactoryIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M12 3.8 L14.2 5.1 L16.9 4.9 L18.1 7.4 L20.2 8.9 L19.4 11.5 L20.2 14.1 L18.1 15.6 L16.9 18.1 L14.2 17.9 L12 19.2 L9.8 17.9 L7.1 18.1 L5.9 15.6 L3.8 14.1 L4.6 11.5 L3.8 8.9 L5.9 7.4 L7.1 4.9 L9.8 5.1 Z" />
-      <circle cx="12" cy="11.5" r="3" />
-      <path d="M12 9.5 V13.5" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* Cardinal teeth */}
+      <rect x="7" y="1" width="2" height="2" />
+      <rect x="7" y="13" width="2" height="2" />
+      <rect x="1" y="7" width="2" height="2" />
+      <rect x="13" y="7" width="2" height="2" />
+      {/* Diagonal teeth */}
+      <rect x="3" y="3" width="2" height="2" />
+      <rect x="11" y="3" width="2" height="2" />
+      <rect x="3" y="11" width="2" height="2" />
+      <rect x="11" y="11" width="2" height="2" />
+      {/* Gear ring */}
+      <rect x="5" y="3" width="6" height="2" />
+      <rect x="5" y="11" width="6" height="2" />
+      <rect x="3" y="5" width="2" height="6" />
+      <rect x="11" y="5" width="2" height="6" />
+      {/* Center bolt */}
+      <rect x="7" y="7" width="2" height="2" />
+    </PixelFrame>
   );
 }
 
-/** Theme — quiet eclipse, used for both directions of the theme toggle. */
+/** Theme toggle — Omarchy pixel half-contrast square. */
 export function ThemeEclipseIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <circle cx="12" cy="12" r="7" />
-      <path d="M12 5 A7 7 0 0 1 12 19 Z" fill="currentColor" stroke="none" opacity="0.82" />
-      <path d="M12 5 A7 7 0 0 0 12 19" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="2" y="2" width="12" height="1" />
+      <rect x="2" y="13" width="12" height="1" />
+      <rect x="2" y="3" width="1" height="10" />
+      <rect x="13" y="3" width="1" height="10" />
+      {/* Filled right half */}
+      <rect x="8" y="3" width="5" height="10" />
+      {/* Dithered seam pixels */}
+      <rect x="6" y="4" width="1" height="1" opacity="0.5" />
+      <rect x="6" y="7" width="1" height="1" opacity="0.5" />
+      <rect x="6" y="10" width="1" height="1" opacity="0.5" />
+    </PixelFrame>
   );
 }
 
-/** Bear-paw control mark for the retractable bot-control tab. */
+/** Pixel bear-paw control mark for the retractable bot-control tab. */
 export function BearPawControlIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M8.1 13.4 C8.1 10.9 9.7 9.1 12 9.1 C14.3 9.1 15.9 10.9 15.9 13.4 C15.9 16 14.2 18.1 12 18.1 C9.8 18.1 8.1 16 8.1 13.4 Z" />
-      <circle cx="7.4" cy="8" r="1.4" />
-      <circle cx="12" cy="6.3" r="1.4" />
-      <circle cx="16.6" cy="8" r="1.4" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* 3 toe pads */}
+      <rect x="2" y="4" width="3" height="3" />
+      <rect x="6" y="2" width="4" height="3" />
+      <rect x="11" y="4" width="3" height="3" />
+      {/* Main palm pad */}
+      <rect x="4" y="7" width="8" height="2" />
+      <rect x="3" y="9" width="10" height="4" />
+      <rect x="5" y="13" width="6" height="2" />
+    </PixelFrame>
   );
 }
 
@@ -158,203 +236,325 @@ export interface AutonomyBarsIconProps extends BotFactoryIconProps {
 }
 
 /**
- * Bot-Factory signature autonomy readout — 3 vertical bars.
- * spec = dashed outlines · low = 1 ink bar · medium = 2 lit bars · high = 3.
+ * Pixel signal-bar autonomy readout — 3 crisp stepped pixel columns.
+ * spec = hollow pixel frames · low = 1 bar · medium = 2 bars · high = 3 bars.
  */
 export function AutonomyBarsIcon({ level, size, className }: AutonomyBarsIconProps) {
   const bars = [
-    { x: 6.7, y: 13.5, h: 6 },
-    { x: 10.9, y: 9.5, h: 10 },
-    { x: 15.1, y: 5.5, h: 14 },
+    { x: 2, y: 10, h: 4 },
+    { x: 7, y: 6, h: 8 },
+    { x: 12, y: 2, h: 12 },
   ];
   const lit = level === "high" ? 3 : level === "medium" ? 2 : level === "low" ? 1 : 0;
   return (
-    <IconFrame size={size} className={className}>
-      {bars.map((b, i) =>
-        level === "spec" ? (
-          <rect
-            key={i}
-            x={b.x}
-            y={b.y}
-            width={2.2}
-            height={b.h}
-            rx={1.1}
-            strokeDasharray="2.1 1.8"
-          />
-        ) : i < lit ? (
-          <rect
-            key={i}
-            x={b.x}
-            y={b.y}
-            width={2.2}
-            height={b.h}
-            rx={1.1}
-            fill="currentColor"
-            stroke="none"
-          />
-        ) : (
-          <rect
-            key={i}
-            x={b.x}
-            y={b.y}
-            width={2.2}
-            height={b.h}
-            rx={1.1}
-            strokeOpacity={0.42}
-          />
-        ),
-      )}
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {bars.map((b, i) => {
+        if (level === "spec") {
+          return (
+            <g key={i} opacity="0.85">
+              <rect x={b.x} y={b.y} width="3" height="1" />
+              <rect x={b.x} y={b.y + b.h - 1} width="3" height="1" />
+              <rect x={b.x} y={b.y} width="1" height={b.h} />
+              <rect x={b.x + 2} y={b.y} width="1" height={b.h} />
+            </g>
+          );
+        }
+        if (i < lit) {
+          return <rect key={i} x={b.x} y={b.y} width="3" height={b.h} />;
+        }
+        return (
+          <g key={i} opacity="0.34">
+            <rect x={b.x} y={b.y} width="3" height={b.h} />
+          </g>
+        );
+      })}
+    </PixelFrame>
   );
 }
 
-/** Slash-command keycap hint. */
+/** Pixel slash-command keycap `[ / ]`. */
 export function SlashKeyIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <rect x="5" y="5" width="14" height="14" rx="3.5" />
-      <path d="M14.2 9.2 L9.8 14.8" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="2" y="2" width="12" height="1" />
+      <rect x="2" y="13" width="12" height="1" />
+      <rect x="2" y="3" width="1" height="10" />
+      <rect x="13" y="3" width="1" height="10" />
+      {/* Pixel diagonal slash */}
+      <rect x="9" y="5" width="2" height="1" />
+      <rect x="8" y="6" width="2" height="2" />
+      <rect x="7" y="8" width="2" height="2" />
+      <rect x="6" y="10" width="2" height="1" />
+    </PixelFrame>
   );
 }
 
-/** Send / steer arrow. */
+/** Pixel send / dispatch upward arrow. */
 export function SendArrowIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M12 19V5 M6 11l6-6 6 6" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="7" y="2" width="2" height="12" />
+      <rect x="6" y="3" width="4" height="1" />
+      <rect x="5" y="4" width="2" height="1" />
+      <rect x="9" y="4" width="2" height="1" />
+      <rect x="4" y="5" width="2" height="1" />
+      <rect x="10" y="5" width="2" height="1" />
+      <rect x="3" y="6" width="2" height="2" />
+      <rect x="11" y="6" width="2" height="2" />
+    </PixelFrame>
   );
 }
 
-/** Quick review — loupe with check verdict. */
+/** Quick review — pixel loupe with pixel check verdict. */
 export function QuickReviewIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <circle cx="10.5" cy="10.5" r="5.5" />
-      <path d="M15 15 L19.5 19.5" />
-      <path d="M8.3 10.4 L9.9 12 L12.9 8.9" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="3" y="2" width="6" height="1" />
+      <rect x="2" y="3" width="1" height="6" />
+      <rect x="9" y="3" width="1" height="6" />
+      <rect x="3" y="9" width="6" height="1" />
+      {/* Check inside */}
+      <rect x="4" y="6" width="1" height="1" />
+      <rect x="5" y="7" width="1" height="1" />
+      <rect x="6" y="6" width="1" height="1" />
+      <rect x="7" y="5" width="1" height="1" />
+      {/* Handle */}
+      <rect x="10" y="10" width="2" height="2" />
+      <rect x="12" y="12" width="2" height="2" />
+    </PixelFrame>
   );
 }
 
-/** Diff / worktree branch divergence. */
+/** Pixel git diff / branch divergence icon. */
 export function DiffBranchIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <circle cx="6.5" cy="5.5" r="2" />
-      <circle cx="6.5" cy="18.5" r="2" />
-      <circle cx="17.6" cy="16.4" r="2.1" />
-      <path d="M6.5 7.5 V16.5" />
-      <path d="M6.5 10.2 C6.5 13.4 8.7 14.9 11.8 15.4 L15.4 16" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* Left trunk nodes */}
+      <rect x="2" y="2" width="3" height="3" />
+      <rect x="3" y="5" width="1" height="6" />
+      <rect x="2" y="11" width="3" height="3" />
+      {/* Branch spur to right node */}
+      <rect x="4" y="7" width="4" height="1" />
+      <rect x="8" y="8" width="1" height="3" />
+      <rect x="9" y="10" width="2" height="1" />
+      <rect x="11" y="9" width="3" height="3" />
+    </PixelFrame>
   );
 }
 
-/** Left rail / sidebar visibility toggle. */
+/** Pixel left sidebar toggle icon. */
 export function SidebarToggleIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
-      <path d="M9.6 4.5 V19.5" />
-      <path d="M6.1 8.2 H7.5" />
-      <path d="M6.1 11 H7.5" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="1" y="2" width="14" height="1" />
+      <rect x="1" y="13" width="14" height="1" />
+      <rect x="1" y="3" width="1" height="10" />
+      <rect x="14" y="3" width="1" height="10" />
+      <rect x="5" y="3" width="1" height="10" />
+      <rect x="3" y="5" width="1" height="1" />
+      <rect x="3" y="7" width="1" height="1" />
+      <rect x="3" y="9" width="1" height="1" />
+    </PixelFrame>
   );
 }
 
-/* Shared "folder tab" chrome for the artifact tab family. */
-const TAB_CHROME =
-  "M5.5 5.5 L9.8 5.5 L11.3 7 L18.5 7 C19.3 7 20 7.7 20 8.5 L20 17.5 C20 18.3 19.3 19 18.5 19 L5.5 19 C4.7 19 4 18.3 4 17.5 L4 7 C4 6.2 4.7 5.5 5.5 5.5 Z";
+/** Shared pixel folder-tab chrome for artifact tabs. */
+function PixelTabChrome() {
+  return (
+    <>
+      <rect x="1" y="2" width="6" height="1" />
+      <rect x="7" y="3" width="1" height="1" />
+      <rect x="8" y="4" width="7" height="1" />
+      <rect x="1" y="3" width="1" height="11" />
+      <rect x="14" y="5" width="1" height="9" />
+      <rect x="1" y="13" width="14" height="1" />
+    </>
+  );
+}
 
-/** Code artifact tab. */
+/** Code artifact tab (`<>`). */
 export function CodeTabIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d={TAB_CHROME} />
-      <path d="M10 10.8 L8.2 12.7 L10 14.6" />
-      <path d="M14 10.8 L15.8 12.7 L14 14.6" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <PixelTabChrome />
+      <rect x="5" y="7" width="1" height="1" />
+      <rect x="4" y="8" width="1" height="2" />
+      <rect x="5" y="10" width="1" height="1" />
+      <rect x="10" y="7" width="1" height="1" />
+      <rect x="11" y="8" width="1" height="2" />
+      <rect x="10" y="10" width="1" height="1" />
+      <rect x="7" y="8" width="2" height="2" opacity="0.6" />
+    </PixelFrame>
   );
 }
 
 /** Markdown / document artifact tab. */
 export function DocTabIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d={TAB_CHROME} />
-      <path d="M8.2 10.6 H15.8" />
-      <path d="M8.2 13 H15.8" />
-      <path d="M8.2 15.4 H12.8" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <PixelTabChrome />
+      <rect x="4" y="7" width="8" height="1" />
+      <rect x="4" y="9" width="8" height="1" />
+      <rect x="4" y="11" width="5" height="1" />
+    </PixelFrame>
   );
 }
 
 /** Image artifact tab. */
 export function ImageTabIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d={TAB_CHROME} />
-      <circle cx="9.4" cy="10.4" r="1.2" />
-      <path d="M6.8 16.4 L10.1 12.9 L12 14.7 L14.2 12.6 L17.4 16" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <PixelTabChrome />
+      <rect x="4" y="6" width="2" height="2" />
+      <rect x="4" y="11" width="8" height="1" />
+      <rect x="5" y="10" width="3" height="1" />
+      <rect x="6" y="9" width="1" height="1" />
+      <rect x="9" y="9" width="3" height="2" />
+      <rect x="10" y="8" width="1" height="1" />
+    </PixelFrame>
   );
 }
 
-/** 3D model artifact tab — isometric cube. */
+/** 3D model artifact tab — pixel cube. */
 export function Cube3DTabIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d={TAB_CHROME} />
-      <path d="M12 9.2 L15.5 11.1 V15 L12 16.9 L8.5 15 V11.1 Z" />
-      <path d="M8.5 11.1 L12 13 L15.5 11.1" />
-      <path d="M12 13 V16.9" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <PixelTabChrome />
+      <rect x="6" y="6" width="4" height="1" />
+      <rect x="5" y="7" width="6" height="1" />
+      <rect x="5" y="8" width="1" height="3" />
+      <rect x="10" y="8" width="1" height="3" />
+      <rect x="7" y="8" width="2" height="4" />
+      <rect x="6" y="11" width="4" height="1" />
+    </PixelFrame>
   );
 }
 
-/** Web preview artifact tab — globe. */
+/** Web preview artifact tab — pixel globe grid. */
 export function WebTabIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d={TAB_CHROME} />
-      <circle cx="12" cy="13" r="4.7" />
-      <path d="M7.3 13 H16.7" />
-      <path d="M12 8.3 C10.2 10.1 10.2 15.9 12 17.7 C13.8 15.9 13.8 10.1 12 8.3 Z" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <PixelTabChrome />
+      <rect x="5" y="6" width="6" height="1" />
+      <rect x="5" y="11" width="6" height="1" />
+      <rect x="4" y="7" width="1" height="4" />
+      <rect x="11" y="7" width="1" height="4" />
+      <rect x="5" y="8" width="6" height="1" />
+      <rect x="7" y="7" width="2" height="4" />
+    </PixelFrame>
   );
 }
 
 /** "New" / plus tab. */
 export function PlusTabIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d={TAB_CHROME} />
-      <path d="M12 10.2 V15.8" />
-      <path d="M9.2 13 H14.8" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <PixelTabChrome />
+      <rect x="7" y="6" width="2" height="6" />
+      <rect x="5" y="8" width="6" height="2" />
+    </PixelFrame>
   );
 }
 
-/** Expand pane outward (both diagonal corners). */
+/** Expand pane outward (pixel corner arrows). */
 export function ExpandPaneIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M13.5 4.5 H19.5 V10.5" />
-      <path d="M19.5 4.5 L12.3 11.7" />
-      <path d="M10.5 19.5 H4.5 V13.5" />
-      <path d="M4.5 19.5 L11.7 12.3" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      {/* Top-right arrow */}
+      <rect x="9" y="2" width="5" height="1" />
+      <rect x="13" y="3" width="1" height="4" />
+      <rect x="11" y="4" width="1" height="1" />
+      <rect x="10" y="5" width="1" height="1" />
+      <rect x="9" y="6" width="1" height="1" />
+      {/* Bottom-left arrow */}
+      <rect x="2" y="9" width="1" height="4" />
+      <rect x="2" y="13" width="5" height="1" />
+      <rect x="4" y="11" width="1" height="1" />
+      <rect x="5" y="10" width="1" height="1" />
+      <rect x="6" y="9" width="1" height="1" />
+    </PixelFrame>
   );
 }
 
 /** Annotation pin / pinned comment marker. */
 export function PinCommentIcon({ size, className }: BotFactoryIconProps) {
   return (
-    <IconFrame size={size} className={className}>
-      <path d="M12 3.8 C8.7 3.8 6.2 6.3 6.2 9.5 C6.2 13.3 10.4 17.3 12 18.8 C13.6 17.3 17.8 13.3 17.8 9.5 C17.8 6.3 15.3 3.8 12 3.8 Z" />
-      <circle cx="12" cy="9.4" r="1.9" />
-      <path d="M12 18.8 L12 20.4" />
-    </IconFrame>
+    <PixelFrame size={size} className={className}>
+      <rect x="5" y="2" width="6" height="1" />
+      <rect x="4" y="3" width="8" height="5" />
+      <rect x="5" y="8" width="6" height="2" />
+      <rect x="6" y="10" width="4" height="2" />
+      <rect x="7" y="12" width="2" height="3" />
+      <rect x="7" y="4" width="2" height="2" opacity="0.25" />
+    </PixelFrame>
+  );
+}
+
+/** Pixel plus icon for composer & chrome actions. */
+export function PixelPlusIcon({ size, className }: BotFactoryIconProps) {
+  return (
+    <PixelFrame size={size} className={className}>
+      <rect x="7" y="3" width="2" height="10" />
+      <rect x="3" y="7" width="10" height="2" />
+    </PixelFrame>
+  );
+}
+
+/** Pixel chevron-down icon for selectors. */
+export function PixelChevronDownIcon({ size, className }: BotFactoryIconProps) {
+  return (
+    <PixelFrame size={size} className={className}>
+      <rect x="3" y="5" width="2" height="2" />
+      <rect x="5" y="7" width="2" height="2" />
+      <rect x="7" y="9" width="2" height="2" />
+      <rect x="9" y="7" width="2" height="2" />
+      <rect x="11" y="5" width="2" height="2" />
+    </PixelFrame>
+  );
+}
+
+/** Pixel folder-git icon for project selector. */
+export function PixelFolderIcon({ size, className }: BotFactoryIconProps) {
+  return (
+    <PixelFrame size={size} className={className}>
+      <rect x="1" y="3" width="5" height="1" />
+      <rect x="6" y="4" width="1" height="1" />
+      <rect x="7" y="5" width="8" height="1" />
+      <rect x="1" y="4" width="1" height="9" />
+      <rect x="14" y="6" width="1" height="7" />
+      <rect x="1" y="12" width="14" height="1" />
+      <rect x="5" y="8" width="6" height="1" opacity="0.65" />
+    </PixelFrame>
+  );
+}
+
+/** Pixel checkmark icon for selected options. */
+export function PixelCheckIcon({ size, className }: BotFactoryIconProps) {
+  return (
+    <PixelFrame size={size} className={className}>
+      <rect x="2" y="8" width="2" height="2" />
+      <rect x="4" y="10" width="2" height="2" />
+      <rect x="6" y="10" width="2" height="2" />
+      <rect x="8" y="8" width="2" height="2" />
+      <rect x="10" y="6" width="2" height="2" />
+      <rect x="12" y="4" width="2" height="2" />
+    </PixelFrame>
+  );
+}
+
+/** Pixel close X icon. */
+export function PixelCloseIcon({ size, className }: BotFactoryIconProps) {
+  return (
+    <PixelFrame size={size} className={className}>
+      <rect x="3" y="3" width="2" height="2" />
+      <rect x="5" y="5" width="2" height="2" />
+      <rect x="7" y="7" width="2" height="2" />
+      <rect x="9" y="9" width="2" height="2" />
+      <rect x="11" y="11" width="2" height="2" />
+      <rect x="11" y="3" width="2" height="2" />
+      <rect x="9" y="5" width="2" height="2" />
+      <rect x="5" y="9" width="2" height="2" />
+      <rect x="3" y="11" width="2" height="2" />
+    </PixelFrame>
   );
 }

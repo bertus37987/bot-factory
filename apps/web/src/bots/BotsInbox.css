@@ -50,7 +50,7 @@
   min-height: 43px;
   padding: 5px 10px;
   border: var(--hairline);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--bots-panel);
   color: var(--ink-primary);
   text-align: left;
@@ -105,15 +105,15 @@
   padding: 7px;
   background: var(--bots-panel);
   border: 1px solid var(--border-strong);
-  border-radius: 13px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-modal);
   animation: bots-team-reveal 120ms ease-out;
 }
 
 [data-theme="vanta"] .bots-team-pop {
-  background: rgba(12, 12, 16, 0.94);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(7, 6, 13, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .bots-team-pop input {
@@ -122,7 +122,7 @@
   color: var(--ink-primary);
   background: var(--bg-canvas);
   border: var(--hairline);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .bots-team-pop [role="listbox"] {
@@ -141,7 +141,7 @@
   align-items: center;
   gap: 9px;
   padding: 5px 8px;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
 }
 
 .bots-team-pop [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--bots-selected); }
@@ -159,16 +159,16 @@
 .bots-center-shell .bcs-root .bcs-bubble.bot {
   background: var(--bots-chat);
   color: var(--ink-primary);
-  border: 0;
-  border-radius: 6px 18px 18px 18px;
-  box-shadow: none;
+  border: 1px solid var(--border-hairline);
+  border-radius: 0px;
+  box-shadow: inset 2px 0 0 var(--border-strong);
 }
 
 .bots-center-shell .bcs-root .bcs-bubble.human {
   background: var(--bots-user);
   color: var(--bots-user-ink);
-  border: 0;
-  border-radius: 18px 6px 18px 18px;
+  border: 1px solid var(--accent-purple);
+  border-radius: 0px;
 }
 
 .bots-center-shell .bcs-root .bcs-msg-eyebrow {
@@ -181,7 +181,7 @@
 .bots-center-shell .bcs-msg-time { color: var(--ink-secondary); }
 .bots-center-shell .bots-continuation { margin-top: -9px; }
 .bots-center-shell .bots-continuation.side-left { padding-inline-start: 42px; }
-.bots-center-shell .bots-continuation .bcs-bubble { border-radius: 16px; }
+.bots-center-shell .bots-continuation .bcs-bubble { border-radius: 0px; }
 .bots-center-shell .pc-card { border-radius: var(--studio-composer-radius); }
 
 .bots-compose-destination {
