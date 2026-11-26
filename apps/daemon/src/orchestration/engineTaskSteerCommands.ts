@@ -145,6 +145,7 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
         repoPath: project.repoPath,
         agentId: bot.id,
         taskId: task.id,
+        worktreesDir: ctx.runtimeCfg.worktreesDir,
       });
       bot = {
         ...bot,
@@ -185,7 +186,7 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
     } catch (err) {
       if (recreatedWorktree) {
         try {
-          removeBotWorktree(project.repoPath, recreatedWorktree.worktreePath);
+          void removeBotWorktree(project.repoPath, recreatedWorktree.worktreePath).catch(() => {});
         } catch {
           // Best-effort cleanup
         }

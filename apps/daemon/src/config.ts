@@ -28,6 +28,7 @@ export interface LoadedRuntimeConfig {
   pluginsDir: string;
   stagingDir: string;
   backupsDir: string;
+  worktreesDir?: string;
   secrets: Record<string, string>;
   sessionToken: string;
 }
@@ -47,6 +48,7 @@ export interface ResolvedHubConfigInspection {
   pluginsDir: string;
   stagingDir: string;
   backupsDir: string;
+  worktreesDir?: string;
 }
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -248,9 +250,9 @@ function buildInlineDefaultHubConfig(
         baseUrl: "https://api.mistral.ai/v1",
         apiKeyEnv: "MISTRAL_API_KEY",
         models: {
-          "mistral-large-4": { id: "mistral-large-4", capabilities: ["reasoning", "planning", "review", "coding"], tier: "flagship" },
-          "glm-5.3": { id: "glm-5.3", capabilities: ["coding", "docs", "general"], tier: "balanced" },
-          "glm-5.3-flash": { id: "glm-5.3-flash", capabilities: ["fast", "sidekick", "dreaming", "search", "triage"], tier: "fast" },
+          "mistral-large-latest": { id: "mistral-large-latest", capabilities: ["reasoning", "planning", "review", "coding"], tier: "flagship" },
+          "codestral-latest": { id: "codestral-latest", capabilities: ["coding", "docs", "general"], tier: "balanced" },
+          "mistral-small-latest": { id: "mistral-small-latest", capabilities: ["fast", "sidekick", "dreaming", "search", "triage"], tier: "fast" },
         },
       },
       "google-antigravity": {
@@ -259,8 +261,8 @@ function buildInlineDefaultHubConfig(
         baseUrl: "https://generativelanguage.googleapis.com/v1beta",
         apiKeyEnv: "GEMINI_API_KEY",
         models: {
-          "gemini-4-hydrogen": { id: "gemini-4-hydrogen", capabilities: ["multimodal", "vision", "review", "long_context", "coding"], tier: "flagship" },
-          "gemini-4-neon": { id: "gemini-4-neon", capabilities: ["multimodal", "vision", "reasoning", "architecture", "review"], tier: "flagship" },
+          "gemini-2.5-flash": { id: "gemini-2.5-flash", capabilities: ["multimodal", "vision", "review", "long_context", "coding"], tier: "balanced" },
+          "gemini-2.5-pro": { id: "gemini-2.5-pro", capabilities: ["multimodal", "vision", "reasoning", "architecture", "review"], tier: "flagship" },
         },
       },
       "devin-acp": {
@@ -268,7 +270,7 @@ function buildInlineDefaultHubConfig(
         command: "devin",
         args: ["acp"],
         models: {
-          "swe-2-max": { id: "swe-2-max", capabilities: ["coding_deep", "refactor", "debug", "autonomous_slice"], tier: "flagship" },
+          "swe-1.5": { id: "swe-1.5", capabilities: ["coding_deep", "refactor", "debug", "autonomous_slice"], tier: "flagship" },
         },
       },
     },
@@ -277,15 +279,15 @@ function buildInlineDefaultHubConfig(
       allowPerProjectOverride: true,
       allowPerTaskOverride: true,
       defaultsByIntent: {
-        meta_orchestrator: { provider: "mistral-hosted", model: "mistral-large-4" },
-        project_manager: { provider: "mistral-hosted", model: "mistral-large-4" },
-        coding_deep: { provider: "devin-acp", model: "swe-2-max" },
-        coding_parallel: { provider: "mistral-hosted", model: "glm-5.3" },
-        multimodal_review: { provider: "google-antigravity", model: "gemini-4-neon" },
-        vision_fix: { provider: "google-antigravity", model: "gemini-4-hydrogen" },
-        sidekick: { provider: "mistral-hosted", model: "glm-5.3-flash" },
-        memory_dreaming: { provider: "mistral-hosted", model: "glm-5.3-flash" },
-        verifier_default: { provider: "google-antigravity", model: "gemini-4-hydrogen" },
+        meta_orchestrator: { provider: "mistral-hosted", model: "mistral-large-latest" },
+        project_manager: { provider: "mistral-hosted", model: "mistral-large-latest" },
+        coding_deep: { provider: "devin-acp", model: "swe-1.5" },
+        coding_parallel: { provider: "mistral-hosted", model: "codestral-latest" },
+        multimodal_review: { provider: "google-antigravity", model: "gemini-2.5-pro" },
+        vision_fix: { provider: "google-antigravity", model: "gemini-2.5-flash" },
+        sidekick: { provider: "mistral-hosted", model: "mistral-small-latest" },
+        memory_dreaming: { provider: "mistral-hosted", model: "mistral-small-latest" },
+        verifier_default: { provider: "google-antigravity", model: "gemini-2.5-flash" },
       },
       crossFamilyVerification: true,
     },
@@ -372,6 +374,14 @@ export function resolveHubConfigInspection(overrides?: {
   const secretsPath = explicitRoot
     ? join(resolvedSystemDir, "secrets.env")
     : expandHome(parsed.hub.secretsEnvPath);
+  const rawWorktreesDir = process.env.BOT_FACTORY_WORKTREES_DIR?.trim() || undefined;
+  let worktreesDir: string | undefined;
+  if (rawWorktreesDir) {
+    if (rawWorktreesDir.includes("\0") || rawWorktreesDir.startsWith("\\\\") || rawWorktreesDir.startsWith("//")) {
+      throw new Error("invalid_boot_config: unsafe BOT_FACTORY_WORKTREES_DIR");
+    }
+    worktreesDir = expandHome(rawWorktreesDir);
+  }
 
   if (explicitRoot) {
     parsed.hub.rootDir = rootDir;
@@ -397,6 +407,7 @@ export function resolveHubConfigInspection(overrides?: {
     pluginsDir: join(resolvedSystemDir, "plugins"),
     stagingDir: join(resolvedSystemDir, "staging"),
     backupsDir: join(resolvedSystemDir, "backups"),
+    ...(worktreesDir ? { worktreesDir } : {}),
   };
 }
 
@@ -417,6 +428,7 @@ export function loadHubConfig(overrides?: {
     resolved.pluginsDir,
     resolved.stagingDir,
     resolved.backupsDir,
+    ...(resolved.worktreesDir ? [resolved.worktreesDir] : []),
   ]) {
     mkdirSync(dir, { recursive: true });
   }
@@ -462,6 +474,7 @@ export function loadHubConfig(overrides?: {
     pluginsDir: resolved.pluginsDir,
     stagingDir: resolved.stagingDir,
     backupsDir: resolved.backupsDir,
+    ...(resolved.worktreesDir ? { worktreesDir: resolved.worktreesDir } : {}),
     secrets,
     sessionToken,
   };

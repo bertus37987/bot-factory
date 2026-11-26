@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 import { buildSafeSpawnCommand } from "./winSpawn";
-import { killPosixProcessGroupSync, processGroupSpawnOptions } from "./processTree";
+import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "./processTree";
 import type {
   AgentRuntime,
   AutonomyLevel,
@@ -503,6 +503,9 @@ export class CliStreamRuntime implements AgentRuntime {
       spawnOpts.windowsVerbatimArguments = true;
     }
     const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
+    attachManagedProcess(proc, `cli:${state.adapter}:${state.spec.agentId}`, {
+      exeHint: basename(spawnCmd.argv[0] ?? state.command),
+    });
 
     state.proc = proc;
     state.stderrStarted = true;
@@ -666,6 +669,9 @@ export class CliStreamRuntime implements AgentRuntime {
           spawnOpts.windowsVerbatimArguments = true;
         }
         const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
+        attachManagedProcess(proc, `cli:codex:${state.spec.agentId}`, {
+          exeHint: basename(spawnCmd.argv[0] ?? state.command),
+        });
         state.proc = proc;
         handle.pid = proc.pid ?? null;
 
@@ -1189,7 +1195,6 @@ export class CliStreamRuntime implements AgentRuntime {
     if (markClosed) state.closed = true;
     const proc = state.proc;
     if (!proc) return;
-    const pid = proc.pid;
     try {
       if (proc.stdin && typeof proc.stdin !== "number") {
         proc.stdin.end();
@@ -1198,24 +1203,7 @@ export class CliStreamRuntime implements AgentRuntime {
       // ignore
     }
 
-    if (process.platform === "win32" && pid) {
-      let killed = false;
-      try {
-        const res = Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
-        killed = res.exitCode === 0;
-      } catch {
-        killed = false;
-      }
-      if (!killed) {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // ignore
-        }
-      }
-    } else {
-      killPosixProcessGroupSync(proc);
-    }
+    killProcessTreeSync(proc);
     if (markClosed) state.proc = null;
   }
 

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { z } from "zod";
 import { MemoryKindSchema, newId, type HubConfig } from "@bot-factory/shared";
 import { loadHubConfig, SecretScrubber, type LoadedRuntimeConfig } from "./config";
@@ -15,6 +16,7 @@ import { DaemonServer } from "./rpc/server";
 import { AcpSubprocessRuntime } from "./runtimes/acpSubprocessRuntime";
 import { CliStreamRuntime } from "./runtimes/cliStreamRuntime";
 import { NativeHttpRuntime } from "./runtimes/nativeHttpRuntime";
+import { configureProcessRegistry, sweepOrphanedProcesses } from "./runtimes/processTree";
 import { ModelRouter } from "./runtimes/router";
 
 export interface BotFactoryApp {
@@ -232,6 +234,8 @@ export function startBotFactoryDaemon(overrides?: {
   port?: number;
 }): BotFactoryApp {
   const runtimeCfg = loadHubConfig(overrides);
+  configureProcessRegistry(join(runtimeCfg.systemDir, "tracked-pids.json"));
+  sweepOrphanedProcesses();
   const scrubber = new SecretScrubber(runtimeCfg.secrets, [runtimeCfg.sessionToken]);
   const db = new StateDatabase(runtimeCfg.dbPath);
   const recovery = db.recoverAfterRestart();

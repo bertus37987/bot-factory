@@ -1,12 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 import { isPathStrictlyWithinRoot } from "./nativeHttpRuntime";
 import { buildSafeSpawnCommand } from "./winSpawn";
-import { killPosixProcessGroupSync, processGroupSpawnOptions } from "./processTree";
+import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "./processTree";
 import type {
   AgentRuntime,
   AutonomyLevel,
@@ -680,6 +680,9 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       spawnOpts.windowsVerbatimArguments = true;
     }
     const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
+    attachManagedProcess(proc, `acp:${spec.provider}:${spec.agentId}`, {
+      exeHint: basename(spawnCmd.argv[0] ?? providerCfg.command),
+    });
 
     const state: ActiveAcpProcess = {
       spec,
@@ -1020,7 +1023,6 @@ export class AcpSubprocessRuntime implements AgentRuntime {
 
   private terminateProcessTreeSync(state: ActiveAcpProcess): void {
     state.closed = true;
-    const pid = state.proc.pid;
     try {
       if (state.proc.stdin && typeof state.proc.stdin !== "number") {
         state.proc.stdin.end();
@@ -1029,24 +1031,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       // ignore
     }
 
-    if (process.platform === "win32" && pid) {
-      let killed = false;
-      try {
-        const res = Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
-        killed = res.exitCode === 0;
-      } catch {
-        killed = false;
-      }
-      if (!killed) {
-        try {
-          state.proc.kill("SIGKILL");
-        } catch {
-          // ignore
-        }
-      }
-    } else {
-      killPosixProcessGroupSync(state.proc);
-    }
+    killProcessTreeSync(state.proc);
 
     for (const pending of state.pendingClientRequests.values()) {
       if (pending.timer) clearTimeout(pending.timer);

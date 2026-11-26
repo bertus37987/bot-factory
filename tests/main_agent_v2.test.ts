@@ -468,7 +468,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
       type: "bot.update_model",
       agentId: peer.id,
       provider: "devin-acp",
-      model: "swe-2-max",
+      model: "swe-1.5",
     }) as { agent: { runtimeType: string } };
     expect(acpUpd.agent.runtimeType).toBe("acp_stdio");
 
@@ -1009,7 +1009,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     expect(droid?.runtime).toBe("acp_stdio");
     expect(droid?.command).toBe("droid");
     expect(droid?.args).toEqual(["exec", "-o", "acp"]);
-    expect(droid?.models["gpt-6.1-sol"]?.id).toBe("gpt-6.1-sol");
+    expect(droid?.models["claude-sonnet-4-5"]?.id).toBe("claude-sonnet-4-5");
 
     ws.close();
   });

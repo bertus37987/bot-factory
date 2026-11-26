@@ -602,7 +602,7 @@ process.stdin.on("data", (chunk) => {
       name: "ACP-Perm-Bot",
       scope: "peer",
       provider: "devin-acp",
-      model: "swe-2-max",
+      model: "swe-1.5",
       autonomyLevel: "medium",
     });
 

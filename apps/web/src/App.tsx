@@ -11,15 +11,20 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ArtifactEntry } from "@bot-factory/shared";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import type { AgentRecord, ArtifactEntry } from "@bot-factory/shared";
 import { BotsTab, type BotsSubView } from "./bots/BotsTab";
 import { TeamSwitcher } from "./bots/TeamSwitcher";
 import { BrowserWorkspaceShell } from "./browser/BrowserWorkspaceShell";
 import { InAppBrowser, type BrowserTab, type BrowserTabKind } from "./browser/InAppBrowser";
 import type { AttachmentDestination, BrowserDockMode, ComposerAttachment } from "./browser/types";
 import { ChatTab } from "./chat/ChatTab";
-import { useBotFactory } from "./client/useBotFactory";
+import {
+  useBotFactory,
+  useChatStreaming,
+  useIsChatStreaming,
+  type StreamingStore,
+} from "./client/useBotFactory";
 import { AuthUnlockGate, HydrationShell } from "./AuthGate";
 import { DestinationRail } from "./DestinationRail";
 import { AgentProfile } from "./components/AgentProfile";
@@ -61,6 +66,39 @@ const MemoryL1Studio = lazy(() =>
 
 if (typeof document !== "undefined") {
   document.documentElement.dataset.theme = readStoredTheme();
+}
+
+function MainAgentHeaderProfile({
+  streamingStore,
+  metaAgentStatus,
+  model,
+}: {
+  streamingStore: StreamingStore;
+  metaAgentStatus?: AgentRecord["status"];
+  model?: string;
+}) {
+  const streaming = useIsChatStreaming(streamingStore);
+  const status = streaming ? "working" : metaAgentStatus;
+  return (
+    <AgentProfile
+      name="Main Agent"
+      role="orchestrator"
+      job="Orchestrator"
+      status={status}
+      model={model}
+      seed="main-agent"
+    />
+  );
+}
+
+function ChatWorldPane({
+  streamingStore,
+  ...chatProps
+}: Omit<ComponentProps<typeof ChatTab>, "streamingText" | "streamingThought"> & {
+  streamingStore: StreamingStore;
+}) {
+  const { text, thought } = useChatStreaming(streamingStore);
+  return <ChatTab {...chatProps} streamingText={text} streamingThought={thought} />;
 }
 
 export function App() {
@@ -682,11 +720,12 @@ export function App() {
   );
 
   const activeBotMeta = activeAgent ? resolveBotRole(activeAgent) : null;
-  const mainStatus = bf.streamingChatText || bf.streamingChatThought ? "working" : metaAgent?.status;
   const mainProfile = (
-    <AgentProfile name="Main Agent" role="orchestrator" job="Orchestrator" status={mainStatus}
+    <MainAgentHeaderProfile
+      streamingStore={bf.streamingStore}
+      metaAgentStatus={metaAgent?.status}
       model={effectiveChatTarget ? `${effectiveChatTarget.provider}/${effectiveChatTarget.model}` : undefined}
-      seed="main-agent" />
+    />
   );
 
   if (bf.authRequired) {
@@ -1183,128 +1222,127 @@ export function App() {
           </header>
 
           <main className="world-container">
-            <div
-              className={`world-pane ${world === "chat" ? "" : "hidden"}`.trim()}
-            >
-              <ChatTab
-                messages={bf.chatMessages}
-                cards={bf.chatCards}
-                streamingText={bf.streamingChatText}
-                streamingThought={bf.streamingChatThought}
-                projects={bf.projects}
-                activeProject={activeProject}
-                tasksByProject={bf.tasksByProject}
-                quietStatus={bf.quietStatus}
-                activeModelLabel={
-                  effectiveChatTarget
-                    ? `${effectiveChatTarget.provider}/${effectiveChatTarget.model}`
-                    : "mistral-hosted/mistral-large-latest"
-                }
-                providers={bf.providers}
-                selectedTarget={effectiveChatTarget}
-                onSelectTarget={handleSelectTarget}
-                contextPercent={contextBudget?.percent}
-                contextTooltip={contextBudget?.tooltip}
-                gitDiff={activeGitDiff}
-                effort={effort}
-                autonomy={autonomy}
-                onChangeEffort={setEffort}
-                onChangeAutonomy={setAutonomy}
-                attachments={composerAttachmentsByTarget[chatTargetKey] ?? []}
-                onRemoveAttachment={(id) => removeComposerAttachment(chatTargetKey, id)}
-                onClearAttachments={(sent) => clearSentAttachments(chatTargetKey, sent)}
-                draft={chatDraftsByKey[chatTargetKey] ?? ""}
-                onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [chatTargetKey]: text }))}
-                onSelectProject={setSelectedProjectId}
-                onSendChat={async (text) => {
-                  await bf.sendCommand({
-                    type: "chat.send",
-                    text,
-                    projectId: activeProject?.id,
-                    reasoningEffort: effort,
-                    autonomyLevel: autonomy,
-                  });
-                }}
-                onOpenNewProjectModal={() => setProjectModalOpen(true)}
-                onOpenProjectPreview={(projectId, artifactPath) => {
-                  setSelectedProjectId(projectId);
-                  const path = artifactPath ?? "plans/roadmap.md";
-                  const kind: BrowserTabKind =
-                    path.endsWith(".glb") || path.endsWith(".gltf")
-                      ? "model_3d"
-                      : /\.(png|jpg|jpeg|svg|webp)$/i.test(path)
-                        ? "image"
-                        : "doc";
-                  openBrowserTab({
-                    projectId,
-                    kind,
-                    target: path,
-                    label: path.split("/").pop() ?? path,
-                  });
-                }}
-                onOpenDiffInBrowser={openDiffInBrowser}
-                onOpenBrowser={toggleBrowserSidebar}
-                onSwitchToBots={(projectId) => {
-                  if (projectId) setSelectedProjectId(projectId);
-                  setBotsSubView("chat_group");
-                  setWorld("bots");
-                  exitBrowserFullscreen();
-                }}
-                onOpenMemoryStudio={() => {
-                  setMemoryStudioOpen(true);
-                  void bf.fetchMemoryStudio(activeProject?.id).catch(() => {});
-                }}
-                onMergeTask={async (projectId, taskId) => {
-                  await bf.sendCommand({
-                    type: "task.merge",
-                    projectId,
-                    taskId,
-                    strategy: "squash",
-                  });
-                  pushToast("Task squash-merge queued for main", "success");
-                }}
-              />
-            </div>
-
-
-            <div
-              className={`world-pane ${world === "bots" ? "" : "hidden"}`.trim()}
-            >
-              <BotsTab
-                isVisible={botsVisible}
-                projects={bf.projects}
-                activeProject={activeProject}
-                agents={bf.agents}
-                metaAgentId={metaAgent?.id ?? null}
-                providers={bf.providers}
-                tasks={activeTasks}
-                goals={activeGoals}
-                timelinesByAgent={bf.timelinesByAgent}
-                streamingBotTextByAgent={bf.streamingBotTextByAgent}
-                streamingBotThoughtByAgent={bf.streamingBotThoughtByAgent}
-                artifacts={activeArtifacts}
-                debates={activeDebates}
-                debateMessagesByDebate={bf.debateMessagesByDebate}
-                verifications={activeVerifications}
-                checkpoints={activeCheckpoints}
-                gitDiff={activeGitDiff}
-                activeSubView={botsSubView}
-                conversationKey={botsTargetKey}
-                activeAgentId={activeAgent?.id ?? null}
-                selfModProposals={bf.selfModProposals}
-                attachments={composerAttachmentsByTarget[botsTargetKey] ?? []}
-                onRemoveAttachment={(id) => removeComposerAttachment(botsTargetKey, id)}
-                onClearAttachments={(sent) => clearSentAttachments(botsTargetKey, sent)}
-                headerControlsSlot={botsControlsSlot}
-                onSelectSubView={handleSelectSubView}
-                onOpenProjectModal={() => setProjectModalOpen(true)}
-                onOpenBotSpawnModal={() => setBotSpawnModalOpen(true)}
-                onOpenBrowserItem={openBrowserItem}
-                onSendCommand={bf.sendCommand}
-                onFetchCheckpoints={bf.fetchCheckpoints}
-                onNotifyError={(msg) => pushToast(msg, "error")}
-              />
-            </div>
+            {world === "chat" ? (
+              <div className="world-pane">
+                <ChatWorldPane
+                  streamingStore={bf.streamingStore}
+                  messages={bf.chatMessages}
+                  cards={bf.chatCards}
+                  projects={bf.projects}
+                  activeProject={activeProject}
+                  tasksByProject={bf.tasksByProject}
+                  quietStatus={bf.quietStatus}
+                  activeModelLabel={
+                    effectiveChatTarget
+                      ? `${effectiveChatTarget.provider}/${effectiveChatTarget.model}`
+                      : "mistral-hosted/mistral-large-latest"
+                  }
+                  providers={bf.providers}
+                  selectedTarget={effectiveChatTarget}
+                  onSelectTarget={handleSelectTarget}
+                  contextPercent={contextBudget?.percent}
+                  contextTooltip={contextBudget?.tooltip}
+                  gitDiff={activeGitDiff}
+                  effort={effort}
+                  autonomy={autonomy}
+                  onChangeEffort={setEffort}
+                  onChangeAutonomy={setAutonomy}
+                  attachments={composerAttachmentsByTarget[chatTargetKey] ?? []}
+                  onRemoveAttachment={(id) => removeComposerAttachment(chatTargetKey, id)}
+                  onClearAttachments={(sent) => clearSentAttachments(chatTargetKey, sent)}
+                  draft={chatDraftsByKey[chatTargetKey] ?? ""}
+                  onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [chatTargetKey]: text }))}
+                  onSelectProject={setSelectedProjectId}
+                  onSendChat={async (text) => {
+                    await bf.sendCommand({
+                      type: "chat.send",
+                      text,
+                      projectId: activeProject?.id,
+                      reasoningEffort: effort,
+                      autonomyLevel: autonomy,
+                    });
+                  }}
+                  onOpenNewProjectModal={() => setProjectModalOpen(true)}
+                  onOpenProjectPreview={(projectId, artifactPath) => {
+                    setSelectedProjectId(projectId);
+                    const path = artifactPath ?? "plans/roadmap.md";
+                    const kind: BrowserTabKind =
+                      path.endsWith(".glb") || path.endsWith(".gltf")
+                        ? "model_3d"
+                        : /\.(png|jpg|jpeg|svg|webp)$/i.test(path)
+                          ? "image"
+                          : "doc";
+                    openBrowserTab({
+                      projectId,
+                      kind,
+                      target: path,
+                      label: path.split("/").pop() ?? path,
+                    });
+                  }}
+                  onOpenDiffInBrowser={openDiffInBrowser}
+                  onOpenBrowser={toggleBrowserSidebar}
+                  onSwitchToBots={(projectId) => {
+                    if (projectId) setSelectedProjectId(projectId);
+                    setBotsSubView("chat_group");
+                    setWorld("bots");
+                    exitBrowserFullscreen();
+                  }}
+                  onOpenMemoryStudio={() => {
+                    setMemoryStudioOpen(true);
+                    void bf.fetchMemoryStudio(activeProject?.id).catch(() => {});
+                  }}
+                  onMergeTask={async (projectId, taskId) => {
+                    await bf.sendCommand({
+                      type: "task.merge",
+                      projectId,
+                      taskId,
+                      strategy: "squash",
+                    });
+                    pushToast("Task squash-merge queued for main", "success");
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="world-pane">
+                <BotsTab
+                  isVisible={botsVisible}
+                  projects={bf.projects}
+                  activeProject={activeProject}
+                  agents={bf.agents}
+                  metaAgentId={metaAgent?.id ?? null}
+                  providers={bf.providers}
+                  tasks={activeTasks}
+                  goals={activeGoals}
+                  timelinesByAgent={bf.timelinesByAgent}
+                  streamingStore={bf.streamingStore}
+                  artifacts={activeArtifacts}
+                  debates={activeDebates}
+                  debateMessagesByDebate={bf.debateMessagesByDebate}
+                  verifications={activeVerifications}
+                  checkpoints={activeCheckpoints}
+                  lastMergeFailure={bf.lastMergeFailure}
+                  onClearMergeFailure={bf.clearMergeFailure}
+                  gitDiff={activeGitDiff}
+                  activeSubView={botsSubView}
+                  conversationKey={botsTargetKey}
+                  activeAgentId={activeAgent?.id ?? null}
+                  selfModProposals={bf.selfModProposals}
+                  draft={chatDraftsByKey[botsTargetKey] ?? ""}
+                  onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [botsTargetKey]: text }))}
+                  attachments={composerAttachmentsByTarget[botsTargetKey] ?? []}
+                  onRemoveAttachment={(id) => removeComposerAttachment(botsTargetKey, id)}
+                  onClearAttachments={(sent) => clearSentAttachments(botsTargetKey, sent)}
+                  headerControlsSlot={botsControlsSlot}
+                  onSelectSubView={handleSelectSubView}
+                  onOpenProjectModal={() => setProjectModalOpen(true)}
+                  onOpenBotSpawnModal={() => setBotSpawnModalOpen(true)}
+                  onOpenBrowserItem={openBrowserItem}
+                  onSendCommand={bf.sendCommand}
+                  onFetchCheckpoints={bf.fetchCheckpoints}
+                  onNotifyError={(msg) => pushToast(msg, "error")}
+                />
+              </div>
+            )}
           </main>
         </section>
 

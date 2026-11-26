@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
-import type { RpcCommandInput } from "../client/useBotFactory";
+import type { RpcCommandInput, MergeFailureNotice } from "../client/useBotFactory";
 import { BotAvatar, resolveBotRole } from "../components/BotAvatars";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
 
@@ -27,6 +27,8 @@ export interface CheckpointsMergePanelProps {
   tasks: TaskRecord[];
   checkpoints: CheckpointRecord[];
   verifications: VerificationReportRecord[];
+  lastMergeFailure?: MergeFailureNotice | null;
+  onClearMergeFailure?: () => void;
   onRefreshCheckpoints: (projectId: string, agentId?: string) => Promise<CheckpointRecord[]>;
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
   onOpenDiff: (agentId?: string | null) => void;
@@ -52,6 +54,8 @@ export function CheckpointsMergePanel({
   tasks,
   checkpoints,
   verifications,
+  lastMergeFailure,
+  onClearMergeFailure,
   onRefreshCheckpoints,
   onSendCommand,
   onOpenDiff,
@@ -65,6 +69,7 @@ export function CheckpointsMergePanel({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const projectId = project?.id ?? null;
+  const prevSyncedFailureAtRef = useRef<number | null>(null);
 
   useEffect(() => {
     void projectId;
@@ -72,7 +77,25 @@ export function CheckpointsMergePanel({
     setConfirmRollbackId(null);
     setMergeError(null);
     setStatusBanner(null);
+    prevSyncedFailureAtRef.current = null;
   }, [projectId]);
+
+  useEffect(() => {
+    if (lastMergeFailure && projectId && lastMergeFailure.projectId === projectId) {
+      prevSyncedFailureAtRef.current = lastMergeFailure.at;
+      setMergeError({
+        taskId: lastMergeFailure.taskId,
+        message: lastMergeFailure.error,
+        conflicts: lastMergeFailure.conflicts,
+      });
+      setStatusBanner(null);
+      return;
+    }
+    if (!lastMergeFailure && prevSyncedFailureAtRef.current !== null) {
+      prevSyncedFailureAtRef.current = null;
+      setMergeError(null);
+    }
+  }, [lastMergeFailure, projectId]);
 
   const lastAutoFetchKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -126,6 +149,7 @@ export function CheckpointsMergePanel({
     if (busyKey) return;
     setBusyKey(`merge-${task.id}`);
     setMergeError(null);
+    onClearMergeFailure?.();
     setStatusBanner(null);
     try {
       const customMsg = commitMessages[task.id]?.trim();
@@ -218,7 +242,14 @@ export function CheckpointsMergePanel({
               <AlertTriangle size={13} strokeWidth={1.6} />
               <span>Merge Conflict / Error: {mergeError.message}</span>
             </span>
-            <button type="button" className="btn xs ghost" onClick={() => setMergeError(null)}>
+            <button
+              type="button"
+              className="btn xs ghost"
+              onClick={() => {
+                setMergeError(null);
+                onClearMergeFailure?.();
+              }}
+            >
               <X size={12} strokeWidth={1.6} />
             </button>
           </div>

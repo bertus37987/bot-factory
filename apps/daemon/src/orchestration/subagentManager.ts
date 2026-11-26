@@ -14,7 +14,7 @@ import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
 import {
   cleanupSubagentWorktree,
-  computeSubagentWorktreeDiffSummarySync,
+  computeSubagentWorktreeDiffSummary,
   createSubagentWorktree,
   extractAndApplySubagentPatch,
   removeBotWorktree,
@@ -140,13 +140,13 @@ export class SubagentManager {
     return null;
   }
 
-  private resolveDiffStatsForSubagent(subagent: AgentRecord): { filesTouched: string[]; diffStat: string | null } {
+  private async refreshDiffSummaryAsync(subagent: AgentRecord): Promise<{ filesTouched: string[]; diffStat: string | null }> {
     if (subagent.subagentMode === "code" && subagent.worktreePath) {
       const parent = subagent.parentAgentId ? this.db.getAgent(subagent.parentAgentId) : null;
       const project = subagent.projectId ? this.db.getProject(subagent.projectId) : null;
       const parentWt = parent?.worktreePath ?? project?.repoPath ?? "";
       if (parentWt) {
-        const live = computeSubagentWorktreeDiffSummarySync({
+        const live = await computeSubagentWorktreeDiffSummary({
           parentWorktreePath: parentWt,
           childWorktreePath: subagent.worktreePath,
           childBranch: subagent.worktreeBranch,
@@ -156,6 +156,14 @@ export class SubagentManager {
       }
     }
     return this.cachedDiffSummaries.get(subagent.id) ?? { filesTouched: [], diffStat: null };
+  }
+
+  private resolveDiffStatsForSubagent(subagent: AgentRecord): { filesTouched: string[]; diffStat: string | null } {
+    const cached = this.cachedDiffSummaries.get(subagent.id);
+    if (subagent.subagentMode === "code" && subagent.worktreePath && (!cached || subagent.status === "working")) {
+      void this.refreshDiffSummaryAsync(subagent).catch(() => {});
+    }
+    return cached ?? { filesTouched: [], diffStat: null };
   }
 
   private buildEnvelope(subagent: AgentRecord, timedOut: boolean): SubagentResultEnvelope {
@@ -258,6 +266,7 @@ export class SubagentManager {
         projectRoot: project.rootPath,
         parentWorktreePath,
         subagentId,
+        worktreesDir: this.runtimeCfg.worktreesDir,
       });
       worktreePath = createdChildWorktree.worktreePath;
       worktreeBranch = createdChildWorktree.branch;
@@ -426,16 +435,7 @@ export class SubagentManager {
         this.lastTurnErrors.delete(subagent.id);
       }
       if (latestSub.subagentMode === "code" && latestSub.worktreePath) {
-        const parentForDiff = this.db.getAgent(payload.parentAgentId);
-        const parentWt = parentForDiff?.worktreePath ?? project.repoPath;
-        this.cachedDiffSummaries.set(
-          subagent.id,
-          computeSubagentWorktreeDiffSummarySync({
-            parentWorktreePath: parentWt,
-            childWorktreePath: latestSub.worktreePath,
-            childBranch: latestSub.worktreeBranch,
-          }),
-        );
+        await this.refreshDiffSummaryAsync(latestSub);
       }
 
       const parent = this.db.getAgent(payload.parentAgentId);
@@ -556,6 +556,9 @@ export class SubagentManager {
 
     const finalSub = this.db.getAgent(subagentId);
     if (!finalSub) throw new Error("subagent_not_found");
+    if (finalSub.subagentMode === "code" && finalSub.worktreePath) {
+      await this.refreshDiffSummaryAsync(finalSub).catch(() => {});
+    }
     const timedOut = finalSub.status === "working" || (this.pendingTurns.get(subagentId) ?? 0) > 0;
     return this.buildEnvelope(finalSub, timedOut);
   }
@@ -676,7 +679,7 @@ export class SubagentManager {
         });
       } catch {
         try {
-          removeBotWorktree(project.repoPath, subagent.worktreePath);
+          await removeBotWorktree(project.repoPath, subagent.worktreePath);
         } catch {
           // Best-effort child worktree removal (Windows EBUSY safety)
         }
@@ -796,7 +799,7 @@ export class SubagentManager {
         });
       } catch {
         try {
-          removeBotWorktree(project.repoPath, subagent.worktreePath);
+          await removeBotWorktree(project.repoPath, subagent.worktreePath);
         } catch {
           // Best-effort child worktree removal
         }

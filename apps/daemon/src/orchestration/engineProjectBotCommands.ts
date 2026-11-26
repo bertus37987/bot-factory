@@ -7,7 +7,7 @@ import {
   type TaskRecord,
   type TimelineItem,
 } from "@bot-factory/shared";
-import { createBotWorktree, provisionProjectWorkspace, removeBotWorktree } from "../git/worktrees";
+import { createBotWorktree, provisionProjectWorkspace, removeBotWorktree, runGit } from "../git/worktrees";
 import { loadActivePluginBlocks } from "../phase3/selfMod";
 import { expectDefined } from "../utils/assertions";
 import type { EngineOperations } from "./engineContext";
@@ -71,6 +71,7 @@ export function handleProjectCreate(ctx: EngineOperations, cmd: Extract<RpcComma
       name: cmd.name,
       externalRepoPath: cmd.externalRepoPath,
       seedDemoArtifacts: cmd.seedDemoArtifacts ?? true,
+      worktreesDir: ctx.runtimeCfg.worktreesDir,
     });
 
     const projectId = newId("prj");
@@ -243,6 +244,7 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
         repoPath: project.repoPath,
         agentId,
         taskId: cmd.taskId ?? newId("wk"),
+        worktreesDir: ctx.runtimeCfg.worktreesDir,
       });
       worktreePath = wt.worktreePath;
       worktreeBranch = wt.branch;
@@ -322,19 +324,15 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       }));
     } catch (err) {
       if (createdWorktreePath) {
-        try {
-          removeBotWorktree(project.repoPath, createdWorktreePath);
-          if (worktreeBranch && worktreeBranch !== "main" && worktreeBranch !== "master") {
-            Bun.spawnSync(["git", "-c", "core.longpaths=true", "branch", "-D", worktreeBranch], {
-              cwd: project.repoPath,
-              stdin: "ignore",
-              stdout: "ignore",
-              stderr: "ignore",
-            });
-          }
-        } catch {
-          // Best-effort orphan worktree/branch cleanup
-        }
+        void removeBotWorktree(project.repoPath, createdWorktreePath)
+          .then(async () => {
+            if (worktreeBranch && worktreeBranch !== "main" && worktreeBranch !== "master") {
+              await runGit(["branch", "-D", worktreeBranch], project.repoPath, { allowFail: true });
+            }
+          })
+          .catch(() => {
+            // Best-effort orphan worktree/branch cleanup
+          });
       }
       throw err;
     }

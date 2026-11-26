@@ -1,28 +1,222 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  newId,
-  type AgentRecord,
-  type AnnotationRecord,
-  type ArtifactEntry,
-  type CheckpointRecord,
-  type DebateMessageRecord,
-  type DebateRecord,
-  type GitDiffResponse,
-  type HubConfig,
-  type MemoryFactRecord,
-  type PermissionRequestRecord,
-  type ProjectRecord,
-  type QuietStatusProjection,
-  type RepoFileEntry,
-  type RpcCommand,
-  type SelfModProposalRecord,
-  type SubscriptionTopic,
-  type TaskRecord,
-  type TeamGoalRecord,
-  type TimelineItem,
-  type VerificationReportRecord,
-  type WsServerMessage,
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type {
+  AgentRecord,
+  AnnotationRecord,
+  ArtifactEntry,
+  CheckpointRecord,
+  DebateMessageRecord,
+  DebateRecord,
+  GitDiffResponse,
+  HubConfig,
+  MemoryFactRecord,
+  PermissionRequestRecord,
+  ProjectRecord,
+  QuietStatusProjection,
+  RepoFileEntry,
+  RpcCommand,
+  SelfModProposalRecord,
+  SubscriptionTopic,
+  TaskRecord,
+  TeamGoalRecord,
+  TimelineItem,
+  VerificationReportRecord,
+  WsServerMessage,
 } from "@bot-factory/shared";
+
+function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+}
+
+export interface ChatStreamingSnapshot {
+  text: string;
+  thought: string;
+}
+
+export interface BotsStreamingSnapshot {
+  textByAgent: Record<string, string>;
+  thoughtByAgent: Record<string, string>;
+}
+
+export interface StreamingStore {
+  subscribe: (listener: () => void) => () => void;
+  getChatSnapshot: () => ChatStreamingSnapshot;
+  getBotsSnapshot: () => BotsStreamingSnapshot;
+  isChatStreaming: () => boolean;
+}
+
+interface StreamingStoreController {
+  store: StreamingStore;
+  appendChatText: (delta: string) => void;
+  appendChatThought: (delta: string) => void;
+  clearChat: () => void;
+  appendBotText: (agentId: string, delta: string) => void;
+  appendBotThought: (agentId: string, delta: string) => void;
+  clearAgent: (agentId: string) => void;
+  clearAgentThought: (agentId: string) => void;
+  resetAll: () => void;
+  dispose: () => void;
+}
+
+function createStreamingStore(): StreamingStoreController {
+  let chatText = "";
+  let chatThought = "";
+  const botTextByAgent: Record<string, string> = {};
+  const botThoughtByAgent: Record<string, string> = {};
+
+  let chatSnapshot: ChatStreamingSnapshot = { text: "", thought: "" };
+  let botsSnapshot: BotsStreamingSnapshot = { textByAgent: {}, thoughtByAgent: {} };
+  let chatStreaming = false;
+
+  let chatDirty = false;
+  let botsDirty = false;
+  let rafId: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const listeners = new Set<() => void>();
+
+  const cancelScheduled = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+  };
+
+  const emitIfDirty = () => {
+    if (!chatDirty && !botsDirty) return;
+    if (chatDirty) {
+      chatSnapshot = { text: chatText, thought: chatThought };
+      chatStreaming = chatText.length > 0 || chatThought.length > 0;
+      chatDirty = false;
+    }
+    if (botsDirty) {
+      botsSnapshot = {
+        textByAgent: { ...botTextByAgent },
+        thoughtByAgent: { ...botThoughtByAgent },
+      };
+      botsDirty = false;
+    }
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  const scheduleFlush = () => {
+    if (rafId !== null || timeoutId !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        emitIfDirty();
+      });
+    } else {
+      timeoutId = setTimeout(() => {
+        timeoutId = null;
+        emitIfDirty();
+      }, 16);
+    }
+  };
+
+  const flushNow = () => {
+    cancelScheduled();
+    emitIfDirty();
+  };
+
+  return {
+    store: {
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      getChatSnapshot: () => chatSnapshot,
+      getBotsSnapshot: () => botsSnapshot,
+      isChatStreaming: () => chatStreaming,
+    },
+    appendChatText: (delta) => {
+      if (!delta) return;
+      chatText += delta;
+      chatDirty = true;
+      scheduleFlush();
+    },
+    appendChatThought: (delta) => {
+      if (!delta) return;
+      chatThought += delta;
+      chatDirty = true;
+      scheduleFlush();
+    },
+    clearChat: () => {
+      if (chatText || chatThought || chatSnapshot.text || chatSnapshot.thought) {
+        chatText = "";
+        chatThought = "";
+        chatDirty = true;
+      }
+      flushNow();
+    },
+    appendBotText: (agentId, delta) => {
+      if (!delta) return;
+      botTextByAgent[agentId] = (botTextByAgent[agentId] ?? "") + delta;
+      botsDirty = true;
+      scheduleFlush();
+    },
+    appendBotThought: (agentId, delta) => {
+      if (!delta) return;
+      botThoughtByAgent[agentId] = (botThoughtByAgent[agentId] ?? "") + delta;
+      botsDirty = true;
+      scheduleFlush();
+    },
+    clearAgent: (agentId) => {
+      const changed = agentId in botTextByAgent || agentId in botThoughtByAgent;
+      if (changed) {
+        delete botTextByAgent[agentId];
+        delete botThoughtByAgent[agentId];
+        botsDirty = true;
+      }
+      flushNow();
+    },
+    clearAgentThought: (agentId) => {
+      if (agentId in botThoughtByAgent) {
+        delete botThoughtByAgent[agentId];
+        botsDirty = true;
+      }
+      flushNow();
+    },
+    resetAll: () => {
+      const hadChat = Boolean(chatText || chatThought || chatSnapshot.text || chatSnapshot.thought);
+      const hadBots =
+        Object.keys(botTextByAgent).length > 0 ||
+        Object.keys(botThoughtByAgent).length > 0 ||
+        Object.keys(botsSnapshot.textByAgent).length > 0 ||
+        Object.keys(botsSnapshot.thoughtByAgent).length > 0;
+      chatText = "";
+      chatThought = "";
+      for (const key of Object.keys(botTextByAgent)) delete botTextByAgent[key];
+      for (const key of Object.keys(botThoughtByAgent)) delete botThoughtByAgent[key];
+      if (hadChat) chatDirty = true;
+      if (hadBots) botsDirty = true;
+      flushNow();
+    },
+    dispose: () => {
+      cancelScheduled();
+      chatDirty = false;
+      botsDirty = false;
+    },
+  };
+}
+
+export function useChatStreaming(store: StreamingStore): ChatStreamingSnapshot {
+  return useSyncExternalStore(store.subscribe, store.getChatSnapshot, store.getChatSnapshot);
+}
+
+export function useIsChatStreaming(store: StreamingStore): boolean {
+  return useSyncExternalStore(store.subscribe, store.isChatStreaming, store.isChatStreaming);
+}
+
+export function useBotsStreaming(store: StreamingStore): BotsStreamingSnapshot {
+  return useSyncExternalStore(store.subscribe, store.getBotsSnapshot, store.getBotsSnapshot);
+}
 
 export interface ArtifactCardEvent {
   id: string;
@@ -132,10 +326,11 @@ export function useBotFactory() {
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [chatMessages, setChatMessages] = useState<TimelineItem[]>([]);
   const [chatCards, setChatCards] = useState<ArtifactCardEvent[]>([]);
-  const [streamingChatText, setStreamingChatText] = useState("");
-  const [streamingChatThought, setStreamingChatThought] = useState("");
-  const [streamingBotTextByAgent, setStreamingBotTextByAgent] = useState<Record<string, string>>({});
-  const [streamingBotThoughtByAgent, setStreamingBotThoughtByAgent] = useState<Record<string, string>>({});
+  const streamingStoreRef = useRef<StreamingStoreController | null>(null);
+  if (streamingStoreRef.current === null) {
+    streamingStoreRef.current = createStreamingStore();
+  }
+  const streamingController = streamingStoreRef.current;
 
   const [tasksByProject, setTasksByProject] = useState<Record<string, TaskRecord[]>>({});
   const [goalsByProject, setGoalsByProject] = useState<Record<string, TeamGoalRecord[]>>({});
@@ -247,11 +442,20 @@ export function useBotFactory() {
     [sendRaw],
   );
 
+  const clearMergeFailure = useCallback(() => {
+    setLastMergeFailure(null);
+  }, []);
+
   const sendCommand = useCallback(
     <T = unknown>(payload: RpcCommandInput): Promise<T> => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         return Promise.reject(new Error(`Daemon WebSocket disconnected (${payload.type})`));
+      }
+      if (payload.type === "task.merge") {
+        setLastMergeFailure((prev) =>
+          prev && prev.projectId === payload.projectId && prev.taskId === payload.taskId ? null : prev,
+        );
       }
       const commandId = payload.commandId ?? newId("cmd");
       const full = { ...payload, commandId } as RpcCommand;
@@ -469,28 +673,15 @@ export function useBotFactory() {
 
     let connectionGeneration = 0;
     let connectInFlight: Promise<void> | null = null;
+    // Tracks WS transport broadcastSeq per topic (strictly separate from DB events.seq / TimelineItem.seq).
     const lastSeqByTopic = new Map<SubscriptionTopic, number>();
 
     const resetAllStreamingBuffers = () => {
-      setStreamingChatText("");
-      setStreamingChatThought("");
-      setStreamingBotTextByAgent({});
-      setStreamingBotThoughtByAgent({});
+      streamingController.resetAll();
     };
 
     const resetAgentStreamingBuffers = (agentId: string) => {
-      setStreamingBotTextByAgent((prev) => {
-        if (!(agentId in prev)) return prev;
-        const next = { ...prev };
-        delete next[agentId];
-        return next;
-      });
-      setStreamingBotThoughtByAgent((prev) => {
-        if (!(agentId in prev)) return prev;
-        const next = { ...prev };
-        delete next[agentId];
-        return next;
-      });
+      streamingController.clearAgent(agentId);
     };
 
     const connect = (): Promise<void> => {
@@ -607,7 +798,8 @@ export function useBotFactory() {
         }
 
         if (msg.kind === "snapshot") {
-          lastSeqByTopic.set(msg.topic, msg.seq);
+          const prevBroadcastSeq = lastSeqByTopic.get(msg.topic) ?? 0;
+          lastSeqByTopic.set(msg.topic, Math.max(prevBroadcastSeq, msg.seq));
           if (!msg.data || typeof msg.data !== "object") {
             if (msg.topic === "global:status") setHydrated(true);
             return;
@@ -637,8 +829,7 @@ export function useBotFactory() {
             setHydrated(true);
           } else if (msg.topic === "chat:meta") {
             const snap = msg.data as { messages: TimelineItem[]; cards?: ArtifactCardEvent[] };
-            setStreamingChatText("");
-            setStreamingChatThought("");
+            streamingController.clearChat();
             setChatMessages(snap.messages ?? []);
             if (snap.cards) {
               setChatCards(snap.cards);
@@ -651,7 +842,13 @@ export function useBotFactory() {
               agents?: AgentRecord[];
               goals?: TeamGoalRecord[];
             };
-            setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
+            const snapshotTasks = snap.tasks ?? [];
+            setTasksByProject((prev) => ({ ...prev, [projectId]: snapshotTasks }));
+            setLastMergeFailure((prev) => {
+              if (!prev || prev.projectId !== projectId) return prev;
+              const match = snapshotTasks.find((t) => t.id === prev.taskId);
+              return !match || match.status === "merged" ? null : prev;
+            });
             const snapshotAgents = snap.agents;
             if (Array.isArray(snapshotAgents)) {
               setAgents((prev) => {
@@ -808,19 +1005,18 @@ export function useBotFactory() {
             if (msg.eventType === "chat.delta") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
-                setStreamingChatText((prev) => prev + delta.text);
+                streamingController.appendChatText(delta.text);
               }
             } else if (msg.eventType === "chat.thought") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
-                setStreamingChatThought((prev) => prev + delta.text);
+                streamingController.appendChatThought(delta.text);
               }
             } else if (msg.eventType === "chat.message") {
               const item = msg.data as TimelineItem;
               setChatMessages((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]));
               if (item.role === "assistant") {
-                setStreamingChatText("");
-                setStreamingChatThought("");
+                streamingController.clearChat();
               }
             } else if (msg.eventType === "chat.artifact_card") {
               const card = msg.data as ArtifactCardEvent;
@@ -835,6 +1031,11 @@ export function useBotFactory() {
                 const list = prev[projectId] ?? [];
                 return { ...prev, [projectId]: upsertById(list, task, true) };
               });
+              if (msg.eventType === "task.updated" && task.status === "merged") {
+                setLastMergeFailure((prev) =>
+                  prev && prev.projectId === projectId && prev.taskId === task.id ? null : prev,
+                );
+              }
               if (msg.eventType === "task.updated" && activeCodeContextRef.current.projectId === projectId) {
                 scheduleProjectContextRefresh(projectId);
               }
@@ -844,7 +1045,13 @@ export function useBotFactory() {
                 agents?: AgentRecord[];
                 goals?: TeamGoalRecord[];
               };
-              setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
+              const boardTasks = snap.tasks ?? [];
+              setTasksByProject((prev) => ({ ...prev, [projectId]: boardTasks }));
+              setLastMergeFailure((prev) => {
+                if (!prev || prev.projectId !== projectId) return prev;
+                const match = boardTasks.find((t) => t.id === prev.taskId);
+                return !match || match.status === "merged" ? null : prev;
+              });
               const boardAgents = snap.agents;
               if (Array.isArray(boardAgents)) {
                 setAgents((prev) => {
@@ -954,15 +1161,9 @@ export function useBotFactory() {
               const delta = msg.data as { kind?: string; text?: string };
               if (typeof delta?.text === "string") {
                 if (delta.kind === "thought") {
-                  setStreamingBotThoughtByAgent((prev) => ({
-                    ...prev,
-                    [agentId]: (prev[agentId] ?? "") + delta.text,
-                  }));
+                  streamingController.appendBotThought(agentId, delta.text);
                 } else {
-                  setStreamingBotTextByAgent((prev) => ({
-                    ...prev,
-                    [agentId]: (prev[agentId] ?? "") + delta.text,
-                  }));
+                  streamingController.appendBotText(agentId, delta.text);
                 }
               }
             } else if (msg.eventType === "timeline.item") {
@@ -973,25 +1174,9 @@ export function useBotFactory() {
                 return { ...prev, [agentId]: [...list, item] };
               });
               if (item.kind === "message") {
-                setStreamingBotTextByAgent((prev) => {
-                  if (!(agentId in prev)) return prev;
-                  const next = { ...prev };
-                  delete next[agentId];
-                  return next;
-                });
-                setStreamingBotThoughtByAgent((prev) => {
-                  if (!(agentId in prev)) return prev;
-                  const next = { ...prev };
-                  delete next[agentId];
-                  return next;
-                });
+                streamingController.clearAgent(agentId);
               } else if (item.kind === "thought") {
-                setStreamingBotThoughtByAgent((prev) => {
-                  if (!(agentId in prev)) return prev;
-                  const next = { ...prev };
-                  delete next[agentId];
-                  return next;
-                });
+                streamingController.clearAgentThought(agentId);
               } else if (item.kind === "handoff") {
                 const ctx = activeCodeContextRef.current;
                 if (ctx.projectId) {
@@ -1043,6 +1228,7 @@ export function useBotFactory() {
       connectionGeneration += 1;
       reconnectNowRef.current = null;
       codeContextAbortRef.current?.abort();
+      streamingController.dispose();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearHeartbeat();
       for (const timer of contextRefreshTimersRef.current.values()) {
@@ -1056,52 +1242,96 @@ export function useBotFactory() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [scheduleProjectContextRefresh, sendRaw]);
+  }, [scheduleProjectContextRefresh, sendRaw, streamingController]);
 
-  return {
-    connected,
-    hydrated,
-    authRequired,
-    reconnectingAttempt,
-    unlockWithToken,
-    quietStatus,
-    projects,
-    agents,
-    providers,
-    chatMessages,
-    chatCards,
-    streamingChatText,
-    streamingChatThought,
-    streamingBotTextByAgent,
-    streamingBotThoughtByAgent,
-    tasksByProject,
-    goalsByProject,
-    artifactsByProject,
-    annotationsByProject,
-    timelinesByAgent,
-    debatesByProject,
-    debateMessagesByDebate,
-    verificationsByProject,
-    selfModProposals,
-    repoFilesByProject,
-    gitDiffByProject,
-    checkpointsByProject,
-    pendingPermissions,
-    lastMergeFailure,
-    configData,
-    secretsPresence,
-    l1Memory,
-    l2Facts,
-    setActiveCodeContext,
-    refreshProjectCodeContext,
-    fetchConfigAndSecrets,
-    saveSecret,
-    deleteSecret,
-    testProviderConnection,
-    fetchMemoryStudio,
-    fetchCheckpoints,
-    subscribe,
-    unsubscribe,
-    sendCommand,
-  };
+  return useMemo(
+    () => ({
+      connected,
+      hydrated,
+      authRequired,
+      reconnectingAttempt,
+      unlockWithToken,
+      quietStatus,
+      projects,
+      agents,
+      providers,
+      chatMessages,
+      chatCards,
+      streamingStore: streamingController.store,
+      tasksByProject,
+      goalsByProject,
+      artifactsByProject,
+      annotationsByProject,
+      timelinesByAgent,
+      debatesByProject,
+      debateMessagesByDebate,
+      verificationsByProject,
+      selfModProposals,
+      repoFilesByProject,
+      gitDiffByProject,
+      checkpointsByProject,
+      pendingPermissions,
+      lastMergeFailure,
+      clearMergeFailure,
+      configData,
+      secretsPresence,
+      l1Memory,
+      l2Facts,
+      setActiveCodeContext,
+      refreshProjectCodeContext,
+      fetchConfigAndSecrets,
+      saveSecret,
+      deleteSecret,
+      testProviderConnection,
+      fetchMemoryStudio,
+      fetchCheckpoints,
+      subscribe,
+      unsubscribe,
+      sendCommand,
+    }),
+    [
+      connected,
+      hydrated,
+      authRequired,
+      reconnectingAttempt,
+      unlockWithToken,
+      quietStatus,
+      projects,
+      agents,
+      providers,
+      chatMessages,
+      chatCards,
+      streamingController,
+      tasksByProject,
+      goalsByProject,
+      artifactsByProject,
+      annotationsByProject,
+      timelinesByAgent,
+      debatesByProject,
+      debateMessagesByDebate,
+      verificationsByProject,
+      selfModProposals,
+      repoFilesByProject,
+      gitDiffByProject,
+      checkpointsByProject,
+      pendingPermissions,
+      lastMergeFailure,
+      clearMergeFailure,
+      configData,
+      secretsPresence,
+      l1Memory,
+      l2Facts,
+      setActiveCodeContext,
+      refreshProjectCodeContext,
+      fetchConfigAndSecrets,
+      saveSecret,
+      deleteSecret,
+      testProviderConnection,
+      fetchMemoryStudio,
+      fetchCheckpoints,
+      subscribe,
+      unsubscribe,
+      sendCommand,
+    ],
+  );
 }

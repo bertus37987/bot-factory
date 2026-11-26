@@ -386,7 +386,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
       }) as { project: { id: string; rootPath: string } }
     ).project;
 
-    // Spawn author on mistral-hosted/glm-5.3 and inject a private canary message into its session history
+    // Spawn author on mistral-hosted/codestral-latest and inject a private canary message into its session history
     const author = (
       app.engine.executeCommand({
         commandId: "p3_ver_author",
@@ -395,7 +395,7 @@ describe("Phase 3 — Conflict Debates, Independent Verifier & Sandboxed Self-Mo
         name: "Mistral-Author",
         scope: "peer",
         provider: "mistral-hosted",
-        model: "glm-5.3",
+        model: "codestral-latest",
       }) as { agent: { id: string; activeSessionId: string; provider: string } }
     ).agent;
 

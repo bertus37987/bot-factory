@@ -6,6 +6,7 @@ import {
   mergeBotWorktree,
   removeBotWorktree,
   restoreCheckpoint,
+  runGit,
 } from "../git/worktrees";
 import type { EngineOperations } from "./engineContext";
 
@@ -31,15 +32,9 @@ export async function cleanupUnusedWorktreeOnHardStop(ctx: EngineOperations, age
 
     const branch = agent.worktreeBranch;
     try {
-      removeBotWorktree(project.repoPath, agent.worktreePath);
+      await removeBotWorktree(project.repoPath, agent.worktreePath);
       if (branch && branch !== "main" && branch !== "master") {
-        Bun.spawnSync(["git", "-c", "core.longpaths=true", "branch", "-D", branch], {
-          cwd: project.repoPath,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-        });
+        await runGit(["branch", "-D", branch], project.repoPath, { allowFail: true });
       }
       ctx.db.runAtomicWrite(() => {
         const fresh = ctx.db.getAgent(agent.id);

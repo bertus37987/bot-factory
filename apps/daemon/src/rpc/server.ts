@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import {
   RpcCommandSchema,
@@ -24,6 +24,7 @@ import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "..
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
 import { isDisallowedOutboundUrl, isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "../runtimes/processTree";
 import { buildSafeSpawnCommand } from "../runtimes/winSpawn";
 import { expectDefined } from "../utils/assertions";
 
@@ -58,6 +59,50 @@ const SESSION_COOKIE_CONTEXT = "bot-factory-session-v1";
 const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_TOPICS_PER_SOCKET = 64;
+
+const SAFE_PROBE_ENV_KEYS = new Set([
+  "PATH",
+  "PATHEXT",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMDATA",
+  "OS",
+  "PROCESSOR_ARCHITECTURE",
+  "LANG",
+  "LC_ALL",
+  "TERM",
+  "SHELL",
+  "BUN_INSTALL",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "NO_COLOR",
+]);
+
+function buildSafeProbeEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    const upper = k.toUpperCase();
+    if (upper === "BOT_FACTORY_TOKEN") continue;
+    if (SAFE_PROBE_ENV_KEYS.has(upper)) {
+      env[k] = v;
+    }
+  }
+  return env;
+}
 
 async function writeArtifactAtomically(targetPath: string, data: Buffer): Promise<void> {
   await mkdir(dirname(targetPath), { recursive: true });
@@ -903,29 +948,24 @@ export class DaemonServer {
     const spawnCmd = buildSafeSpawnCommand(resolvedPath, ["--version"]);
 
     try {
-      const cleanEnv: Record<string, string | undefined> = {};
-      for (const [k, v] of Object.entries(process.env)) {
-        if (k.toUpperCase() === "BOT_FACTORY_TOKEN") continue;
-        cleanEnv[k] = v;
-      }
       const spawnOpts: Record<string, unknown> = {
-        env: cleanEnv,
+        env: buildSafeProbeEnv(),
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
+        ...processGroupSpawnOptions(),
       };
       if (spawnCmd.windowsVerbatimArguments) {
         spawnOpts.windowsVerbatimArguments = true;
       }
       const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
+      attachManagedProcess(proc, `probe:${basename(resolvedPath)}`, {
+        exeHint: basename(spawnCmd.argv[0] ?? resolvedPath),
+      });
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
-        try {
-          proc.kill();
-        } catch {
-          // ignore
-        }
+        killProcessTreeSync(proc);
       }, 3_000);
 
       const [stdoutText, stderrText, exitCode] = await Promise.all([

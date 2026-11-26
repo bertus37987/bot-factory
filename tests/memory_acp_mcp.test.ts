@@ -294,20 +294,20 @@ describe("4. ModelRouter", () => {
     const codingDeep = router.resolveIntent("coding_deep");
     expect(codingDeep).toEqual({
       provider: "devin-acp",
-      model: "swe-2-max",
+      model: "swe-1.5",
       runtimeKind: "acp_stdio",
-      resolvedModelId: "swe-2-max",
+      resolvedModelId: "swe-1.5",
     });
 
     const dreaming = router.resolveIntent("memory_dreaming");
     expect(dreaming).toEqual({
       provider: "mistral-hosted",
-      model: "glm-5.3-flash",
+      model: "mistral-small-latest",
       runtimeKind: "native_http",
-      resolvedModelId: "glm-5.3-flash",
+      resolvedModelId: "mistral-small-latest",
     });
 
-    // Default verifier_default is google-antigravity/gemini-4-hydrogen; excluding google-antigravity must switch provider
+    // Default verifier_default is google-antigravity/gemini-2.5-flash; excluding google-antigravity must switch provider
     const crossFromGoogle = router.resolveIntent("verifier_default", {
       excludeProvider: "google-antigravity",
     });

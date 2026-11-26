@@ -15,18 +15,18 @@
       "baseUrl": "https://api.mistral.ai/v1",
       "apiKeyEnv": "MISTRAL_API_KEY",
       "models": {
-        "mistral-large-4": {
-          "id": "mistral-large-4",
+        "mistral-large-latest": {
+          "id": "mistral-large-latest",
           "capabilities": ["reasoning", "planning", "review", "coding"],
           "tier": "flagship"
         },
-        "glm-5.3": {
-          "id": "glm-5.3",
+        "codestral-latest": {
+          "id": "codestral-latest",
           "capabilities": ["coding", "docs", "general"],
           "tier": "balanced"
         },
-        "glm-5.3-flash": {
-          "id": "glm-5.3-flash",
+        "mistral-small-latest": {
+          "id": "mistral-small-latest",
           "capabilities": ["fast", "sidekick", "dreaming", "search", "triage"],
           "tier": "fast"
         }
@@ -39,13 +39,13 @@
       "apiKeyEnv": "GEMINI_API_KEY",
       "embeddingModel": "text-embedding-004",
       "models": {
-        "gemini-4-hydrogen": {
-          "id": "gemini-4-hydrogen",
+        "gemini-2.5-flash": {
+          "id": "gemini-2.5-flash",
           "capabilities": ["multimodal", "vision", "review", "long_context", "coding"],
-          "tier": "flagship"
+          "tier": "balanced"
         },
-        "gemini-4-neon": {
-          "id": "gemini-4-neon",
+        "gemini-2.5-pro": {
+          "id": "gemini-2.5-pro",
           "capabilities": ["multimodal", "vision", "reasoning", "architecture", "review"],
           "tier": "flagship"
         }
@@ -58,13 +58,13 @@
       "apiKeyEnv": "OPENAI_API_KEY",
       "embeddingModel": "text-embedding-3-small",
       "models": {
-        "gpt-5.2": {
-          "id": "gpt-5.2",
+        "gpt-4.1": {
+          "id": "gpt-4.1",
           "capabilities": ["reasoning", "planning", "coding", "review", "multimodal"],
           "tier": "flagship"
         },
-        "gpt-5-mini": {
-          "id": "gpt-5-mini",
+        "gpt-4.1-mini": {
+          "id": "gpt-4.1-mini",
           "capabilities": ["fast", "coding", "sidekick", "dreaming", "triage"],
           "tier": "fast"
         }
@@ -76,8 +76,8 @@
       "baseUrl": "https://api.anthropic.com",
       "apiKeyEnv": "ANTHROPIC_API_KEY",
       "models": {
-        "claude-sonnet-4-6": {
-          "id": "claude-sonnet-4-6",
+        "claude-sonnet-4-5": {
+          "id": "claude-sonnet-4-5",
           "capabilities": ["reasoning", "coding", "review", "multimodal", "planning"],
           "tier": "flagship"
         },
@@ -94,8 +94,8 @@
       "baseUrl": "http://127.0.0.1:11434/v1",
       "embeddingModel": "nomic-embed-text",
       "models": {
-        "qwen3-coder": {
-          "id": "qwen3-coder",
+        "qwen2.5-coder:14b": {
+          "id": "qwen2.5-coder:14b",
           "capabilities": ["coding", "local", "refactor"],
           "tier": "balanced"
         }
@@ -106,8 +106,8 @@
       "command": "devin",
       "args": ["acp"],
       "models": {
-        "swe-2-max": {
-          "id": "swe-2-max",
+        "swe-1.5": {
+          "id": "swe-1.5",
           "capabilities": ["coding_deep", "refactor", "debug", "autonomous_slice"],
           "tier": "flagship"
         }
@@ -118,8 +118,8 @@
       "command": "droid",
       "args": ["exec", "-o", "acp"],
       "models": {
-        "gpt-6.1-sol": {
-          "id": "gpt-6.1-sol",
+        "claude-sonnet-4-5": {
+          "id": "claude-sonnet-4-5",
           "capabilities": ["coding_deep", "refactor", "debug", "autonomous_slice"],
           "tier": "flagship"
         }
@@ -130,28 +130,28 @@
       "command": "opencode",
       "args": ["acp"],
       "models": {
-        "mistral-large-4": {
-          "id": "opencode/mistral-large-4",
+        "mistral-large-latest": {
+          "id": "opencode/mistral-large-latest",
           "capabilities": ["reasoning", "planning", "review", "coding"],
           "tier": "flagship"
         },
-        "glm-5.3": {
-          "id": "opencode-go/glm-5.3",
+        "codestral-latest": {
+          "id": "opencode/codestral-latest",
           "capabilities": ["coding", "docs", "general"],
           "tier": "balanced"
         },
-        "glm-5.3-flash": {
-          "id": "opencode-go/glm-5.3-flash",
+        "mistral-small-latest": {
+          "id": "opencode/mistral-small-latest",
           "capabilities": ["fast", "sidekick", "dreaming", "search", "triage"],
           "tier": "fast"
         },
-        "gemini-4-hydrogen": {
-          "id": "google/gemini-4-hydrogen",
+        "gemini-2.5-flash": {
+          "id": "google/gemini-2.5-flash",
           "capabilities": ["multimodal", "vision", "coding", "review"],
-          "tier": "flagship"
+          "tier": "balanced"
         },
-        "gemini-4-neon": {
-          "id": "google/gemini-4-neon",
+        "gemini-2.5-pro": {
+          "id": "google/gemini-2.5-pro",
           "capabilities": ["multimodal", "vision", "reasoning", "architecture"],
           "tier": "flagship"
         }
@@ -163,13 +163,13 @@
       "command": "claude",
       "args": [],
       "models": {
-        "claude-sonnet-4-6": {
-          "id": "claude-sonnet-4-6",
+        "claude-sonnet-4-5": {
+          "id": "claude-sonnet-4-5",
           "capabilities": ["coding_deep", "reasoning", "review", "refactor"],
           "tier": "flagship"
         },
-        "claude-opus-4-6": {
-          "id": "claude-opus-4-6",
+        "claude-opus-4-1": {
+          "id": "claude-opus-4-1",
           "capabilities": ["coding_deep", "architecture", "reasoning", "review"],
           "tier": "flagship"
         }
@@ -181,8 +181,8 @@
       "command": "codex",
       "args": [],
       "models": {
-        "gpt-5-codex": {
-          "id": "gpt-5-codex",
+        "gpt-4.1": {
+          "id": "gpt-4.1",
           "capabilities": ["coding_deep", "debug", "refactor", "autonomous_slice"],
           "tier": "flagship"
         }
@@ -194,15 +194,15 @@
     "allowPerProjectOverride": true,
     "allowPerTaskOverride": true,
     "defaultsByIntent": {
-      "meta_orchestrator": { "provider": "mistral-hosted", "model": "mistral-large-4" },
-      "project_manager": { "provider": "mistral-hosted", "model": "mistral-large-4" },
-      "coding_deep": { "provider": "devin-acp", "model": "swe-2-max" },
-      "coding_parallel": { "provider": "mistral-hosted", "model": "glm-5.3" },
-      "multimodal_review": { "provider": "google-antigravity", "model": "gemini-4-neon" },
-      "vision_fix": { "provider": "google-antigravity", "model": "gemini-4-hydrogen" },
-      "sidekick": { "provider": "mistral-hosted", "model": "glm-5.3-flash" },
-      "memory_dreaming": { "provider": "mistral-hosted", "model": "glm-5.3-flash" },
-      "verifier_default": { "provider": "google-antigravity", "model": "gemini-4-hydrogen" }
+      "meta_orchestrator": { "provider": "mistral-hosted", "model": "mistral-large-latest" },
+      "project_manager": { "provider": "mistral-hosted", "model": "mistral-large-latest" },
+      "coding_deep": { "provider": "devin-acp", "model": "swe-1.5" },
+      "coding_parallel": { "provider": "mistral-hosted", "model": "codestral-latest" },
+      "multimodal_review": { "provider": "google-antigravity", "model": "gemini-2.5-pro" },
+      "vision_fix": { "provider": "google-antigravity", "model": "gemini-2.5-flash" },
+      "sidekick": { "provider": "mistral-hosted", "model": "mistral-small-latest" },
+      "memory_dreaming": { "provider": "mistral-hosted", "model": "mistral-small-latest" },
+      "verifier_default": { "provider": "google-antigravity", "model": "gemini-2.5-flash" }
     },
     "crossFamilyVerification": true
   },

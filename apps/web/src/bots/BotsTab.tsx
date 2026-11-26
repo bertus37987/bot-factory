@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { createPortal } from "react-dom";
-import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
+import type { MergeFailureNotice, ProviderSummary, RpcCommandInput, StreamingStore } from "../client/useBotFactory";
 import {
   PrecisionComposer,
   type AutonomyLevel,
@@ -36,7 +36,7 @@ import {
 } from "../components/PrecisionComposer";
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
-import { BotChatStream } from "./BotChatStream";
+import { BotChatStream, resolveSingleMentionTarget } from "./BotChatStream";
 import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
 import "./BotsInbox.css";
 
@@ -56,18 +56,23 @@ export interface BotsTabProps {
   tasks: TaskRecord[];
   goals: TeamGoalRecord[];
   timelinesByAgent: Record<string, TimelineItem[]>;
-  streamingBotTextByAgent: Record<string, string>;
-  streamingBotThoughtByAgent: Record<string, string>;
+  streamingStore?: StreamingStore;
+  streamingBotTextByAgent?: Record<string, string>;
+  streamingBotThoughtByAgent?: Record<string, string>;
   artifacts: ArtifactEntry[];
   debates: DebateRecord[];
   debateMessagesByDebate: Record<string, DebateMessageRecord[]>;
   verifications: VerificationReportRecord[];
   checkpoints: CheckpointRecord[];
+  lastMergeFailure?: MergeFailureNotice | null;
+  onClearMergeFailure?: () => void;
   gitDiff: GitDiffResponse | null;
   activeSubView: BotsSubView;
   conversationKey: string;
   activeAgentId: string | null;
   selfModProposals: SelfModProposalRecord[];
+  draft?: string;
+  onDraftChange?: (text: string) => void;
   attachments?: ComposerAttachment[];
   onRemoveAttachment?: (id: string) => void;
   onClearAttachments?: (sent: ComposerAttachment[]) => void;
@@ -99,6 +104,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     tasks,
     goals,
     timelinesByAgent,
+    streamingStore,
     streamingBotTextByAgent,
     streamingBotThoughtByAgent,
     artifacts,
@@ -106,11 +112,15 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     debateMessagesByDebate,
     verifications,
     checkpoints,
+    lastMergeFailure,
+    onClearMergeFailure,
     gitDiff,
     activeSubView,
     conversationKey,
     activeAgentId,
     selfModProposals,
+    draft: controlledDraft,
+    onDraftChange: onControlledDraftChange,
     attachments,
     onRemoveAttachment,
     onClearAttachments,
@@ -128,12 +138,20 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
   const [effort, setEffort] = useState<ReasoningEffort>("high");
   const [autonomy, setAutonomy] = useState<AutonomyLevel>("medium");
   const [selectedTarget, setSelectedTarget] = useState<ModelTargetSelection | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [localDrafts, setLocalDrafts] = useState<Record<string, string>>({});
   const [mentions, setMentions] = useState<Record<string, string | null>>({});
   const [sendingByConversation, setSendingByConversation] = useState<Record<string, boolean>>({});
   const mentionPrefix = mentions[conversationKey] ?? null;
   const setMentionPrefix = (name: string | null) =>
     setMentions((prev) => ({ ...prev, [conversationKey]: name }));
+  const currentDraft = controlledDraft ?? localDrafts[conversationKey] ?? "";
+  const handleDraftChange = (text: string) => {
+    if (onControlledDraftChange) {
+      onControlledDraftChange(text);
+    } else {
+      setLocalDrafts((prev) => ({ ...prev, [conversationKey]: text }));
+    }
+  };
   const chatOpen = activeSubView === "chat_group" || activeSubView === "chat_single";
   const [controlTargetId, setControlTargetId] = useState<string | null>(null);
 
@@ -600,6 +618,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             metaAgentId={metaAgentId}
             agents={projectAgents}
             timeline={mergedTimeline}
+            streamingStore={streamingStore}
             streamingBotTextByAgent={streamingBotTextByAgent}
             streamingBotThoughtByAgent={streamingBotThoughtByAgent}
             tasks={tasks}
@@ -685,6 +704,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               tasks={tasks}
               checkpoints={checkpoints}
               verifications={verifications}
+              lastMergeFailure={lastMergeFailure}
+              onClearMergeFailure={onClearMergeFailure}
               onRefreshCheckpoints={onFetchCheckpoints}
               onSendCommand={onSendCommand}
               onOpenDiff={() => openDiff()}
@@ -728,14 +749,45 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
       </div>
 
       {/* Factory Precision Composer targeted at the visible conversation. */}
-      {activeProject && chatOpen && (
-        <div className="bots-composer-wrap">
-          <div className="bots-compose-destination">
-            {activeSubView === "chat_single" && activeAgent
-              ? `Message → ${activeAgent.name}`
+      {activeProject && chatOpen && (() => {
+        const liveGroupDraft = mentionPrefix ? `@${mentionPrefix} ${currentDraft}` : currentDraft;
+        const liveGroupMentionTarget =
+          activeSubView === "chat_group"
+            ? resolveSingleMentionTarget(liveGroupDraft, projectAgents, mentionPrefix)
+            : null;
+        const destinationText =
+          activeSubView === "chat_single" && activeAgent
+            ? `Message → ${activeAgent.name}`
+            : liveGroupMentionTarget
+              ? `Message → ${liveGroupMentionTarget.name}`
               : teamLead
                 ? `Steer Team Lead: ${teamLead.name}`
-                : "No Team Lead to steer"}
+                : "No Team Lead to steer";
+        const targetLabelText =
+          activeSubView === "chat_single" && activeAgent
+            ? `Message → ${activeAgent.name}`
+            : liveGroupMentionTarget
+              ? `Message → ${liveGroupMentionTarget.name}`
+              : teamLead
+                ? `Steer → Team Lead: ${teamLead.name}`
+                : "No Team Lead";
+        const composerPlaceholder =
+          activeSubView === "chat_single" && activeAgent
+            ? `Message ${activeAgent.name} directly… (/ for commands)`
+            : liveGroupMentionTarget
+              ? `Message @${liveGroupMentionTarget.name} directly… (/ for commands)`
+              : mentionPrefix
+                ? `Send steer mentioning @${mentionPrefix}… (/ for commands)`
+                : "Steer the Team Lead… (/ for commands)";
+        const composerDisabled =
+          activeSubView === "chat_single"
+            ? !activeAgent
+            : !teamLead && !liveGroupMentionTarget;
+
+        return (
+        <div className="bots-composer-wrap">
+          <div className="bots-compose-destination">
+            {destinationText}
           </div>
           {mentionPrefix && (
             <div style={{ maxWidth: 704, margin: "0 auto 6px", display: "flex", alignItems: "center", gap: 6 }}>
@@ -753,19 +805,13 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           <PrecisionComposer
             key={conversationKey}
             mode="steer"
-            placeholder={
-              activeSubView === "chat_single" && activeAgent
-                ? `Message ${activeAgent.name} directly… (/ for commands)`
-                : mentionPrefix
-                  ? `Send steer mentioning @${mentionPrefix}… (/ for commands)`
-                  : "Steer the Team Lead… (/ for commands)"
-            }
+            placeholder={composerPlaceholder}
             busy={Boolean(sendingByConversation[conversationKey])}
-            disabled={activeSubView === "chat_single" ? !activeAgent : !teamLead}
+            disabled={composerDisabled}
             activeProject={activeProject}
             projects={projects}
-            draft={drafts[conversationKey] ?? ""}
-            onDraftChange={(text) => setDrafts((prev) => ({ ...prev, [conversationKey]: text }))}
+            draft={currentDraft}
+            onDraftChange={handleDraftChange}
             activeModelLabel={activeModelLabel}
             providers={providers}
             selectedTarget={selectedTarget}
@@ -781,22 +827,23 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             attachments={attachments}
             onRemoveAttachment={onRemoveAttachment}
             onClearAttachments={onClearAttachments}
-            targetLabel={
-              activeSubView === "chat_single" && activeAgent
-                ? `Message → ${activeAgent.name}`
-                : teamLead
-                  ? `Steer → Team Lead: ${teamLead.name}`
-                  : "No Team Lead"
-            }
+            targetLabel={targetLabelText}
             onSubmit={async (msg) => {
               const finalMsg = mentionPrefix ? `@${mentionPrefix} ${msg}` : msg;
+              const groupMentionTarget =
+                activeSubView === "chat_group"
+                  ? resolveSingleMentionTarget(finalMsg, projectAgents, mentionPrefix)
+                  : null;
+              const directTarget =
+                activeSubView === "chat_single" && activeAgent ? activeAgent : groupMentionTarget;
+
               setSendingByConversation((prev) => ({ ...prev, [conversationKey]: true }));
               try {
-                if (activeSubView === "chat_single" && activeAgent) {
+                if (directTarget) {
                   await onSendCommand({
                     type: "bot.message",
                     projectId: activeProject.id,
-                    agentId: activeAgent.id,
+                    agentId: directTarget.id,
                     message: finalMsg,
                     senderRole: "user",
                   });
@@ -817,7 +864,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             onSlashAction={handleSlash}
           />
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

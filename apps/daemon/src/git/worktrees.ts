@@ -11,9 +11,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import {
   newId,
   type ArtifactEntry,
@@ -27,14 +27,67 @@ import { expectDefined } from "../utils/assertions";
 
 // --- Low-level git runners ---
 
-interface GitRunResult {
+export interface GitRunResult {
   code: number;
   stdout: string;
   stderr: string;
 }
 
-function gitEnv(extra?: Record<string, string>): Record<string, string | undefined> {
-  return { ...process.env, GIT_TERMINAL_PROMPT: "0", ...extra };
+const GIT_ENV_ALLOWLIST = [
+  "PATH",
+  "PATHEXT",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "LANG",
+  "LC_ALL",
+  "GIT_AUTHOR_NAME",
+  "GIT_AUTHOR_EMAIL",
+  "GIT_COMMITTER_NAME",
+  "GIT_COMMITTER_EMAIL",
+  "GIT_CONFIG_NOSYSTEM",
+] as const;
+
+const NULL_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+
+/** Build a strict allowlisted environment for git child processes without leaking daemon/provider secrets. */
+export function gitEnv(extra?: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of GIT_ENV_ALLOWLIST) {
+    const val = process.env[key];
+    if (typeof val === "string" && val.length > 0) {
+      env[key] = val;
+    }
+  }
+  env.GIT_TERMINAL_PROMPT = "0";
+  if (extra) {
+    for (const [key, val] of Object.entries(extra)) {
+      if (typeof val === "string") {
+        env[key] = val;
+      }
+    }
+  }
+  return env;
+}
+
+function gitBaseArgs(includeQuotePathFalse = false): string[] {
+  return [
+    "git",
+    "-c",
+    "core.longpaths=true",
+    ...(includeQuotePathFalse ? ["-c", "core.quotePath=false"] : []),
+    "-c",
+    `core.hooksPath=${NULL_HOOKS_PATH}`,
+    "-c",
+    "core.fsmonitor=false",
+  ];
 }
 
 function finishGitResult(result: GitRunResult, args: string[], allowFail?: boolean): GitRunResult {
@@ -51,7 +104,7 @@ function runGitSync(
 ): GitRunResult {
   let proc;
   try {
-    proc = Bun.spawnSync(["git", "-c", "core.longpaths=true", ...args], {
+    proc = Bun.spawnSync([...gitBaseArgs(false), ...args], {
       cwd,
       env: gitEnv(opts?.env),
       stdin: "ignore",
@@ -77,7 +130,7 @@ async function runGitRaw(
 ): Promise<GitRunResult> {
   let proc;
   try {
-    proc = Bun.spawn(["git", "-c", "core.longpaths=true", "-c", "core.quotePath=false", ...args], {
+    proc = Bun.spawn([...gitBaseArgs(true), ...args], {
       cwd,
       env: gitEnv(opts?.env),
       stdin: "ignore",
@@ -97,7 +150,7 @@ async function runGitRaw(
   return finishGitResult(result, args, opts?.allowFail);
 }
 
-async function runGit(
+export async function runGit(
   args: string[],
   cwd: string,
   opts?: { env?: Record<string, string>; allowFail?: boolean },
@@ -130,6 +183,7 @@ export interface ProvisionProjectParams {
   name: string;
   externalRepoPath?: string;
   seedDemoArtifacts?: boolean;
+  worktreesDir?: string;
 }
 
 function expandUserPath(inputPath: string): string {
@@ -207,6 +261,9 @@ export function provisionProjectWorkspace(
   for (const dir of ["plans", "artifacts", "handoffs", "worktrees"]) {
     mkdirSync(join(rootPath, dir), { recursive: true });
   }
+  const effectiveWorktreesRoot = resolveProjectWorktreesRoot(rootPath, params.worktreesDir);
+  mkdirSync(effectiveWorktreesRoot, { recursive: true });
+  scheduleTrashReapOnce(effectiveWorktreesRoot);
 
   let repoPath: string;
   if (validatedExternalRepo) {
@@ -242,6 +299,56 @@ export function provisionProjectWorkspace(
   return { rootPath, repoPath };
 }
 
+export async function provisionProjectWorkspaceAsync(
+  params: ProvisionProjectParams,
+): Promise<{ rootPath: string; repoPath: string }> {
+  let validatedExternalRepo: string | null = null;
+  if (params.externalRepoPath !== undefined && params.externalRepoPath.length > 0) {
+    validatedExternalRepo = validateExternalRepoPath(params.externalRepoPath, params.projectsDir);
+  }
+
+  const rootPath = join(resolve(params.projectsDir), params.slug);
+  for (const dir of ["plans", "artifacts", "handoffs", "worktrees"]) {
+    await mkdir(join(rootPath, dir), { recursive: true });
+  }
+  const effectiveWorktreesRoot = resolveProjectWorktreesRoot(rootPath, params.worktreesDir);
+  await mkdir(effectiveWorktreesRoot, { recursive: true });
+  scheduleTrashReapOnce(effectiveWorktreesRoot);
+
+  let repoPath: string;
+  if (validatedExternalRepo) {
+    repoPath = validatedExternalRepo;
+  } else {
+    repoPath = join(rootPath, "repo");
+    await mkdir(repoPath, { recursive: true });
+    await ensureProjectRepoAsync(repoPath, params.name);
+  }
+
+  const projectJsonPath = join(rootPath, "project.json");
+  if (!existsSync(projectJsonPath)) {
+    const manifest = {
+      version: "1.0",
+      slug: params.slug,
+      name: params.name,
+      createdAt: Date.now(),
+      repoPath,
+      dirs: { plans: "plans", artifacts: "artifacts", handoffs: "handoffs", worktrees: "worktrees" },
+    };
+    await writeFile(projectJsonPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  }
+
+  const memoryPath = join(rootPath, "MEMORY.md");
+  if (!existsSync(memoryPath)) {
+    await writeFile(memoryPath, renderStarterMemory(params.name), "utf8");
+  }
+
+  if (params.seedDemoArtifacts) {
+    seedDemoArtifacts(rootPath, params.name);
+  }
+
+  return { rootPath, repoPath };
+}
+
 function ensureProjectRepo(repoPath: string, name: string): void {
   const inside = runGitSync(["rev-parse", "--is-inside-work-tree"], repoPath, { allowFail: true });
   if (inside.code !== 0) {
@@ -265,6 +372,32 @@ function ensureProjectRepo(repoPath: string, name: string): void {
   if (head.code !== 0) {
     runGitSync(["add", "-A"], repoPath);
     runGitSync(["commit", "-m", "chore: scaffold project repository"], repoPath);
+  }
+}
+
+async function ensureProjectRepoAsync(repoPath: string, name: string): Promise<void> {
+  const inside = await runGit(["rev-parse", "--is-inside-work-tree"], repoPath, { allowFail: true });
+  if (inside.code !== 0) {
+    const init = await runGit(["init", "-b", "main"], repoPath, { allowFail: true });
+    if (init.code !== 0) {
+      await runGit(["init"], repoPath);
+      await runGit(["symbolic-ref", "HEAD", "refs/heads/main"], repoPath);
+    }
+  }
+  await runGit(["config", "core.longpaths", "true"], repoPath);
+  await runGit(["config", "core.autocrlf", "false"], repoPath);
+  await runGit(["config", "user.name", "Bot Factory"], repoPath);
+  await runGit(["config", "user.email", "bot-factory@local"], repoPath);
+  await runGit(["config", "commit.gpgsign", "false"], repoPath);
+
+  const readmePath = join(repoPath, "README.md");
+  if (!existsSync(readmePath)) {
+    await writeFile(readmePath, `# ${name}\n\nManaged by Bot Factory.\n`, "utf8");
+  }
+  const head = await runGit(["rev-parse", "--verify", "HEAD"], repoPath, { allowFail: true });
+  if (head.code !== 0) {
+    await runGit(["add", "-A"], repoPath);
+    await runGit(["commit", "-m", "chore: scaffold project repository"], repoPath);
   }
 }
 
@@ -523,14 +656,130 @@ function subagentBaseRefName(branch: string): string {
   return `refs/bot-factory/subagent-base/${hash}`;
 }
 
+const WINDOWS_REMOVE_BACKOFF_MS = [50, 100, 200, 400, 800, 1500] as const;
+const TRASH_CLEANUP_RETRY_DELAYS_MS = [1000, 3000, 8000] as const;
+const reapedTrashRoots = new Set<string>();
+
+function isWindowsLockErrorMessage(msg: string): boolean {
+  return /permission denied|ebusy|eperm|eacces|enotempty|used by another process|being used by another process/i.test(
+    msg,
+  );
+}
+
+export function resolveProjectWorktreesRoot(projectRoot: string, worktreesDirOverride?: string): string {
+  const overrideRaw = worktreesDirOverride?.trim() || process.env.BOT_FACTORY_WORKTREES_DIR?.trim();
+  if (!overrideRaw) {
+    return join(projectRoot, "worktrees");
+  }
+  if (overrideRaw.includes("\0") || overrideRaw.startsWith("\\\\") || overrideRaw.startsWith("//")) {
+    throw new Error("invalid_worktrees_dir: unsafe_path");
+  }
+  const baseDir = resolve(expandUserPath(overrideRaw));
+  const normalizedProjectRoot = process.platform === "win32" ? resolve(projectRoot).toLowerCase() : resolve(projectRoot);
+  const projectShortId = createHash("sha1").update(normalizedProjectRoot).digest("hex").slice(0, 8);
+  const worktreesRoot = join(baseDir, projectShortId);
+  if (!isPathStrictlyWithinRoot(baseDir, worktreesRoot).ok) {
+    throw new Error("invalid_worktrees_dir: boundary_check_failed");
+  }
+  return worktreesRoot;
+}
+
+export async function reapWorktreeTrashDir(trashRoot: string): Promise<void> {
+  if (!trashRoot || !existsSync(trashRoot)) return;
+  let entries;
+  try {
+    entries = await readdir(trashRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const target = join(trashRoot, entry.name);
+    try {
+      await rm(target, { recursive: true, force: true });
+    } catch {
+      // Best-effort trash cleanup; locked entries will be retried later
+    }
+  }
+  try {
+    const remaining = await readdir(trashRoot);
+    if (remaining.length === 0) {
+      await rmdir(trashRoot);
+    }
+  } catch {
+    // Best-effort empty .trash removal
+  }
+}
+
+export async function reapAllWorktreeTrash(projectsDir: string, worktreesDir?: string): Promise<void> {
+  const targets: string[] = [];
+  if (projectsDir && existsSync(projectsDir)) {
+    try {
+      const projects = await readdir(projectsDir, { withFileTypes: true });
+      for (const entry of projects) {
+        if (entry.isDirectory()) {
+          targets.push(join(projectsDir, entry.name, "worktrees", ".trash"));
+        }
+      }
+    } catch {
+      // Ignore unreadable projectsDir
+    }
+  }
+  const overrideRaw = worktreesDir?.trim() || process.env.BOT_FACTORY_WORKTREES_DIR?.trim();
+  if (overrideRaw && !overrideRaw.includes("\0") && !overrideRaw.startsWith("\\\\") && !overrideRaw.startsWith("//")) {
+    const baseDir = resolve(expandUserPath(overrideRaw));
+    if (existsSync(baseDir)) {
+      try {
+        const dirs = await readdir(baseDir, { withFileTypes: true });
+        for (const entry of dirs) {
+          if (entry.isDirectory()) {
+            targets.push(join(baseDir, entry.name, ".trash"));
+          }
+        }
+      } catch {
+        // Ignore unreadable override dir
+      }
+    }
+  }
+  await Promise.all(targets.map((t) => reapWorktreeTrashDir(t)));
+}
+
+function scheduleTrashReapOnce(worktreesRoot: string): void {
+  const trashRoot = join(resolve(worktreesRoot), ".trash");
+  if (reapedTrashRoots.has(trashRoot)) return;
+  reapedTrashRoots.add(trashRoot);
+  if (!existsSync(trashRoot)) return;
+  const timer = setTimeout(() => {
+    void reapWorktreeTrashDir(trashRoot);
+  }, 0);
+  timer.unref?.();
+}
+
+function scheduleTrashEntryCleanup(trashTarget: string, trashRoot: string, attempt = 0): void {
+  const delay = TRASH_CLEANUP_RETRY_DELAYS_MS[attempt];
+  if (delay === undefined) return;
+  const timer = setTimeout(() => {
+    void (async () => {
+      try {
+        await rm(trashTarget, { recursive: true, force: true });
+        await reapWorktreeTrashDir(trashRoot);
+      } catch {
+        scheduleTrashEntryCleanup(trashTarget, trashRoot, attempt + 1);
+      }
+    })();
+  }, delay);
+  timer.unref?.();
+}
+
 export function createBotWorktree(params: {
   projectRoot: string;
   repoPath: string;
   agentId: string;
   taskId: string;
+  worktreesDir?: string;
 }): { worktreePath: string; branch: string } {
-  const worktreesRoot = join(params.projectRoot, "worktrees");
+  const worktreesRoot = resolveProjectWorktreesRoot(params.projectRoot, params.worktreesDir);
   mkdirSync(worktreesRoot, { recursive: true });
+  scheduleTrashReapOnce(worktreesRoot);
   let shortId = shortWorktreeId(params.agentId, params.taskId);
   let worktreePath = join(worktreesRoot, `wt-${shortId}`);
   let branch = `bf/${shortId}`;
@@ -541,7 +790,37 @@ export function createBotWorktree(params: {
     worktreePath = join(worktreesRoot, `wt-${shortId}`);
     branch = `bf/${shortId}`;
   }
+  if (!isPathStrictlyWithinRoot(worktreesRoot, worktreePath).ok) {
+    throw new Error("invalid_worktree_path: boundary_check_failed");
+  }
   runGitSync(["worktree", "add", "-b", branch, worktreePath, "HEAD"], params.repoPath);
+  return { worktreePath, branch };
+}
+
+export async function createBotWorktreeAsync(params: {
+  projectRoot: string;
+  repoPath: string;
+  agentId: string;
+  taskId: string;
+  worktreesDir?: string;
+}): Promise<{ worktreePath: string; branch: string }> {
+  const worktreesRoot = resolveProjectWorktreesRoot(params.projectRoot, params.worktreesDir);
+  await mkdir(worktreesRoot, { recursive: true });
+  scheduleTrashReapOnce(worktreesRoot);
+  let shortId = shortWorktreeId(params.agentId, params.taskId);
+  let worktreePath = join(worktreesRoot, `wt-${shortId}`);
+  let branch = `bf/${shortId}`;
+  const branchExists = async (b: string) =>
+    (await runGit(["show-ref", "--verify", "--quiet", `refs/heads/${b}`], params.repoPath, { allowFail: true })).code === 0;
+  while (existsSync(worktreePath) || (await branchExists(branch))) {
+    shortId = shortWorktreeId(params.agentId, `${params.taskId}-${Math.random().toString(36).slice(2, 6)}`);
+    worktreePath = join(worktreesRoot, `wt-${shortId}`);
+    branch = `bf/${shortId}`;
+  }
+  if (!isPathStrictlyWithinRoot(worktreesRoot, worktreePath).ok) {
+    throw new Error("invalid_worktree_path: boundary_check_failed");
+  }
+  await runGit(["worktree", "add", "-b", branch, worktreePath, "HEAD"], params.repoPath);
   return { worktreePath, branch };
 }
 
@@ -589,27 +868,93 @@ export function worktreeHasUnmergedChangesSync(params: {
   }
 }
 
-export function removeBotWorktree(repoPath: string, worktreePath: string): void {
+export async function hasWorktreeOrBranchChanges(params: {
+  repoPath: string;
+  worktreePath?: string | null;
+  branch?: string | null;
+}): Promise<boolean> {
+  if (!params.branch) return false;
+  if (!params.repoPath || !existsSync(params.repoPath)) return true;
+
+  try {
+    if (!params.worktreePath || !existsSync(params.worktreePath)) {
+      const branchExists = await runGit(["show-ref", "--verify", "--quiet", `refs/heads/${params.branch}`], params.repoPath, {
+        allowFail: true,
+      });
+      if (branchExists.code !== 0) return false;
+      const baseHead = await runGit(["rev-parse", "--verify", "HEAD"], params.repoPath, { allowFail: true });
+      if (baseHead.code !== 0 || !baseHead.stdout) return true;
+      const ahead = await runGit(["rev-list", "--count", `${baseHead.stdout}..${params.branch}`], params.repoPath, {
+        allowFail: true,
+      });
+      if (ahead.code !== 0) return true;
+      return Number(ahead.stdout || "0") > 0;
+    }
+
+    const inside = await runGit(["rev-parse", "--is-inside-work-tree"], params.worktreePath, { allowFail: true });
+    if (inside.code !== 0) return true;
+
+    const status = await runGit(["--no-optional-locks", "status", "--porcelain", "-uall"], params.worktreePath, {
+      allowFail: true,
+    });
+    if (status.code !== 0 || status.stdout.trim().length > 0) return true;
+
+    const baseHead = await runGit(["rev-parse", "--verify", "HEAD"], params.repoPath, { allowFail: true });
+    if (baseHead.code !== 0 || !baseHead.stdout) return true;
+    const ahead = await runGit(["rev-list", "--count", `${baseHead.stdout}..${params.branch}`], params.repoPath, {
+      allowFail: true,
+    });
+    if (ahead.code !== 0) return true;
+    return Number(ahead.stdout || "0") > 0;
+  } catch {
+    return true;
+  }
+}
+
+export async function removeBotWorktree(repoPath: string, worktreePath: string): Promise<void> {
+  if (!worktreePath) return;
+  scheduleTrashReapOnce(dirname(resolve(worktreePath)));
+
   let removeError: Error | null = null;
+  let lastLockError = false;
   if (existsSync(worktreePath)) {
-    const sab = process.platform === "win32" ? new Int32Array(new SharedArrayBuffer(4)) : null;
-    const maxAttempts = process.platform === "win32" ? 5 : 1;
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const res = runGitSync(["worktree", "remove", "--force", worktreePath], repoPath, { allowFail: true });
+    const delays = process.platform === "win32" ? WINDOWS_REMOVE_BACKOFF_MS : [];
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      const res = await runGit(["worktree", "remove", "--force", worktreePath], repoPath, { allowFail: true });
       if (res.code === 0 || !existsSync(worktreePath)) {
         removeError = null;
+        lastLockError = false;
         break;
       }
       const msg = res.stderr || res.stdout;
       removeError = new Error(`git_worktree_remove_failed(${res.code}): ${msg}`);
-      if (sab && /permission denied|ebusy|eperm|eacces|used by another process/i.test(msg) && attempt + 1 < maxAttempts) {
-        Atomics.wait(sab, 0, 0, 75);
+      lastLockError = isWindowsLockErrorMessage(msg);
+      const delayMs = delays[attempt];
+      if (lastLockError && delayMs !== undefined) {
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
       break;
     }
+
+    // If Windows Defender/indexer still holds a lock on the directory after retries, move it aside to .trash/<uuid>
+    // so git worktree prune unblocks the branch immediately, then delete asynchronously in the background.
+    if (removeError && lastLockError && existsSync(worktreePath)) {
+      const absWorktree = resolve(worktreePath);
+      const trashRoot = join(dirname(absWorktree), ".trash");
+      const trashTarget = join(trashRoot, `${basename(absWorktree)}-${randomUUID()}`);
+      try {
+        await mkdir(trashRoot, { recursive: true });
+        await rename(absWorktree, trashTarget);
+        removeError = null;
+        scheduleTrashEntryCleanup(trashTarget, trashRoot);
+      } catch {
+        // Keep removeError if rename also fails (e.g., active process CWD inside worktree)
+      }
+    }
   }
-  runGitSync(["worktree", "prune"], repoPath, { allowFail: true });
+
+  await runGit(["worktree", "prune"], repoPath, { allowFail: true });
   if (removeError && existsSync(worktreePath)) {
     throw removeError;
   }
@@ -741,6 +1086,7 @@ export async function createSubagentWorktree(params: {
   projectRoot: string;
   parentWorktreePath: string;
   subagentId: string;
+  worktreesDir?: string;
 }): Promise<{ worktreePath: string; branch: string; baseCommitSha: string }> {
   const inside = await runGit(["rev-parse", "--is-inside-work-tree"], params.parentWorktreePath, { allowFail: true });
   if (inside.code !== 0) {
@@ -752,8 +1098,9 @@ export async function createSubagentWorktree(params: {
   }
   const parentHeadSha = headRes.stdout;
 
-  const worktreesRoot = join(params.projectRoot, "worktrees");
-  mkdirSync(worktreesRoot, { recursive: true });
+  const worktreesRoot = resolveProjectWorktreesRoot(params.projectRoot, params.worktreesDir);
+  await mkdir(worktreesRoot, { recursive: true });
+  scheduleTrashReapOnce(worktreesRoot);
   let shortId = shortWorktreeId(params.subagentId, "sub");
   let worktreePath = join(worktreesRoot, `sub-${shortId}`);
   let branch = `bf/sub-${shortId}`;
@@ -765,6 +1112,9 @@ export async function createSubagentWorktree(params: {
     shortId = shortWorktreeId(params.subagentId, "sub");
     worktreePath = join(worktreesRoot, `sub-${shortId}`);
     branch = `bf/sub-${shortId}`;
+  }
+  if (!isPathStrictlyWithinRoot(worktreesRoot, worktreePath).ok) {
+    throw new Error("invalid_subagent_worktree_path: boundary_check_failed");
   }
 
   const startPoint = await captureParentSnapshotCommit(params.parentWorktreePath, parentHeadSha);
@@ -784,7 +1134,7 @@ export async function cleanupSubagentWorktree(params: {
   branch?: string | null;
 }): Promise<void> {
   if (params.worktreePath) {
-    removeBotWorktree(params.repoPath, params.worktreePath);
+    await removeBotWorktree(params.repoPath, params.worktreePath);
   }
   if (params.branch) {
     await runGit(["update-ref", "-d", subagentBaseRefName(params.branch)], params.repoPath, { allowFail: true });
@@ -868,29 +1218,29 @@ function validateSubagentDiffRawAndPatch(params: {
   return null;
 }
 
-function resolveSubagentDiffBaseSync(
+async function resolveSubagentDiffBase(
   parentWorktreePath: string,
   childWorktreePath: string,
   childBranch?: string | null,
-): string {
+): Promise<string> {
   if (childBranch) {
     const baseRef = subagentBaseRefName(childBranch);
-    const check = runGitSync(["rev-parse", "--verify", baseRef], childWorktreePath, { allowFail: true });
+    const check = await runGit(["rev-parse", "--verify", baseRef], childWorktreePath, { allowFail: true });
     if (check.code === 0 && check.stdout) return baseRef;
   }
-  const parentHead = runGitSync(["rev-parse", "--verify", "HEAD"], parentWorktreePath, { allowFail: true });
+  const parentHead = await runGit(["rev-parse", "--verify", "HEAD"], parentWorktreePath, { allowFail: true });
   if (parentHead.code === 0 && parentHead.stdout) {
-    const mergeBase = runGitSync(["merge-base", parentHead.stdout, "HEAD"], childWorktreePath, { allowFail: true });
+    const mergeBase = await runGit(["merge-base", parentHead.stdout, "HEAD"], childWorktreePath, { allowFail: true });
     if (mergeBase.code === 0 && mergeBase.stdout) return mergeBase.stdout;
   }
   return "HEAD";
 }
 
-export function computeSubagentWorktreeDiffSummarySync(params: {
+export async function computeSubagentWorktreeDiffSummary(params: {
   parentWorktreePath: string;
   childWorktreePath: string;
   childBranch?: string | null;
-}): { filesTouched: string[]; diffStat: string | null } {
+}): Promise<{ filesTouched: string[]; diffStat: string | null }> {
   if (
     !params.childWorktreePath ||
     !existsSync(params.childWorktreePath) ||
@@ -898,30 +1248,30 @@ export function computeSubagentWorktreeDiffSummarySync(params: {
   ) {
     return { filesTouched: [], diffStat: null };
   }
-  const inside = runGitSync(["rev-parse", "--is-inside-work-tree"], params.childWorktreePath, { allowFail: true });
+  const inside = await runGit(["rev-parse", "--is-inside-work-tree"], params.childWorktreePath, { allowFail: true });
   if (inside.code !== 0) return { filesTouched: [], diffStat: null };
 
-  const diffBase = resolveSubagentDiffBaseSync(params.parentWorktreePath, params.childWorktreePath, params.childBranch);
-  const trackedRes = runGitSync(["diff", "--name-only", diffBase], params.childWorktreePath, { allowFail: true });
-  const statusRes = runGitSync(["--no-optional-locks", "status", "--porcelain", "-uall"], params.childWorktreePath, {
-    allowFail: true,
-  });
+  const diffBase = await resolveSubagentDiffBase(params.parentWorktreePath, params.childWorktreePath, params.childBranch);
+  const [trackedRes, statusRes, statRes] = await Promise.all([
+    runGit(["diff", "--name-only", diffBase], params.childWorktreePath, { allowFail: true }),
+    runGitRaw(["--no-optional-locks", "status", "--porcelain", "-z", "-uall"], params.childWorktreePath, {
+      allowFail: true,
+    }),
+    runGit(["diff", "--stat", diffBase], params.childWorktreePath, { allowFail: true }),
+  ]);
   const tracked =
     trackedRes.code === 0 && trackedRes.stdout
       ? trackedRes.stdout.split(/\r?\n/).map((p) => p.trim().replace(/\\/g, "/")).filter(Boolean)
       : [];
   const untracked =
     statusRes.code === 0 && statusRes.stdout
-      ? statusRes.stdout
-          .split(/\r?\n/)
-          .filter((line) => line.startsWith("?? "))
-          .map((line) => line.slice(3).trim().replace(/^"|"$/g, "").replace(/\\/g, "/"))
-          .filter(Boolean)
+      ? parsePorcelainStatusZ(statusRes.stdout)
+          .filter((entry) => entry.status === "untracked")
+          .map((entry) => entry.path)
       : [];
   const filesTouched = [...new Set([...tracked, ...untracked].filter((p) => !isSensitiveRepoRelPath(p)))].sort((a, b) =>
     a.localeCompare(b),
   );
-  const statRes = runGitSync(["diff", "--stat", diffBase], params.childWorktreePath, { allowFail: true });
   const statText = statRes.code === 0 && statRes.stdout ? statRes.stdout : "";
   const diffStat =
     statText || (untracked.length > 0 ? `${untracked.length} untracked file(s)` : null);
@@ -1238,7 +1588,7 @@ export async function mergeBotWorktree(params: {
   let cleanupError: string | undefined;
   if (params.worktreePath) {
     try {
-      removeBotWorktree(params.repoPath, params.worktreePath);
+      await removeBotWorktree(params.repoPath, params.worktreePath);
     } catch (err) {
       cleanedWorktree = false;
       cleanupError = err instanceof Error ? err.message : String(err);
@@ -1279,13 +1629,7 @@ export async function captureCheckpoint(
   const realIndexPath = join(gitDir, "index");
   const tmpIndexPath = join(tmpdir(), `bf-checkpoint-${newId("idx")}-${process.pid}.index`);
 
-  const env = {
-    GIT_INDEX_FILE: tmpIndexPath,
-    GIT_AUTHOR_NAME: "Bot Factory",
-    GIT_AUTHOR_EMAIL: "bot-factory@local",
-    GIT_COMMITTER_NAME: "Bot Factory",
-    GIT_COMMITTER_EMAIL: "bot-factory@local",
-  };
+  const env = gitCommitEnv({ GIT_INDEX_FILE: tmpIndexPath });
 
   try {
     if (existsSync(realIndexPath)) {

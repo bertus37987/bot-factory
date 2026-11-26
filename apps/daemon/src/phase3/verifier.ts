@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import {
   newId,
   type GitDiffFileSummary,
@@ -20,9 +20,10 @@ import type { AcpSubprocessRuntime } from "../runtimes/acpSubprocessRuntime";
 import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
-import { killPosixProcessGroupSync, processGroupSpawnOptions } from "../runtimes/processTree";
+import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "../runtimes/processTree";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, ResolvedRoute, RuntimeSessionHandle, RuntimeSessionSpec } from "../runtimes/types";
+import { buildSafeSpawnCommand } from "../runtimes/winSpawn";
 import { expectDefined } from "../utils/assertions";
 
 /**
@@ -182,6 +183,7 @@ const SAFE_VERIFY_ENV_KEYS = new Set([
   "RUSTUP_HOME",
   "GOPATH",
   "GOROOT",
+  "PLAYWRIGHT_BROWSERS_PATH",
   "CI",
 ]);
 
@@ -235,22 +237,6 @@ function tryParseDirectArgv(cmd: string): string[] | null {
   if (quote !== null) return null;
   if (cur.length > 0) tokens.push(cur);
   return tokens.length > 0 ? tokens : null;
-}
-
-function killProcessTreeSync(proc: ReturnType<typeof Bun.spawn>): void {
-  const pid = proc.pid;
-  if (process.platform === "win32" && pid) {
-    try {
-      Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-    } catch {
-      // Fall back to direct kill below
-    }
-  }
-  killPosixProcessGroupSync(proc);
 }
 
 async function readStreamTail(
@@ -318,12 +304,21 @@ export async function runProjectVerifyChecks(
 
     const timeoutMs = Math.max(1, check.timeoutMs ?? DEFAULT_VERIFY_CHECK_TIMEOUT_MS);
     const directArgv = tryParseDirectArgv(check.cmd.trim());
-    const usesShell = !directArgv;
-    const argv = directArgv
-      ? directArgv
-      : process.platform === "win32"
-        ? ["cmd.exe", "/d", "/s", "/c", `"${check.cmd}"`]
-        : ["/bin/sh", "-c", check.cmd];
+    let usesShell = !directArgv;
+    let argv: string[];
+    let windowsVerbatimArguments = false;
+    if (directArgv) {
+      const safeCmd = buildSafeSpawnCommand(expectDefined(directArgv[0]), directArgv.slice(1));
+      argv = safeCmd.argv;
+      usesShell = safeCmd.usesCmdShell;
+      windowsVerbatimArguments = Boolean(safeCmd.windowsVerbatimArguments);
+    } else {
+      argv =
+        process.platform === "win32"
+          ? ["cmd.exe", "/d", "/s", "/c", `"${check.cmd}"`]
+          : ["/bin/sh", "-c", check.cmd];
+      windowsVerbatimArguments = process.platform === "win32";
+    }
     const spawnOpts: Record<string, unknown> = {
       cwd,
       env: buildVerifyCheckEnv(),
@@ -332,13 +327,14 @@ export async function runProjectVerifyChecks(
       stderr: "pipe",
       ...processGroupSpawnOptions(),
     };
-    if (usesShell && process.platform === "win32") {
+    if (usesShell && windowsVerbatimArguments) {
       spawnOpts.windowsVerbatimArguments = true;
     }
 
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn(argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
+      attachManagedProcess(proc, checkName, { exeHint: basename(argv[0] ?? "") });
     } catch (err) {
       results.push({
         name: checkName,
@@ -397,13 +393,30 @@ async function runGitAsync(
   cwd: string,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
-    const proc = Bun.spawn(["git", "-c", "core.longpaths=true", "-c", "core.quotePath=false", ...args], {
-      cwd,
-      env: buildVerifyCheckEnv(),
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
+    const proc = Bun.spawn(
+      [
+        "git",
+        "-c",
+        "core.longpaths=true",
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        `core.hooksPath=${nullHooksPath}`,
+        "-c",
+        "core.fsmonitor=false",
+        ...args,
+      ],
+      {
+        cwd,
+        env: buildVerifyCheckEnv(),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        ...processGroupSpawnOptions(),
+      },
+    );
+    attachManagedProcess(proc, "verify:git", { exeHint: "git" });
     const [code, stdout, stderr] = await Promise.all([
       proc.exited,
       new Response(proc.stdout).text(),

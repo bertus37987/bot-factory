@@ -24,6 +24,8 @@ import {
   DocTabIcon,
   ImageTabIcon,
 } from "../components/BotFactoryIcons";
+import type { BotsStreamingSnapshot, StreamingStore } from "../client/useBotFactory";
+import { useBotsStreaming } from "../client/useBotFactory";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { useFollowLatest } from "../components/useFollowLatest";
 
@@ -34,8 +36,9 @@ export interface BotChatStreamProps {
   metaAgentId?: string | null;
   agents: AgentRecord[];
   timeline: TimelineItem[];
-  streamingBotTextByAgent: Record<string, string>;
-  streamingBotThoughtByAgent: Record<string, string>;
+  streamingStore?: StreamingStore;
+  streamingBotTextByAgent?: Record<string, string>;
+  streamingBotThoughtByAgent?: Record<string, string>;
   tasks: TaskRecord[];
   annotations?: AnnotationRecord[];
   debates: DebateRecord[];
@@ -51,6 +54,14 @@ export interface BotChatStreamProps {
   onInsertMention?: (botName: string) => void;
   onOpenGroupRoom?: () => void;
 }
+
+const EMPTY_BOT_STREAM_SNAPSHOT: BotsStreamingSnapshot = { textByAgent: {}, thoughtByAgent: {} };
+const NOOP_STREAMING_STORE: StreamingStore = {
+  subscribe: () => () => {},
+  getChatSnapshot: () => ({ text: "", thought: "" }),
+  getBotsSnapshot: () => EMPTY_BOT_STREAM_SNAPSHOT,
+  isChatStreaming: () => false,
+};
 
 const TRACE_KINDS = new Set(["thought", "plan", "tool_call", "terminal", "status"]);
 const SEP_GAP_MS = 45 * 60 * 1000;
@@ -94,21 +105,50 @@ function isSubagentMergeTrace(item: TimelineItem): boolean {
   return title.includes("subagent patch") || title.includes("subagent merge");
 }
 
-function extractMentionedAgents(text: string, agents: AgentRecord[]): AgentRecord[] {
+export function extractMentionedAgents(text: string, agents: AgentRecord[]): AgentRecord[] {
   if (!text.includes("@")) return [];
-  const lower = text.toLowerCase();
+  const sorted = [...agents].sort((a, b) => b.name.length - a.name.length);
   const matched: AgentRecord[] = [];
   const seen = new Set<string>();
-  for (const agent of agents) {
+  for (const agent of sorted) {
     if (seen.has(agent.id)) continue;
-    const escaped = agent.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`@${escaped}(?![a-z0-9_-])`, "i");
-    if (re.test(lower)) {
+    const escaped = agent.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(?:^|[^a-z0-9_.-])@${escaped}(?![a-z0-9_-])`, "i");
+    if (re.test(text)) {
       seen.add(agent.id);
       matched.push(agent);
     }
   }
   return matched;
+}
+
+export function resolveSingleMentionTarget(
+  text: string,
+  agents: AgentRecord[],
+  mentionPrefix?: string | null,
+): AgentRecord | null {
+  if (!text.includes("@")) return null;
+  if (/(?:^|[^a-z0-9_.-])@all(?![a-z0-9_-])/i.test(text)) {
+    return null;
+  }
+  const mentioned = extractMentionedAgents(text, agents);
+  if (mentioned.length !== 1) return null;
+  const candidate = mentioned[0];
+  if (!candidate) return null;
+
+  const sameNameMatches = agents.filter(
+    (agent) => agent.name.toLowerCase() === candidate.name.toLowerCase(),
+  );
+  if (sameNameMatches.length !== 1) return null;
+
+  if (mentionPrefix && mentionPrefix.trim().toLowerCase() === candidate.name.toLowerCase()) {
+    return candidate;
+  }
+
+  const trimmed = text.trimStart();
+  const escaped = candidate.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const leadingRe = new RegExp(`^@${escaped}(?:\\s|$)`, "i");
+  return leadingRe.test(trimmed) ? candidate : null;
 }
 
 const VERDICT_LABEL: Record<VerificationReportRecord["verdict"], string> = {
@@ -163,6 +203,7 @@ export function BotChatStream({
   metaAgentId,
   agents,
   timeline,
+  streamingStore,
   streamingBotTextByAgent,
   streamingBotThoughtByAgent,
   tasks,
@@ -183,6 +224,13 @@ export function BotChatStream({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [pendingTaskAction, setPendingTaskAction] = useState<string | null>(null);
   const { viewportRef, contentRef, following, jumpToLatest } = useFollowLatest();
+  const storeStreaming = useBotsStreaming(streamingStore ?? NOOP_STREAMING_STORE);
+  const resolvedBotTextByAgent = streamingStore
+    ? storeStreaming.textByAgent
+    : (streamingBotTextByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.textByAgent);
+  const resolvedBotThoughtByAgent = streamingStore
+    ? storeStreaming.thoughtByAgent
+    : (streamingBotThoughtByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.thoughtByAgent);
 
   const toggle = (key: string) => setExpanded((m) => ({ ...m, [key]: !m[key] }));
 
@@ -472,14 +520,14 @@ export function BotChatStream({
     const candidates = mode === "single" ? (activeAgent ? [activeAgent] : []) : agents;
     const out: Array<{ agent: AgentRecord; text: string; thought: string }> = [];
     for (const ag of candidates) {
-      const text = streamingBotTextByAgent[ag.id] ?? "";
-      const thought = streamingBotThoughtByAgent[ag.id] ?? "";
+      const text = resolvedBotTextByAgent[ag.id] ?? "";
+      const thought = resolvedBotThoughtByAgent[ag.id] ?? "";
       if (text.trim().length > 0 || thought.trim().length > 0) {
         out.push({ agent: ag, text, thought });
       }
     }
     return out;
-  }, [mode, activeAgent, agents, streamingBotTextByAgent, streamingBotThoughtByAgent]);
+  }, [mode, activeAgent, agents, resolvedBotTextByAgent, resolvedBotThoughtByAgent]);
 
   const doneTasks = tasks.filter((t) => t.status === "verified" || t.status === "merged").length;
   const streamingIds = new Set(streamingEntries.map((e) => e.agent.id));

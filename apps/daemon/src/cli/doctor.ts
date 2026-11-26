@@ -50,6 +50,27 @@ export interface DoctorReport {
   writerLock: WriterLockDiagnostics;
   database: DbDiagnostics;
   tools: Record<string, string | null>;
+  longPathsEnabled: boolean | null;
+}
+
+function inspectWindowsLongPathsEnabled(): boolean | null {
+  if (process.platform !== "win32") return null;
+  try {
+    const proc = Bun.spawnSync(
+      ["reg", "query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem", "/v", "LongPathsEnabled"],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    );
+    if (proc.exitCode !== 0) return null;
+    const stdout = proc.stdout.toString();
+    const match = /LongPathsEnabled\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i.exec(stdout);
+    if (!match?.[1]) return null;
+    const raw = match[1].trim();
+    const num = Number.parseInt(raw, raw.toLowerCase().startsWith("0x") ? 16 : 10);
+    if (!Number.isFinite(num)) return null;
+    return num !== 0;
+  } catch {
+    return null;
+  }
 }
 
 function inspectWriterLock(dbPath: string): WriterLockDiagnostics {
@@ -243,6 +264,7 @@ export function collectDoctorReport(overrides?: {
     }
     const writerLock = inspectWriterLock(inspection.dbPath);
     const database = inspectDatabaseReadOnly(inspection.dbPath);
+    const longPathsEnabled = inspectWindowsLongPathsEnabled();
     return {
       envRoot,
       rootDir: inspection.rootDir,
@@ -256,6 +278,7 @@ export function collectDoctorReport(overrides?: {
       writerLock,
       database,
       tools,
+      longPathsEnabled,
     };
   }
 
@@ -266,6 +289,7 @@ export function collectDoctorReport(overrides?: {
 
   const writerLock = inspectWriterLock(inspection.dbPath);
   const database = inspectDatabaseReadOnly(inspection.dbPath);
+  const longPathsEnabled = inspectWindowsLongPathsEnabled();
 
   return {
     envRoot,
@@ -280,6 +304,7 @@ export function collectDoctorReport(overrides?: {
     writerLock,
     database,
     tools,
+    longPathsEnabled,
   };
 }
 
@@ -311,6 +336,17 @@ export function formatDoctorReport(report: DoctorReport): string {
     lines.push(
       `- State DB             : schema_version=${report.database.schemaVersion ?? "unknown"} epoch=${report.database.epoch ?? "unknown"} fts_stale=${String(report.database.ftsStale)} wal=${String(report.database.walExists)} phase3_tables=${String(report.database.hasPhase3Tables)} embeddings=${String(report.database.hasEmbeddingsTable)} (inspected via temp copy=${String(report.database.usedTempCopy)})`,
     );
+  }
+  if (process.platform === "win32" || report.longPathsEnabled !== null) {
+    if (report.longPathsEnabled === true) {
+      lines.push("- Windows LongPaths    : enabled (1)");
+    } else if (report.longPathsEnabled === false) {
+      lines.push(
+        "- Windows LongPaths    : disabled (0) — WARNING: worktrees/node_modules may exceed 260-char MAX_PATH. Enable HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled=1 (and git config --system core.longpaths true) or set BOT_FACTORY_WORKTREES_DIR to a short path (e.g. C:\\bf-wt).",
+      );
+    } else {
+      lines.push("- Windows LongPaths    : unknown (registry query unavailable)");
+    }
   }
   lines.push("- CLI availability     :");
   for (const cmd of CLI_TOOLS) {
