@@ -32,11 +32,14 @@ export class CommandCore {
   private workInFlightCount = 0;
   private completedSinceBoot = 0;
   private stopped = false;
+  private nextBroadcastSeq: number;
 
   constructor(
     private readonly db: StateDatabase,
     private readonly maxConcurrentWork = 8,
-  ) {}
+  ) {
+    this.nextBroadcastSeq = this.db.getLatestEventSeq() + 1;
+  }
 
   public onPostCommit(listener: PostCommitListener): () => void {
     this.listeners.add(listener);
@@ -79,13 +82,7 @@ export class CommandCore {
     });
 
     for (const evt of committedEvents) {
-      for (const listener of this.listeners) {
-        try {
-          listener(evt.topic, evt.eventType, evt.payload, evt.seq);
-        } catch {
-          // Never break post-commit fan-out
-        }
-      }
+      this.fanoutEvent(evt.topic, evt.eventType, evt.payload, this.allocateBroadcastSeq(evt.seq));
     }
 
     // Immediate out-of-band dispatch for control-lane effects (e.g. bot.abort, permission.respond)
@@ -100,16 +97,31 @@ export class CommandCore {
     return result;
   }
 
-  public emitDirectEvent(topic: SubscriptionTopic, eventType: string, payload: unknown): number {
-    const { seq } = this.db.runAtomicWrite(() => this.db.appendEvent(topic, eventType, payload));
+  private allocateBroadcastSeq(persistedSeq?: number): number {
+    const seq = persistedSeq !== undefined && persistedSeq >= this.nextBroadcastSeq ? persistedSeq : this.nextBroadcastSeq;
+    this.nextBroadcastSeq = seq + 1;
+    return seq;
+  }
+
+  private fanoutEvent(topic: SubscriptionTopic, eventType: string, payload: unknown, seq: number): void {
     for (const listener of this.listeners) {
       try {
         listener(topic, eventType, payload, seq);
       } catch {
-        // ignore
+        // Never break post-commit fan-out
       }
     }
-    return seq;
+  }
+
+  public emitDirectEvent(topic: SubscriptionTopic, eventType: string, payload: unknown): number {
+    const { seq } = this.db.runAtomicWrite(() => this.db.appendEvent(topic, eventType, payload));
+    const broadcastSeq = this.allocateBroadcastSeq(seq);
+    this.fanoutEvent(topic, eventType, payload, broadcastSeq);
+    return broadcastSeq;
+  }
+
+  public emitEphemeralEvent(topic: SubscriptionTopic, eventType: string, payload: Record<string, unknown>): void {
+    this.fanoutEvent(topic, eventType, payload, this.allocateBroadcastSeq());
   }
 
   public startOutboxWorker(intervalMs = 250): void {

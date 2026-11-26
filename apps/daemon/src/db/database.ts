@@ -953,6 +953,11 @@ export class StateDatabase {
     return { seq: Number(info.lastInsertRowid), id };
   }
 
+  public getLatestEventSeq(): number {
+    const row = this.db.query("SELECT coalesce(max(seq), 0) AS latest FROM events").get() as { latest: number };
+    return Number(row.latest);
+  }
+
   public enqueueOutboxEffect(effectType: string, payload: Record<string, unknown>): string {
     this.assertWritable();
     const id = newId("eff");
@@ -1502,7 +1507,9 @@ export class StateDatabase {
     const obxLimit = Math.max(0, Math.floor(keepOutbox));
     return this.runAtomicWrite(() => {
       const evtRes = this.db
-        .query("DELETE FROM events WHERE seq NOT IN (SELECT seq FROM events ORDER BY seq DESC LIMIT ?)")
+        .query(
+          "DELETE FROM events WHERE seq <= (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?) AND event_type != 'chat.artifact_card'",
+        )
         .run(evtLimit);
       const rcptRes = this.db
         .query(

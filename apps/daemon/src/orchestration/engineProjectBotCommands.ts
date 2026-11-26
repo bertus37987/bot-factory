@@ -217,6 +217,13 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       throw new Error(`max_concurrent_bots_reached (${ctx.runtimeCfg.config.guardrails.maxConcurrentBotsPerProject})`);
     }
 
+    const existingNames = new Set(existingAgents.map((a) => a.name.toLowerCase()));
+    let uniqueBotName = cmd.name;
+    let nameSuffix = 2;
+    while (existingNames.has(uniqueBotName.toLowerCase())) {
+      uniqueBotName = `${cmd.name}-${nameSuffix++}`;
+    }
+
     const intent = cmd.scope === "verifier" ? "verifier_default" : "coding_parallel";
     const route =
       cmd.provider && cmd.model
@@ -251,7 +258,7 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
     }
 
     const { systemPrompt, hash } = ctx.memory.buildFrozenSystemPrompt({
-      identity: `You are autonomous ${cmd.scope} bot '${cmd.name}' working on project '${project.name}'.`,
+      identity: `You are autonomous ${cmd.scope} bot '${uniqueBotName}' working on project '${project.name}'.`,
       toolsBrief: "Work cleanly inside your isolated Git worktree, produce concise handoffs, and avoid unrelated changes.",
       projectContext: `Project: ${project.name} (${project.slug})`,
       worktreePath,
@@ -273,7 +280,7 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       projectId: project.id,
       parentAgentId,
       scope: cmd.scope,
-      name: cmd.name,
+      name: uniqueBotName,
       runtimeType: route.runtimeKind,
       provider: route.provider,
       model: route.model,

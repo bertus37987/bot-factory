@@ -1,6 +1,7 @@
-import { slugify, type VerifyCheck } from "@bot-factory/shared";
+import type { VerifyCheck } from "@bot-factory/shared";
 import { FolderGit2, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type JSX } from "react";
+import { slugifyProjectName } from "../appUtils";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import { ModalDialog } from "../components/ModalDialog";
 
@@ -58,7 +59,7 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
     if (!busy) onClose();
   };
 
-  const autoSlug = name.trim() ? slugify(name.trim()) : "my-project";
+  const autoSlug = name.trim() ? slugifyProjectName(name.trim()) : "my-project";
 
   const addCheck = () => {
     setChecks((prev) => [...prev, emptyCheck()]);
@@ -218,7 +219,7 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
               <input
                 className="field-input"
                 style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}
-                placeholder="C:\Users\name\repos\existing-repo (leave blank to initialize a new repo)"
+                placeholder="~/repos/existing-repo (leave blank to initialize a new repo)"
                 value={externalRepoPath}
                 disabled={busy}
                 onChange={(e) => setExternalRepoPath(e.target.value)}

@@ -458,7 +458,7 @@ export async function runAgentTurn(
           }
         } else if (evt.type === "thought") {
           thoughtText += evt.text;
-          ctx.core.emitDirectEvent(
+          ctx.core.emitEphemeralEvent(
             opts.emitTopic,
             opts.emitTopic === "chat:meta" ? "chat.thought" : "timeline.delta",
             { agentId: agent.id, sessionId: session.id, kind: "thought", text: evt.text },
@@ -516,7 +516,7 @@ export async function runAgentTurn(
           ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, evt.tokenIn, evt.tokenOut));
         } else if (evt.type === "text_delta") {
           finalText += evt.text;
-          ctx.core.emitDirectEvent(
+          ctx.core.emitEphemeralEvent(
             opts.emitTopic,
             opts.emitTopic === "chat:meta" ? "chat.delta" : "timeline.delta",
             { agentId: agent.id, sessionId: session.id, kind: "text_delta", text: evt.text },

@@ -190,7 +190,7 @@ export function handleTaskMerge(ctx: EngineOperations, cmd: Extract<RpcCommand, 
     const agent = task.assignedAgentId ? ctx.db.getAgent(task.assignedAgentId) : null;
     const branch = task.worktreeBranch || agent?.worktreeBranch;
     const worktreePath = agent?.worktreeBranch === branch ? (agent?.worktreePath ?? "") : "";
-    if (!branch || branch === "main" || (!worktreePath && !branch)) {
+    if (!branch || branch === "main" || !worktreePath || !existsSync(worktreePath)) {
       throw new Error("task_missing_worktree_for_merge");
     }
 

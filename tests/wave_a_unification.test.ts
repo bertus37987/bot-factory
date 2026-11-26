@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RpcCommandSchema } from "@bot-factory/shared";
 import {
   loadHubConfig,
   REDACTED_CONFIG_VALUE,
   redactHubConfigForExposure,
   restoreRedactedProviderEnvValues,
 } from "../apps/daemon/src/config";
+import { CommandCore } from "../apps/daemon/src/core/commandCore";
 import { CURRENT_SCHEMA_VERSION, StateDatabase } from "../apps/daemon/src/db/database";
 import {
   createBotWorktree,
@@ -338,5 +340,121 @@ describe("Wave A — Unified Security, Schema v5 Migration, Worktree Guard & Boo
       status = app2.db.getTask(task.id)?.status;
     }
     expect(status).not.toBe("ready");
+  });
+
+  it("emits ephemeral deltas without SQLite writes and prunes events without evicting artifact cards", () => {
+    const dir = makeTempDir("bf-ephemeral-prune-");
+    const db = new StateDatabase(join(dir, "state.db"));
+    try {
+      const core = new CommandCore(db);
+      const received: Array<{ topic: string; eventType: string; payload: unknown; seq: number }> = [];
+      const unsubscribe = core.onPostCommit((topic, eventType, payload, seq) => {
+        received.push({ topic, eventType, payload, seq });
+      });
+      const eventCount = () =>
+        Number((db.db.query("SELECT COUNT(*) AS count FROM events").get() as { count: number }).count);
+
+      const beforeCount = eventCount();
+      core.emitEphemeralEvent("chat:meta", "chat.delta", {
+        agentId: "agent_test",
+        sessionId: "session_test",
+        kind: "text_delta",
+        text: "hel",
+      });
+      core.emitEphemeralEvent("chat:meta", "chat.delta", {
+        agentId: "agent_test",
+        sessionId: "session_test",
+        kind: "text_delta",
+        text: "lo",
+      });
+
+      expect(eventCount()).toBe(beforeCount);
+      expect(received).toHaveLength(2);
+      expect(received[0]?.eventType).toBe("chat.delta");
+      expect(received[1]?.seq).toBeGreaterThan(received[0]?.seq ?? 0);
+
+      const artifactBroadcastSeq = core.emitDirectEvent("chat:meta", "chat.artifact_card", {
+        id: "card_keep",
+        projectId: "project_test",
+        title: "Keep me",
+        createdAt: Date.now(),
+      });
+      expect(artifactBroadcastSeq).toBeGreaterThan(received[1]?.seq ?? 0);
+      expect(eventCount()).toBe(beforeCount + 1);
+
+      for (let i = 0; i < 8; i++) {
+        db.appendEvent("chat:meta", "chat.delta", { text: `old-${i}` });
+      }
+      db.pruneOldOperationalRows(4, 10, 10);
+
+      const artifactCount = Number(
+        (db.db.query("SELECT COUNT(*) AS count FROM events WHERE event_type = 'chat.artifact_card'").get() as {
+          count: number;
+        }).count,
+      );
+      const deltaCount = Number(
+        (db.db.query("SELECT COUNT(*) AS count FROM events WHERE event_type = 'chat.delta'").get() as { count: number })
+          .count,
+      );
+      expect(artifactCount).toBe(1);
+      expect(deltaCount).toBeLessThanOrEqual(4);
+      unsubscribe();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rejects oversized chat.send text at the RPC schema boundary", () => {
+    const accepted = RpcCommandSchema.safeParse({
+      commandId: "cmd_schema_bound",
+      type: "chat.send",
+      text: "x".repeat(65_536),
+    });
+    expect(accepted.success).toBe(true);
+
+    const rejected = RpcCommandSchema.safeParse({
+      commandId: "cmd_schema_bound",
+      type: "chat.send",
+      text: "x".repeat(65_537),
+    });
+    expect(rejected.success).toBe(false);
+  });
+
+  it("auto-suffixes duplicate bot spawn names per project", () => {
+    process.env.BOT_FACTORY_OFFLINE_MOCK = "1";
+    const rootDir = makeTempDir("bf-unique-bot-names-");
+    const app = startBotFactoryDaemon({ rootDir, port: 0 });
+    runningApps.push(app);
+
+    const project = (
+      app.engine.executeCommand({
+        commandId: "ubn_p1",
+        type: "project.create",
+        name: "Unique Bot Names",
+        seedDemoArtifacts: false,
+      }) as { project: { id: string } }
+    ).project;
+
+    const first = (
+      app.engine.executeCommand({
+        commandId: "ubn_b1",
+        type: "bot.spawn",
+        projectId: project.id,
+        name: "Name",
+        scope: "peer",
+      }) as { agent: { name: string } }
+    ).agent;
+    const second = (
+      app.engine.executeCommand({
+        commandId: "ubn_b2",
+        type: "bot.spawn",
+        projectId: project.id,
+        name: "Name",
+        scope: "peer",
+      }) as { agent: { name: string } }
+    ).agent;
+
+    expect(first.name).toBe("Name");
+    expect(second.name).toBe("Name-2");
   });
 });

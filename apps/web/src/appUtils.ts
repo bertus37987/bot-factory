@@ -57,3 +57,14 @@ export function artifactKindToTabKind(kind: ArtifactEntry["kind"]): BrowserTabKi
 export function makeTabId(): string {
   return `tab_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
+
+/** Local URL-safe slug helper so the web bundle does not import Zod schemas at first paint. */
+export function slugifyProjectName(input: string): string {
+  const cleaned = input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return cleaned || "project";
+}

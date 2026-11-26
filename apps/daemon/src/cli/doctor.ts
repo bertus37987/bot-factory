@@ -111,7 +111,7 @@ function inspectWriterLock(dbPath: string): WriterLockDiagnostics {
   };
 }
 
-function inspectDatabaseReadOnly(dbPath: string, lockExists: boolean): DbDiagnostics {
+function inspectDatabaseReadOnly(dbPath: string): DbDiagnostics {
   const walPath = `${dbPath}-wal`;
   const shmPath = `${dbPath}-shm`;
   const walExists = existsSync(walPath);
@@ -133,24 +133,22 @@ function inspectDatabaseReadOnly(dbPath: string, lockExists: boolean): DbDiagnos
     };
   }
 
-  // Always copy to a temp dir when WAL/SHM/lock exist (and by default to guarantee zero mutation to live state.db)
-  const shouldCopy = walExists || shmExists || lockExists || true;
+  // Always inspect an isolated temp copy so SQLite WAL recovery can never mutate the live state.db.
   let tmpDir: string | null = null;
-  let inspectPath = dbPath;
   let db: Database | null = null;
+  let usedTempCopy = false;
 
   try {
-    if (shouldCopy) {
-      tmpDir = mkdtempSync(join(tmpdir(), "bf-doctor-db-"));
-      const base = basename(dbPath);
-      inspectPath = join(tmpDir, base);
-      copyFileSync(dbPath, inspectPath);
-      if (walExists) copyFileSync(walPath, join(tmpDir, `${base}-wal`));
-      if (shmExists) copyFileSync(shmPath, join(tmpDir, `${base}-shm`));
-    }
+    tmpDir = mkdtempSync(join(tmpdir(), "bf-doctor-db-"));
+    const base = basename(dbPath);
+    const inspectPath = join(tmpDir, base);
+    copyFileSync(dbPath, inspectPath);
+    if (walExists) copyFileSync(walPath, join(tmpDir, `${base}-wal`));
+    if (shmExists) copyFileSync(shmPath, join(tmpDir, `${base}-shm`));
+    usedTempCopy = true;
 
-    // Temp copy may hold uncheckpointed WAL frames; opening the temp copy lets SQLite replay WAL safely without touching real state.db.
-    db = shouldCopy ? new Database(inspectPath) : new Database(inspectPath, { readonly: true });
+    // The temp copy may hold uncheckpointed WAL frames; opening it lets SQLite replay WAL safely without touching real state.db.
+    db = new Database(inspectPath);
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
     ).map((r) => r.name);
@@ -182,7 +180,7 @@ function inspectDatabaseReadOnly(dbPath: string, lockExists: boolean): DbDiagnos
       exists: true,
       walExists,
       shmExists,
-      usedTempCopy: shouldCopy,
+      usedTempCopy,
       schemaVersion,
       epoch,
       ftsStale,
@@ -196,7 +194,7 @@ function inspectDatabaseReadOnly(dbPath: string, lockExists: boolean): DbDiagnos
       exists: true,
       walExists,
       shmExists,
-      usedTempCopy: shouldCopy,
+      usedTempCopy,
       schemaVersion: null,
       epoch: null,
       ftsStale: null,
@@ -244,7 +242,7 @@ export function collectDoctorReport(overrides?: {
       tools[cmd] = Bun.which(cmd);
     }
     const writerLock = inspectWriterLock(inspection.dbPath);
-    const database = inspectDatabaseReadOnly(inspection.dbPath, writerLock.exists);
+    const database = inspectDatabaseReadOnly(inspection.dbPath);
     return {
       envRoot,
       rootDir: inspection.rootDir,
@@ -267,7 +265,7 @@ export function collectDoctorReport(overrides?: {
   }
 
   const writerLock = inspectWriterLock(inspection.dbPath);
-  const database = inspectDatabaseReadOnly(inspection.dbPath, writerLock.exists);
+  const database = inspectDatabaseReadOnly(inspection.dbPath);
 
   return {
     envRoot,
