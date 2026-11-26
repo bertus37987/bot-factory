@@ -1,6 +1,7 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import {
   RpcCommandSchema,
@@ -12,6 +13,7 @@ import {
 import {
   deleteSecretFromEnvFile,
   listSecretPresence,
+  redactHubConfigForExposure,
   SecretScrubber,
   writeSecretToEnvFile,
   type LoadedRuntimeConfig,
@@ -54,21 +56,22 @@ const MAX_IMAGE_ARTIFACT_BYTES = 8 * 1024 * 1024;
 const SESSION_COOKIE_NAME = "bf_session";
 const SESSION_COOKIE_CONTEXT = "bot-factory-session-v1";
 const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_TOPICS_PER_SOCKET = 64;
 
-function writeArtifactAtomically(targetPath: string, data: Buffer): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  const tmp = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
-  const sab = new Int32Array(new SharedArrayBuffer(4));
+async function writeArtifactAtomically(targetPath: string, data: Buffer): Promise<void> {
+  await mkdir(dirname(targetPath), { recursive: true });
+  const tmp = join(dirname(targetPath), `.artifact-${process.pid}-${randomUUID()}.tmp`);
   try {
-    writeFileSync(tmp, data);
+    await writeFile(tmp, data);
     for (let attempt = 0; ; attempt++) {
       try {
-        renameSync(tmp, targetPath);
+        await rename(tmp, targetPath);
         return;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if ((code === "EPERM" || code === "EBUSY") && attempt < 4) {
-          Atomics.wait(sab, 0, 0, 50);
+          await new Promise((resolveRetry) => setTimeout(resolveRetry, 50));
           continue;
         }
         throw err;
@@ -76,7 +79,7 @@ function writeArtifactAtomically(targetPath: string, data: Buffer): void {
     }
   } catch (err) {
     try {
-      rmSync(tmp, { force: true });
+      await rm(tmp, { force: true });
     } catch {
       // ignore temp cleanup failure
     }
@@ -452,11 +455,12 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/api/config" && req.method === "GET") {
+          const exposed = redactHubConfigForExposure(this.runtimeCfg.config);
           return Response.json({
             config: {
-              ...this.runtimeCfg.config,
+              ...exposed,
               hub: {
-                ...this.runtimeCfg.config.hub,
+                ...exposed.hub,
                 port: boundPort,
               },
             },
@@ -682,7 +686,7 @@ export class DaemonServer {
           }
 
           try {
-            writeArtifactAtomically(abs, payloadBuf);
+            await writeArtifactAtomically(abs, payloadBuf);
             const st = statSync(abs);
             const relativePath = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
             const updatedAt = Math.floor(st.mtimeMs) || Date.now();
@@ -763,6 +767,7 @@ export class DaemonServer {
         return this.serveStaticUi(url.pathname);
       },
       websocket: {
+        maxPayloadLength: MAX_WS_PAYLOAD_BYTES,
         open: () => {},
         message: (ws, raw) => {
           this.handleWsMessage(ws, String(raw));
@@ -1021,6 +1026,9 @@ export class DaemonServer {
 
     if (msg.kind === "subscribe") {
       if (!isValidSubscriptionTopic(msg.topic)) return;
+      if (!ws.data.topics.has(msg.topic) && ws.data.topics.size >= MAX_TOPICS_PER_SOCKET) {
+        return;
+      }
       let set = this.topicSubscribers.get(msg.topic);
       if (!set) {
         set = new Set();

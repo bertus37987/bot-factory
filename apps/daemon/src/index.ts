@@ -268,6 +268,7 @@ export function startBotFactoryDaemon(overrides?: {
   engine.setBoundPort(port);
   nativeRuntime.setBlockedSelfPort(port);
   core.startOutboxWorker(200);
+  engine.getAutonomyLoop().resumePersistedGoals();
   memory.startDecaySweeper();
 
   process.stderr.write(

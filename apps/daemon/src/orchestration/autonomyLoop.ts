@@ -313,6 +313,34 @@ export class AutonomyLoop {
     return this.autonomousTaskIds.has(taskId);
   }
 
+  public resumePersistedGoalsForProject(projectId: string): number {
+    let dispatched = 0;
+    const resumableGoals = [...this.goals.values()]
+      .filter((goal) => goal.projectId === projectId && (goal.status === "active" || goal.status === "blocked"))
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+    for (const goal of resumableGoals) {
+      dispatched += this.dispatchUnblockedTasks(projectId, goal.goalId);
+    }
+    return dispatched;
+  }
+
+  public resumePersistedGoals(): number {
+    let dispatched = 0;
+    const projectIds = new Set(
+      [...this.goals.values()]
+        .filter((goal) => goal.status === "active" || goal.status === "blocked")
+        .map((goal) => goal.projectId),
+    );
+    for (const projectId of projectIds) {
+      try {
+        dispatched += this.resumePersistedGoalsForProject(projectId);
+      } catch {
+        // Restart recovery must never prevent daemon boot.
+      }
+    }
+    return dispatched;
+  }
+
   public markGoalReported(projectId: string, status: "milestone" | "completed" | "blocked", goalId?: string): GoalContext | null {
     const goal =
       (goalId ? this.goals.get(goalId) : null) ??

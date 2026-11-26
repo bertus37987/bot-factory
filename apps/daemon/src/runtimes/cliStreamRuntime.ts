@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 import { buildSafeSpawnCommand } from "./winSpawn";
+import { killPosixProcessGroupSync, processGroupSpawnOptions } from "./processTree";
 import type {
   AgentRuntime,
   AutonomyLevel,
@@ -496,6 +497,7 @@ export class CliStreamRuntime implements AgentRuntime {
       stdout: "pipe",
       stderr: "pipe",
       env: state.env,
+      ...processGroupSpawnOptions(),
     };
     if (spawnCmd.windowsVerbatimArguments) {
       spawnOpts.windowsVerbatimArguments = true;
@@ -658,6 +660,7 @@ export class CliStreamRuntime implements AgentRuntime {
           stdout: "pipe",
           stderr: "pipe",
           env: codexEnv,
+          ...processGroupSpawnOptions(),
         };
         if (spawnCmd.windowsVerbatimArguments) {
           spawnOpts.windowsVerbatimArguments = true;
@@ -1211,18 +1214,7 @@ export class CliStreamRuntime implements AgentRuntime {
         }
       }
     } else {
-      if (pid) {
-        try {
-          process.kill(-pid, "SIGTERM");
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        proc.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
+      killPosixProcessGroupSync(proc);
     }
     if (markClosed) state.proc = null;
   }

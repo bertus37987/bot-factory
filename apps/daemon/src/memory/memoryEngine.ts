@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { HubConfig, MemoryFactRecord, MemoryKind } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
@@ -200,15 +200,23 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     }
   }
 
-  public readL1File(filePath: string, maxChars: number): { content: string; usedChars: number; maxChars: number; gaugeHeader: string } {
-    const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
-    const usedChars = content.length;
+  public readL1File(
+    filePath: string,
+    maxChars: number,
+    opts?: { maxReadChars?: number },
+  ): { content: string; usedChars: number; maxChars: number; gaugeHeader: string; truncated: boolean } {
+    const raw = this.scrubber.scrub(existsSync(filePath) ? readFileSync(filePath, "utf8") : "");
+    const usedChars = raw.length;
+    const readCap = Math.max(maxChars, opts?.maxReadChars ?? maxChars);
+    const truncated = usedChars > readCap;
+    const content = truncated ? raw.slice(0, readCap) : raw;
     const pct = Math.min(100, Math.round((usedChars / maxChars) * 100));
     return {
       content,
       usedChars,
       maxChars,
-      gaugeHeader: `[${pct}% — ${usedChars}/${maxChars} chars]`,
+      truncated,
+      gaugeHeader: `[${pct}% — ${Math.min(usedChars, maxChars)}/${maxChars} chars${truncated ? " — truncated" : ""}]`,
     };
   }
 
@@ -218,7 +226,18 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       throw new Error(`l1_capacity_exceeded: ${clean.length}/${maxChars} chars in ${filePath}. Consolidate before saving.`);
     }
     mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, clean, "utf8");
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      writeFileSync(tmpPath, clean, "utf8");
+      renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // best-effort temp cleanup
+      }
+      throw err;
+    }
     return { usedChars: clean.length, maxChars };
   }
 
@@ -297,16 +316,20 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     return { namespace, staticFacts, dynamicFacts };
   }
 
-  public queuePrefetch(namespace: string, queryHint: string): void {
+  private prefetchCacheKey(namespace: string, scopeKey?: string): string {
+    return `${namespace}\u001f${scopeKey ?? "shared"}`;
+  }
+
+  public queuePrefetch(namespace: string, queryHint: string, scopeKey?: string): void {
     queueMicrotask(() => {
-      void this.recallForTurn(namespace, queryHint, 6).catch(() => {
+      void this.recallForTurn(namespace, queryHint, 6, scopeKey).catch(() => {
         // Fail-open invariant: memory prefetch must never break a turn
       });
     });
   }
 
-  public prefetch(namespace: string): string {
-    return this.prefetchCache.get(namespace) ?? "";
+  public prefetch(namespace: string, scopeKey?: string): string {
+    return this.prefetchCache.get(this.prefetchCacheKey(namespace, scopeKey)) ?? "";
   }
 
   public async ingestDocument(params: {
@@ -670,11 +693,12 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     return { facts, relatedFacts, messages, usedEmbeddings };
   }
 
-  public async recallForTurn(namespace: string, query: string, limit = 6): Promise<string> {
+  public async recallForTurn(namespace: string, query: string, limit = 6, scopeKey?: string): Promise<string> {
+    const cacheKey = this.prefetchCacheKey(namespace, scopeKey);
     try {
       const cleanQuery = this.scrubber.scrub(query).trim();
       if (!cleanQuery) {
-        this.prefetchCache.delete(namespace);
+        this.prefetchCache.delete(cacheKey);
         return "";
       }
       const res = await this.hybridSearch(namespace, cleanQuery, limit);
@@ -693,14 +717,14 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       }
 
       if (lines.length === 0) {
-        this.prefetchCache.delete(namespace);
+        this.prefetchCache.delete(cacheKey);
         return "";
       }
 
       const block = this.scrubber.scrub(
         `<ephemeral_memory_recall namespace="${namespace}">\n${lines.join("\n")}\n</ephemeral_memory_recall>`,
       );
-      this.prefetchCache.set(namespace, block);
+      this.prefetchCache.set(cacheKey, block);
       return block;
     } catch {
       return "";

@@ -22,7 +22,7 @@ import {
   type RepoFileEntry,
 } from "@bot-factory/shared";
 import type { StateDatabase } from "../db/database";
-import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { canonicalRelativePathWithinRoot, isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import { expectDefined } from "../utils/assertions";
 
 // --- Low-level git runners ---
@@ -543,6 +543,50 @@ export function createBotWorktree(params: {
   }
   runGitSync(["worktree", "add", "-b", branch, worktreePath, "HEAD"], params.repoPath);
   return { worktreePath, branch };
+}
+
+export function worktreeHasUnmergedChangesSync(params: {
+  repoPath: string;
+  worktreePath?: string | null;
+  branch?: string | null;
+}): boolean {
+  if (!params.branch) return false;
+  if (!params.repoPath || !existsSync(params.repoPath)) return true;
+
+  try {
+    // Even if the worktree directory was deleted on disk, check whether the branch still exists with unmerged commits.
+    if (!params.worktreePath || !existsSync(params.worktreePath)) {
+      const branchExists = runGitSync(["show-ref", "--verify", "--quiet", `refs/heads/${params.branch}`], params.repoPath, {
+        allowFail: true,
+      });
+      if (branchExists.code !== 0) return false;
+      const baseHead = runGitSync(["rev-parse", "--verify", "HEAD"], params.repoPath, { allowFail: true });
+      if (baseHead.code !== 0 || !baseHead.stdout) return true;
+      const ahead = runGitSync(["rev-list", "--count", `${baseHead.stdout}..${params.branch}`], params.repoPath, {
+        allowFail: true,
+      });
+      if (ahead.code !== 0) return true;
+      return Number(ahead.stdout || "0") > 0;
+    }
+
+    const inside = runGitSync(["rev-parse", "--is-inside-work-tree"], params.worktreePath, { allowFail: true });
+    if (inside.code !== 0) return true;
+
+    const status = runGitSync(["--no-optional-locks", "status", "--porcelain", "-uall"], params.worktreePath, {
+      allowFail: true,
+    });
+    if (status.code !== 0 || status.stdout.trim().length > 0) return true;
+
+    const baseHead = runGitSync(["rev-parse", "--verify", "HEAD"], params.repoPath, { allowFail: true });
+    if (baseHead.code !== 0 || !baseHead.stdout) return true;
+    const ahead = runGitSync(["rev-list", "--count", `${baseHead.stdout}..${params.branch}`], params.repoPath, {
+      allowFail: true,
+    });
+    if (ahead.code !== 0) return true;
+    return Number(ahead.stdout || "0") > 0;
+  } catch {
+    return true;
+  }
 }
 
 export function removeBotWorktree(repoPath: string, worktreePath: string): void {
@@ -1085,6 +1129,7 @@ export async function mergeBotWorktree(params: {
   preMergeRef?: string;
   conflicts?: string[];
   cleanedWorktree: boolean;
+  cleanupError?: string;
   error?: string;
 }> {
   if (!params.repoPath || !existsSync(params.repoPath)) {
@@ -1190,11 +1235,13 @@ export async function mergeBotWorktree(params: {
 
   const mergeCommitSha = (await runGit(["rev-parse", "HEAD"], params.repoPath)).stdout;
   let cleanedWorktree = true;
+  let cleanupError: string | undefined;
   if (params.worktreePath) {
     try {
       removeBotWorktree(params.repoPath, params.worktreePath);
-    } catch {
+    } catch (err) {
       cleanedWorktree = false;
+      cleanupError = err instanceof Error ? err.message : String(err);
     }
   }
   await runGit(["branch", "-D", params.branch], params.repoPath, { allowFail: true });
@@ -1204,6 +1251,7 @@ export async function mergeBotWorktree(params: {
     mergeCommitSha,
     preMergeRef,
     cleanedWorktree,
+    ...(cleanupError ? { cleanupError } : {}),
   };
 }
 
@@ -1539,8 +1587,7 @@ export function readSafeRepoFile(
   if (!check.ok) {
     throw new Error("path_traversal_blocked");
   }
-  const realRoot = existsSync(targetRoot) ? realpathSync(resolve(targetRoot)) : resolve(targetRoot);
-  const posixRel = relative(realRoot, check.absTarget).split(sep).join("/");
+  const posixRel = canonicalRelativePathWithinRoot(targetRoot, check.absTarget);
   if (posixRel && isSensitiveRepoRelPath(posixRel)) {
     throw new Error("sensitive_path_blocked");
   }

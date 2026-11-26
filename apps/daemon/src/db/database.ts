@@ -33,7 +33,7 @@ import {
 import { isPidAlive, isWindowsProcessMatchingHint } from "../utils/fsUtil";
 import { expectDefined } from "../utils/assertions";
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 export interface PersistedTeamGoalRow {
   goalId: string;
@@ -229,7 +229,7 @@ export class StateDatabase {
       CREATE TABLE IF NOT EXISTS runtime_meta (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         epoch INTEGER NOT NULL DEFAULT 0,
-        schema_version INTEGER NOT NULL DEFAULT 3,
+        schema_version INTEGER NOT NULL DEFAULT 5,
         instance_id TEXT NOT NULL,
         daemon_pid INTEGER NOT NULL,
         fts_stale INTEGER NOT NULL DEFAULT 0,
@@ -528,18 +528,18 @@ export class StateDatabase {
       CREATE INDEX IF NOT EXISTS idx_selfmod_status ON self_mod_proposals(status, updated_at);
 
       CREATE TABLE IF NOT EXISTS team_goals (
-        goal_id TEXT PRIMARY KEY,
+        id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
         goal TEXT NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('active','completed','blocked')) DEFAULT 'active',
         autonomy_level TEXT,
         reasoning_effort TEXT,
-        task_ids_json TEXT NOT NULL DEFAULT '[]',
         reported INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_team_goals_project ON team_goals(project_id, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_team_goals_project_status ON team_goals(project_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS idx_inbox_notices_dismissed_created ON inbox_notices(dismissed, created_at);
       CREATE INDEX IF NOT EXISTS idx_events_topic_type_seq ON events(topic, event_type, seq);
       CREATE INDEX IF NOT EXISTS idx_session_admissions_status ON session_admissions(session_id, status, created_at);
@@ -558,11 +558,68 @@ export class StateDatabase {
     this.ensureColumn("messages", "sender_agent_id", "TEXT");
     this.ensureColumn("messages", "sender_role", "TEXT");
 
-    // Idempotent v4 column upgrades for pre-existing v1/v2/v3 databases
+    // Idempotent v4/v5 column upgrades for pre-existing databases
     this.ensureColumn("agents", "autonomy_level", "TEXT");
     this.ensureColumn("agents", "reasoning_effort", "TEXT");
     this.ensureColumn("tasks", "goal_id", "TEXT");
     this.ensureColumn("tasks", "is_autonomous", "INTEGER NOT NULL DEFAULT 0");
+
+    // Schema v5: unify legacy v4 team_goals(goal_id, ..., task_ids_json) into normalized team_goals(id, ...)
+    const tgCols = new Set(
+      (this.db.query("PRAGMA table_info(team_goals)").all() as Array<{ name: string }>).map((c) => c.name),
+    );
+    if (tgCols.has("goal_id") && !tgCols.has("id")) {
+      const legacyRows = this.db.query("SELECT * FROM team_goals").all() as Array<Record<string, unknown>>;
+      this.db.exec(`
+        ALTER TABLE team_goals RENAME TO team_goals_v4_legacy;
+        CREATE TABLE team_goals (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          goal TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('active','completed','blocked')) DEFAULT 'active',
+          autonomy_level TEXT,
+          reasoning_effort TEXT,
+          reported INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_team_goals_project ON team_goals(project_id, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_team_goals_project_status ON team_goals(project_id, status, updated_at);
+      `);
+      const insertGoal = this.db.query(
+        `INSERT OR REPLACE INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const linkTask = this.db.query("UPDATE tasks SET goal_id = coalesce(goal_id, ?), is_autonomous = 1 WHERE id = ?");
+      for (const r of legacyRows) {
+        const gid = String(r.goal_id);
+        const rawStatus = String(r.status ?? "active");
+        const normalizedStatus =
+          rawStatus === "completed" || rawStatus === "blocked" ? rawStatus : "active";
+        insertGoal.run(
+          gid,
+          String(r.project_id),
+          String(r.goal),
+          normalizedStatus,
+          r.autonomy_level ? String(r.autonomy_level) : null,
+          r.reasoning_effort ? String(r.reasoning_effort) : null,
+          Number(r.reported ?? 0),
+          Number(r.created_at),
+          Number(r.updated_at),
+        );
+        try {
+          const tids = JSON.parse(String(r.task_ids_json || "[]")) as unknown;
+          if (Array.isArray(tids)) {
+            for (const tid of tids) {
+              if (typeof tid === "string" && tid) linkTask.run(gid, tid);
+            }
+          }
+        } catch {
+          // ignore malformed legacy json
+        }
+      }
+      this.db.exec("DROP TABLE team_goals_v4_legacy;");
+    }
 
     // Recreate live_memory_facts view cleanly for epoch-ms forget_after comparisons
     this.db.exec(`
@@ -1063,21 +1120,20 @@ export class StateDatabase {
     };
   }
 
-  // --- Team Goals (Schema v4 Autonomous DAG Persistence) ---
+  // --- Team Goals (Schema v5 Normalized Autonomous DAG Persistence) ---
 
   public upsertTeamGoal(g: PersistedTeamGoalRow): void {
     this.assertWritable();
     this.runAtomicWrite(() => {
       this.db
         .query(
-          `INSERT INTO team_goals (goal_id, project_id, goal, status, autonomy_level, reasoning_effort, task_ids_json, reported, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(goal_id) DO UPDATE SET
+          `INSERT INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
              goal = excluded.goal,
              status = excluded.status,
              autonomy_level = excluded.autonomy_level,
              reasoning_effort = excluded.reasoning_effort,
-             task_ids_json = excluded.task_ids_json,
              reported = excluded.reported,
              updated_at = excluded.updated_at`,
         )
@@ -1088,11 +1144,16 @@ export class StateDatabase {
           g.status,
           g.autonomyLevel ?? null,
           g.reasoningEffort ?? null,
-          JSON.stringify(g.taskIds),
           g.reported ? 1 : 0,
           g.createdAt,
           g.updatedAt,
         );
+      if (g.taskIds.length > 0) {
+        const linkTask = this.db.query("UPDATE tasks SET goal_id = ?, is_autonomous = 1 WHERE id = ?");
+        for (const tid of g.taskIds) {
+          linkTask.run(g.goalId, tid);
+        }
+      }
     });
   }
 
@@ -1102,18 +1163,37 @@ export class StateDatabase {
           Record<string, unknown>
         >)
       : (this.db.query("SELECT * FROM team_goals ORDER BY updated_at DESC").all() as Array<Record<string, unknown>>);
-    return rows.map((r) => ({
-      goalId: String(r.goal_id),
-      projectId: String(r.project_id),
-      goal: String(r.goal),
-      status: String(r.status) as PersistedTeamGoalRow["status"],
-      ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
-      ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
-      taskIds: JSON.parse(String(r.task_ids_json || "[]")) as string[],
-      reported: Number(r.reported ?? 0) === 1,
-      createdAt: Number(r.created_at),
-      updatedAt: Number(r.updated_at),
-    }));
+    const taskLinks = projectId
+      ? (this.db
+          .query("SELECT id, goal_id FROM tasks WHERE project_id = ? AND goal_id IS NOT NULL ORDER BY created_at ASC")
+          .all(projectId) as Array<{ id: string; goal_id: string }>)
+      : (this.db
+          .query("SELECT id, goal_id FROM tasks WHERE goal_id IS NOT NULL ORDER BY created_at ASC")
+          .all() as Array<{ id: string; goal_id: string }>);
+    const taskIdsByGoal = new Map<string, string[]>();
+    for (const link of taskLinks) {
+      let arr = taskIdsByGoal.get(link.goal_id);
+      if (!arr) {
+        arr = [];
+        taskIdsByGoal.set(link.goal_id, arr);
+      }
+      arr.push(String(link.id));
+    }
+    return rows.map((r) => {
+      const goalId = String(r.id);
+      return {
+        goalId,
+        projectId: String(r.project_id),
+        goal: String(r.goal),
+        status: String(r.status) as PersistedTeamGoalRow["status"],
+        ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
+        ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
+        taskIds: taskIdsByGoal.get(goalId) ?? [],
+        reported: Number(r.reported ?? 0) === 1,
+        createdAt: Number(r.created_at),
+        updatedAt: Number(r.updated_at),
+      };
+    });
   }
 
   public markTaskAutonomousFlag(taskId: string, goalId?: string | null): void {

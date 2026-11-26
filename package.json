@@ -1,6 +1,7 @@
 {
   "name": "bot-factory-harness",
   "private": true,
+  "license": "MIT",
   "version": "0.1.0",
   "workspaces": [
     "packages/*",
@@ -16,7 +17,7 @@
     "typecheck": "bun x tsc --noEmit -p packages/shared/tsconfig.json && bun x tsc --noEmit -p apps/daemon/tsconfig.json && bun x tsc --noEmit -p apps/web/tsconfig.json && bun x tsc --noEmit -p tests/tsconfig.json",
     "lint": "bun x biome check --error-on-warnings packages apps tests",
     "test": "bun test tests",
-    "check": "bun run typecheck && bun run lint && bun test tests && bun run build:web"
+    "check": "bun run typecheck && bun run lint && bun run build:web && bun test tests"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",

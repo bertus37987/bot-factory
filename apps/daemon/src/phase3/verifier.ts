@@ -20,6 +20,7 @@ import type { AcpSubprocessRuntime } from "../runtimes/acpSubprocessRuntime";
 import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
+import { killPosixProcessGroupSync, processGroupSpawnOptions } from "../runtimes/processTree";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, ResolvedRoute, RuntimeSessionHandle, RuntimeSessionSpec } from "../runtimes/types";
 import { expectDefined } from "../utils/assertions";
@@ -249,15 +250,7 @@ function killProcessTreeSync(proc: ReturnType<typeof Bun.spawn>): void {
       // Fall back to direct kill below
     }
   }
-  try {
-    proc.kill("SIGKILL");
-  } catch {
-    try {
-      proc.kill();
-    } catch {
-      // Process already exited
-    }
-  }
+  killPosixProcessGroupSync(proc);
 }
 
 async function readStreamTail(
@@ -337,6 +330,7 @@ export async function runProjectVerifyChecks(
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      ...processGroupSpawnOptions(),
     };
     if (usesShell && process.platform === "win32") {
       spawnOpts.windowsVerbatimArguments = true;

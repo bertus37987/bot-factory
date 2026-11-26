@@ -1,5 +1,5 @@
 import type { ProjectRecord, RpcCommand, SubscriptionTopic } from "@bot-factory/shared";
-import { saveHubConfig } from "../config";
+import { redactHubConfigForExposure, restoreRedactedProviderEnvValues, saveHubConfig } from "../config";
 import { mergeOpenByosConfigPatch } from "../phase3/selfMod";
 import type { EngineOperations } from "./engineContext";
 
@@ -15,25 +15,28 @@ export function handleConfigUpdate(ctx: EngineOperations, cmd: Extract<RpcComman
       throw new Error("invalid_config_patch_json");
     }
 
+    const patchObj = patch as Record<string, unknown>;
+    restoreRedactedProviderEnvValues(patchObj, ctx.runtimeCfg.config);
     const nextCfg = mergeOpenByosConfigPatch(
       ctx.runtimeCfg.config,
-      patch as Record<string, unknown>,
+      patchObj,
       ctx.runtimeCfg.config,
     );
     const prevCfg = ctx.runtimeCfg.config;
     const savedCfg = saveHubConfig(ctx.runtimeCfg.configPath, nextCfg);
+    const exposedCfg = redactHubConfigForExposure(savedCfg);
     ctx.reloadConfig(savedCfg);
 
     const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
     try {
       return ctx.core.commitCommand(cmd.commandId, cmd.type, () => ({
-        result: { config: savedCfg },
+        result: { config: exposedCfg },
         applyProjections: () => {
           ctx.db.addInboxNotice("info", "Hub configuration updated and hot-reloaded", {});
           statusEvt.payload = ctx.getQuietStatusProjection();
         },
         events: [
-          { topic: "global:status", eventType: "config.updated", payload: { config: savedCfg } },
+          { topic: "global:status", eventType: "config.updated", payload: { config: exposedCfg } },
           statusEvt,
         ],
         effects: [],

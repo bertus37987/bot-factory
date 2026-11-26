@@ -74,10 +74,19 @@ function lexicalWithinRoot(absRoot: string, absTarget: string): boolean {
   return sameDrive && (normTarget === normRoot || normTarget.startsWith(rootPrefix));
 }
 
+function normalizeTargetToRealRoot(realRoot: string, logicalRoot: string, targetPath: string): string {
+  if (lexicalWithinRoot(realRoot, targetPath)) return targetPath;
+  if (logicalRoot !== realRoot && lexicalWithinRoot(logicalRoot, targetPath)) {
+    return resolve(realRoot, relative(logicalRoot, targetPath));
+  }
+  return targetPath;
+}
+
 function resolveSymlinkStep(
   realRoot: string,
   current: string,
   depth: number,
+  logicalRoot = realRoot,
 ): { exists: boolean; escaped: boolean; resolvedPath: string } {
   let st;
   try {
@@ -118,11 +127,11 @@ function resolveSymlinkStep(
   if (!rawLink || rawLink.includes("\0") || rawLink.startsWith("\\\\") || rawLink.startsWith("//")) {
     return { exists: true, escaped: true, resolvedPath: current };
   }
-  const absLinkTarget = resolve(dirname(current), rawLink);
+  const absLinkTarget = normalizeTargetToRealRoot(realRoot, logicalRoot, resolve(dirname(current), rawLink));
   if (!lexicalWithinRoot(realRoot, absLinkTarget)) {
     return { exists: true, escaped: true, resolvedPath: absLinkTarget };
   }
-  if (!checkSegmentsWithinRealRoot(realRoot, realRoot, relative(realRoot, absLinkTarget), depth + 1)) {
+  if (!checkSegmentsWithinRealRoot(realRoot, realRoot, relative(realRoot, absLinkTarget), depth + 1, logicalRoot)) {
     return { exists: true, escaped: true, resolvedPath: absLinkTarget };
   }
   return { exists: true, escaped: false, resolvedPath: absLinkTarget };
@@ -133,6 +142,7 @@ function checkSegmentsWithinRealRoot(
   baseStart: string,
   relFromRoot: string,
   depth: number,
+  logicalRoot = realRoot,
 ): boolean {
   if (depth > 16) return false;
   if (!relFromRoot || relFromRoot === ".") return true;
@@ -143,7 +153,7 @@ function checkSegmentsWithinRealRoot(
   for (const seg of segments) {
     if (seg === "..") return false;
     current = join(current, seg);
-    const step = resolveSymlinkStep(realRoot, current, depth);
+    const step = resolveSymlinkStep(realRoot, current, depth, logicalRoot);
     if (step.escaped) return false;
     if (!step.exists) return true;
     current = step.resolvedPath;
@@ -152,7 +162,7 @@ function checkSegmentsWithinRealRoot(
   return true;
 }
 
-function checkRawRelativeSegmentsWithinRealRoot(realRoot: string, candidatePath: string): boolean {
+function checkRawRelativeSegmentsWithinRealRoot(realRoot: string, candidatePath: string, logicalRoot = realRoot): boolean {
   if (isAbsolute(candidatePath)) return true;
   const rawParts = candidatePath.split(/[\\/]+/).filter(Boolean);
   if (!rawParts.includes("..")) return true;
@@ -172,7 +182,7 @@ function checkRawRelativeSegmentsWithinRealRoot(realRoot: string, candidatePath:
     }
     current = join(current, seg);
     if (missingPrefix) continue;
-    const step = resolveSymlinkStep(realRoot, current, 0);
+    const step = resolveSymlinkStep(realRoot, current, 0, logicalRoot);
     if (step.escaped) return false;
     if (!step.exists) {
       missingPrefix = true;
@@ -259,7 +269,11 @@ export function isDisallowedOutboundUrl(rawUrl: string, selfDaemonPort?: number)
   return null;
 }
 
-function resolveCanonicalWithinRoot(realRoot: string, relFromRoot: string): { ok: boolean; canonicalPath: string } {
+function resolveCanonicalWithinRoot(
+  realRoot: string,
+  relFromRoot: string,
+  logicalRoot = realRoot,
+): { ok: boolean; canonicalPath: string } {
   if (!relFromRoot || relFromRoot === ".") {
     return { ok: true, canonicalPath: realRoot };
   }
@@ -270,7 +284,7 @@ function resolveCanonicalWithinRoot(realRoot: string, relFromRoot: string): { ok
     if (seg === "..") return { ok: false, canonicalPath: "" };
     current = join(current, seg);
     if (missingPrefix) continue;
-    const step = resolveSymlinkStep(realRoot, current, 0);
+    const step = resolveSymlinkStep(realRoot, current, 0, logicalRoot);
     if (step.escaped) return { ok: false, canonicalPath: "" };
     if (!step.exists) {
       missingPrefix = true;
@@ -282,6 +296,15 @@ function resolveCanonicalWithinRoot(realRoot: string, relFromRoot: string): { ok
     return { ok: false, canonicalPath: "" };
   }
   return { ok: true, canonicalPath: current };
+}
+
+export function canonicalRelativePathWithinRoot(rootDir: string, absTarget: string): string {
+  try {
+    const realRoot = stripWinExtendedPrefix(realpathSync(resolve(rootDir)));
+    return relative(realRoot, absTarget).split(sep).join("/");
+  } catch {
+    return relative(resolve(rootDir), absTarget).split(sep).join("/");
+  }
 }
 
 export function isPathStrictlyWithinRoot(rootDir: string, candidatePath: string): { ok: boolean; absTarget: string } {
@@ -317,14 +340,14 @@ export function isPathStrictlyWithinRoot(rootDir: string, candidatePath: string)
       return { ok: false, absTarget };
     }
     const realRoot = stripWinExtendedPrefix(realpathSync(absRoot));
-    if (!checkRawRelativeSegmentsWithinRealRoot(realRoot, candidatePath)) {
+    if (!checkRawRelativeSegmentsWithinRealRoot(realRoot, candidatePath, absRoot)) {
       return { ok: false, absTarget };
     }
     const relFromRoot = relative(absRoot, absTarget);
-    if (!checkSegmentsWithinRealRoot(realRoot, realRoot, relFromRoot, 0)) {
+    if (!checkSegmentsWithinRealRoot(realRoot, realRoot, relFromRoot, 0, absRoot)) {
       return { ok: false, absTarget };
     }
-    const canonical = resolveCanonicalWithinRoot(realRoot, relFromRoot);
+    const canonical = resolveCanonicalWithinRoot(realRoot, relFromRoot, absRoot);
     if (!canonical.ok) {
       return { ok: false, absTarget };
     }
