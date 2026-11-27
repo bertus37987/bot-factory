@@ -62,7 +62,7 @@
 
 .toast-stack {
   position: fixed;
-  top: 56px;
+  bottom: 42px;
   right: 16px;
   display: flex;
   flex-direction: column;

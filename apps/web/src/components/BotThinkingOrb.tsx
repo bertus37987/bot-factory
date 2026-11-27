@@ -22,19 +22,19 @@ function useIsDarkTheme(): boolean {
 }
 
 const ORB_TINT_DARK: Record<OrbTone, string | undefined> = {
-  neutral: "#e9d5ff",
-  active: "#a855f7",
-  success: "#4ade80",
-  warning: "#fbbf24",
-  danger: "#fb7185",
+  neutral: "#d0deeb",
+  active: "#6eddff",
+  success: "#6effd6",
+  warning: "#ffcd42",
+  danger: "#ff8442",
 };
 
 const ORB_TINT_LIGHT: Record<OrbTone, string | undefined> = {
   neutral: undefined,
-  active: "#6d28d9",
-  success: "#165e3d",
+  active: "#0847c4",
+  success: "#0b6e4f",
   warning: "#8a530b",
-  danger: "#9e2626",
+  danger: "#c23b16",
 };
 
 export type OrbTone = "neutral" | "active" | "success" | "warning" | "danger";

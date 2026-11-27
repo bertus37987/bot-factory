@@ -8,6 +8,7 @@ import {
   Layers,
   PanelLeftOpen,
   Plus,
+  Sparkles,
   WifiOff,
   X,
 } from "lucide-react";
@@ -39,6 +40,7 @@ import { CommandPalette, type PaletteEntry } from "./components/CommandPalette";
 import type { AutonomyLevel, ModelTargetSelection } from "./components/PrecisionComposer";
 import type { ReasoningEffort } from "./components/ReasoningEffortSlider";
 import { ResizeSplitter } from "./components/ResizeSplitter";
+import { BotProfileDrawer } from "./components/seals/BotProfileDrawer";
 import { ToastStack, type ToastItem } from "./components/ToastStack";
 import {
   artifactKindToTabKind,
@@ -55,7 +57,41 @@ import {
 } from "./appUtils";
 import { BotSpawnModal } from "./studio/BotSpawnModal";
 import { EscalationInbox } from "./studio/EscalationInbox";
+import { NeedsYouRangefinder } from "./studio/NeedsYouRangefinder";
 import { ProjectModal } from "./studio/ProjectModal";
+import { WallpaperBackdrop } from "./styles/WallpaperBackdrop";
+import "./styles/nous-glass-tokens.css";
+import "./components/seals/seals.css";
+
+const LS_WALLPAPER = "bf_wallpaper";
+const LS_MONOGRAM_MODE = "bf_monogram_mode";
+
+type WallpaperPreset = "mist-slate" | "vanta-field";
+
+function readStoredWallpaper(): WallpaperPreset {
+  try {
+    const raw = localStorage.getItem(LS_WALLPAPER);
+    return raw === "mist-slate" ? "mist-slate" : "vanta-field";
+  } catch {
+    return "vanta-field";
+  }
+}
+
+function readStoredMonogramMode(): boolean {
+  try {
+    return localStorage.getItem(LS_MONOGRAM_MODE) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest("[contenteditable='true']"));
+}
 
 const SettingsView = lazy(() =>
   import("./studio/SettingsView").then((module) => ({ default: module.SettingsView })),
@@ -72,10 +108,14 @@ function MainAgentHeaderProfile({
   streamingStore,
   metaAgentStatus,
   model,
+  monogramMode,
+  onOpenDrawer,
 }: {
   streamingStore: StreamingStore;
   metaAgentStatus?: AgentRecord["status"];
   model?: string;
+  monogramMode?: boolean;
+  onOpenDrawer?: () => void;
 }) {
   const streaming = useIsChatStreaming(streamingStore);
   const status = streaming ? "working" : metaAgentStatus;
@@ -87,6 +127,9 @@ function MainAgentHeaderProfile({
       status={status}
       model={model}
       seed="main-agent"
+      order="nous"
+      monogramMode={monogramMode}
+      onOpenDrawer={onOpenDrawer}
     />
   );
 }
@@ -110,6 +153,8 @@ export function App() {
     }
     return initial;
   });
+  const [wallpaperPreset, setWallpaperPreset] = useState<WallpaperPreset>(() => readStoredWallpaper());
+  const [monogramMode, setMonogramMode] = useState<boolean>(() => readStoredMonogramMode());
   const [world, setWorld] = useState<"chat" | "bots">("chat");
   const [drawerOpen, setDrawerOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1000 : true,
@@ -125,6 +170,7 @@ export function App() {
 
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
   const [botsSubView, setBotsSubView] = useState<BotsSubView>("chat_group");
 
   const [effort, setEffort] = useState<ReasoningEffort>("high");
@@ -141,6 +187,7 @@ export function App() {
   const [paletteIndex, setPaletteIndex] = useState(0);
 
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [needsYouOpen, setNeedsYouOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [botSpawnModalOpen, setBotSpawnModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -158,6 +205,7 @@ export function App() {
   drawerWidthRef.current = drawerWidth;
   const browserTabsRef = useRef<BrowserTab[]>([]);
   browserTabsRef.current = browserTabs;
+  const prevBrowserOpenRef = useRef(browserOpen);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // A fullscreen browser hides the center column; any navigation to Main/Teams/chat must leave it
@@ -174,6 +222,32 @@ export function App() {
       // Ignore storage write errors.
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_WALLPAPER, wallpaperPreset);
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, [wallpaperPreset]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_MONOGRAM_MODE, monogramMode ? "1" : "0");
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, [monogramMode]);
+
+  // Topology B: auto-collapse left .side-drawer when browserOpen transitions false -> true at <1600px,
+  // while respecting explicit manual toggle afterward.
+  useEffect(() => {
+    const wasOpen = prevBrowserOpenRef.current;
+    prevBrowserOpenRef.current = browserOpen;
+    if (!wasOpen && browserOpen && typeof window !== "undefined" && window.innerWidth < 1600) {
+      setDrawerOpen(false);
+    }
+  }, [browserOpen]);
 
   const pushToast = useCallback((message: string, tone: ToastItem["tone"] = "info") => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -216,6 +290,11 @@ export function App() {
     [projectAgents, selectedAgentId],
   );
 
+  const inspectedAgent = useMemo(
+    () => (inspectedAgentId ? bf.agents.find((a) => a.id === inspectedAgentId) ?? null : null),
+    [bf.agents, inspectedAgentId],
+  );
+
   // Diff/file context follows the visible composer target: an individual bot only in
   // single-bot chat; project/Team Lead context in group chat and Main Chat.
   const activeCodeAgentId = world === "bots" && botsSubView === "chat_single" ? activeAgent?.id ?? null : null;
@@ -239,6 +318,19 @@ export function App() {
   const activeDebates = activeProject ? bf.debatesByProject[activeProject.id] ?? [] : [];
   const activeVerifications = activeProject ? bf.verificationsByProject[activeProject.id] ?? [] : [];
   const activeCheckpoints = activeProject ? bf.checkpointsByProject[activeProject.id] ?? [] : [];
+
+  const pendingEscalations = bf.quietStatus.pendingEscalations ?? [];
+  const pendingEscalationsCount = pendingEscalations.length;
+  const costLabel = useMemo(() => {
+    const summary = bf.quietStatus.costSummary;
+    if (!summary) return undefined;
+    const usd = activeProject
+      ? (summary.byProjectUsd?.[activeProject.id] ?? summary.globalDailyUsd)
+      : summary.globalDailyUsd;
+    const formatted = usd > 0 && usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+    const cap = summary.globalDailyHardUsd ?? summary.globalDailySoftUsd ?? null;
+    return cap !== null ? `${formatted} / $${cap.toFixed(2)}` : formatted;
+  }, [bf.quietStatus.costSummary, activeProject]);
 
   const projectBrowserTabs = useMemo(() => {
     if (!activeProject) return [];
@@ -319,29 +411,6 @@ export function App() {
     };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, []);
-
-  // Global keyboard shortcuts (Ctrl+E world switch, Ctrl+K quick palette, Ctrl+B toggle drawer)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
-        e.preventDefault();
-        setWorld((w) => (w === "chat" ? "bots" : "chat"));
-        setBrowserDockMode((mode) => (mode === "fullscreen" ? "right" : mode));
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((o) => !o);
-        setPaletteQuery("");
-        setPaletteIndex(0);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        setDrawerOpen((o) => !o);
-      } else if (e.key === "Escape") {
-        setPaletteOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const openBrowserTab = useCallback((tab: Omit<BrowserTab, "id">) => {
@@ -475,6 +544,68 @@ export function App() {
     openDiffInBrowser,
   ]);
 
+  const handlePauseOrResumeShortcut = useCallback(() => {
+    const candidate =
+      (world === "bots" && botsSubView === "chat_single" ? activeAgent : null) ??
+      projectAgents.find((a) => a.status === "working" || a.status === "debating") ??
+      projectAgents.find((a) => a.status === "paused") ??
+      projectAgents[0] ??
+      null;
+    if (!candidate) return;
+    const action = candidate.status === "paused" ? "bot.resume" : "bot.pause";
+    void bf
+      .sendCommand({ type: action, agentId: candidate.id })
+      .then(() => {
+        pushToast(
+          `${action === "bot.pause" ? "Paused" : "Resumed"} ${candidate.name}`,
+          "info",
+        );
+      })
+      .catch((err) => {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      });
+  }, [world, botsSubView, activeAgent, projectAgents, bf.sendCommand, pushToast]);
+
+  // Global keyboard shortcuts (Ctrl+E, Ctrl+K, Ctrl+B, Alt+N, plus V/D/P outside inputs)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        setWorld((w) => (w === "chat" ? "bots" : "chat"));
+        setBrowserDockMode((mode) => (mode === "fullscreen" ? "right" : mode));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+        setPaletteQuery("");
+        setPaletteIndex(0);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setDrawerOpen((o) => !o);
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setNeedsYouOpen((o) => !o);
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+        setNeedsYouOpen(false);
+        setInspectedAgentId(null);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !isEditableEventTarget(e.target)) {
+        const key = e.key.toLowerCase();
+        if (key === "v") {
+          e.preventDefault();
+          toggleBrowserSidebar();
+        } else if (key === "d") {
+          e.preventDefault();
+          openDiffInBrowser(activeProject?.id);
+        } else if (key === "p") {
+          e.preventDefault();
+          handlePauseOrResumeShortcut();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeProject?.id, toggleBrowserSidebar, openDiffInBrowser, handlePauseOrResumeShortcut]);
+
   const chatTargetKey = `chat:${activeProject?.id ?? "none"}`;
   const botsTargetKey =
     botsSubView === "chat_single" && activeAgent
@@ -574,6 +705,32 @@ export function App() {
       });
     },
     [bf.sendCommand, metaAgent, pushToast],
+  );
+
+  const handleCreateSchedule = useCallback(
+    async (input: {
+      name: string;
+      kind: "cron" | "once";
+      cronExpr?: string;
+      runAt?: number;
+      goalText: string;
+    }) => {
+      if (!activeProject) {
+        pushToast("Create or select a project before creating a scheduled routine.", "error");
+        return;
+      }
+      await bf.sendCommand({
+        type: "schedule.create",
+        projectId: activeProject.id,
+        name: input.name,
+        kind: input.kind,
+        ...(input.cronExpr ? { cronExpr: input.cronExpr } : {}),
+        ...(input.runAt !== undefined ? { runAt: input.runAt } : {}),
+        promptTemplate: input.goalText,
+      });
+      pushToast(`Scheduled routine "${input.name}" armed`, "success");
+    },
+    [activeProject, bf.sendCommand, pushToast],
   );
 
   // Compute Context/Memory Ring % from loaded L1 memory budgets
@@ -725,6 +882,8 @@ export function App() {
       streamingStore={bf.streamingStore}
       metaAgentStatus={metaAgent?.status}
       model={effectiveChatTarget ? `${effectiveChatTarget.provider}/${effectiveChatTarget.model}` : undefined}
+      monogramMode={monogramMode}
+      onOpenDrawer={metaAgent ? () => setInspectedAgentId(metaAgent.id) : undefined}
     />
   );
 
@@ -748,6 +907,8 @@ export function App() {
 
   return (
     <div className={`app-shell-v3${world === "bots" ? " bots-inbox-active" : ""}${browserOpen ? " workspace-browser-open" : ""}`}>
+      <WallpaperBackdrop preset={wallpaperPreset} />
+
       {/* Destination Rail */}
       <DestinationRail
         world={world}
@@ -759,6 +920,8 @@ export function App() {
         theme={theme}
         runningBots={bf.quietStatus.runningBots}
         inboxAlertCount={inboxAlertCount}
+        pendingEscalationsCount={pendingEscalationsCount}
+        needsYouOpen={needsYouOpen}
         permissionsPending={bf.pendingPermissions.length > 0}
         onOpenMain={() => {
           setWorld("chat");
@@ -780,6 +943,7 @@ export function App() {
           setPaletteIndex(0);
         }}
         onToggleInbox={() => setInboxOpen((o) => !o)}
+        onOpenNeedsYou={() => setNeedsYouOpen((o) => !o)}
         onOpenMemoryStudio={() => {
           setMemoryStudioOpen(true);
           void bf.fetchMemoryStudio(activeProject?.id).catch((err) => {
@@ -795,623 +959,820 @@ export function App() {
         onToggleTheme={() => setTheme((t) => (t === "vanta" ? "light" : "vanta"))}
       />
 
-      {/* Secondary Resizable & Collapsible Contextual Drawer */}
-      {drawerOpen && (
-        <>
-          <aside className={`side-drawer ${world === "bots" ? "bots-inbox-drawer" : ""}`} style={{ width: drawerWidth }}>
-            <button
-              type="button"
-              className="drawer-close-btn"
-              onClick={() => setDrawerOpen(false)}
-              aria-label="Close navigation panel"
-              title="Close panel (Ctrl+B)"
-            >
-              <X size={13} strokeWidth={1.8} />
-            </button>
-          {world === "chat" ? (
+      <div
+        className="app-shell-main-stack"
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+          position: "relative",
+          zIndex: 1,
+        }}
+      >
+        <div
+          className="app-shell-workspace-row"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            display: "flex",
+          }}
+        >
+          {/* Secondary Resizable & Collapsible Contextual Drawer */}
+          {drawerOpen && (
             <>
-              <div className="drawer-header">
-                <span className="drawer-title">Conversations</span>
-              </div>
-
-              <div className="drawer-scroll">
+              <aside className={`side-drawer ${world === "bots" ? "bots-inbox-drawer" : ""}`} style={{ width: drawerWidth }}>
                 <button
                   type="button"
-                  className="drawer-new-btn"
-                  onClick={() => setProjectModalOpen(true)}
+                  className="drawer-close-btn"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Close navigation panel"
+                  title="Close panel (Ctrl+B)"
                 >
-                  <FolderPlus size={14} strokeWidth={1.6} />
-                  <span>New Project</span>
+                  <X size={13} strokeWidth={1.8} />
                 </button>
-
-                <div className="drawer-section">
-                  <div className="section-eyebrow">
-                    <span>Projects</span>
+              {world === "chat" ? (
+                <>
+                  <div className="drawer-header">
+                    <span className="drawer-title">Conversations</span>
                   </div>
-                  {bf.projects.length === 0 && (
-                    <div className="drawer-empty-hint">No projects yet. Create one to start.</div>
-                  )}
-                  {bf.projects.map((p) => {
-                    const isActive = activeProject?.id === p.id;
-                    const expanded = expandedProjectIds[p.id] ?? isActive;
-                    const members = bf.agents.filter((a) => a.projectId === p.id && a.scope !== "sidekick");
-                    const roles = members.map((a) => resolveBotRole(a).role);
-                    return (
-                      <div key={p.id} className="drawer-project-accordion">
-                        <button
-                          type="button"
-                          className={`drawer-item drawer-project-row ${isActive ? "active" : ""}`}
-                          aria-expanded={expanded}
-                          onClick={() => {
-                            setSelectedProjectId(p.id);
-                            setExpandedProjectIds((prev) => ({ ...prev, [p.id]: isActive ? !expanded : true }));
-                          }}
-                        >
-                          {expanded ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
-                          <span className="drawer-item-label">{p.name}</span>
-                          <span className="drawer-item-meta">{members.length} {members.length === 1 ? "bot" : "bots"}</span>
-                        </button>
-                        {expanded && (
-                          <div className="drawer-thread-list">
-                            <button
-                              type="button"
-                              className={`drawer-thread-item ${isActive && world === "chat" ? "active" : ""}`}
-                              onClick={() => {
-                                setSelectedProjectId(p.id);
-                                setWorld("chat");
-                                exitBrowserFullscreen();
-                                if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
-                              }}
-                            >
-                              <BotAvatar role="orchestrator" size={22} seed={`${p.id}-main`} />
-                              <span className="drawer-thread-copy">
-                                <span>Main Agent</span>
-                                <small>Decisions and delivery</small>
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              className="drawer-thread-item"
-                              onClick={() => {
-                                setSelectedProjectId(p.id);
-                                setSelectedAgentId(null);
-                                setBotsSubView("chat_group");
-                                setWorld("bots");
-                                exitBrowserFullscreen();
-                                if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
-                              }}
-                            >
-                              <GroupAvatarCluster roles={roles.length > 0 ? roles : ["team_lead"]} totalCount={members.length} size={22} />
-                              <span className="drawer-thread-copy">
-                                <span>Team Chat</span>
-                                <small>{members.length} {members.length === 1 ? "bot" : "bots"} in channel</small>
-                              </span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
 
-                {activeProject && activeArtifacts.length > 0 && (
-                  <div className="drawer-section drawer-files-section">
-                    <div className="section-eyebrow">
-                      <span>Files</span>
-                    </div>
-                    {activeArtifacts.map((art) => (
-                      <button
-                        key={art.relativePath}
-                        type="button"
-                        className="drawer-item"
-                        onClick={() => openArtifactInBrowser(art)}
-                      >
-                        {art.kind === "image" ? (
-                          <ImageTabIcon size={14} />
-                        ) : art.kind === "model_3d" ? (
-                          <Cube3DTabIcon size={14} />
-                        ) : (
-                          <DocTabIcon size={14} />
-                        )}
-                        <span className="drawer-item-label">{art.name}</span>
-                      </button>
-                    ))}
+                  <div className="drawer-scroll">
                     <button
                       type="button"
-                      className="drawer-item"
-                      onClick={() => openDiffInBrowser(activeProject.id)}
+                      className="drawer-new-btn"
+                      onClick={() => setProjectModalOpen(true)}
                     >
-                      <DiffBranchIcon size={14} />
-                      <span className="drawer-item-label">
-                        Git Diff ({activeGitDiff?.filesChanged ?? 0})
-                      </span>
+                      <FolderPlus size={14} strokeWidth={1.6} />
+                      <span>New Project</span>
                     </button>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="drawer-header">
-                <span className="drawer-title">Team Workspace</span>
-                <button
-                  type="button"
-                  className="btn xs"
-                  onClick={() => setProjectModalOpen(true)}
-                >
-                  <Plus size={12} strokeWidth={1.6} />
-                  <span>Project</span>
-                </button>
-              </div>
 
-              <div className="drawer-scroll">
-                {bf.projects.length === 0 && (
-                  <div className="drawer-empty-hint">
-                    No projects yet. Use <b>+ Project</b> to start.
-                  </div>
-                )}
-
-                {(activeProject ? [activeProject] : []).map((p) => {
-                  const allProjectBots = projectAgents;
-                  const topLevelBots = allProjectBots.filter((a) => a.scope !== "sidekick");
-                  const clusterRoles = topLevelBots.map((b) => resolveBotRole(b).role);
-
-                  return (
-                    <div key={p.id} className="drawer-section">
-                      <div className="drawer-proj-row">
-                        <div className="drawer-proj-title">
-                          <span>{p.name}</span>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn xs ghost"
-                          title="Spawn a new peer bot in an isolated worktree"
-                          onClick={() => {
-                            setSelectedProjectId(p.id);
-                            setBotSpawnModalOpen(true);
-                          }}
-                        >
-                          <Plus size={12} strokeWidth={1.6} />
-                          <span>Bot</span>
-                        </button>
+                    <div className="drawer-section">
+                      <div className="section-eyebrow">
+                        <span>Projects</span>
                       </div>
-
-                      <button
-                        type="button"
-                        className={`bot-roster-row ${botsSubView === "chat_group" ? "active" : ""}`}
-                        aria-current={botsSubView === "chat_group" ? "true" : undefined}
-                        onClick={() => selectBotsTeam(p.id)}
-                      >
-                        <GroupAvatarCluster
-                          roles={clusterRoles.length > 0 ? clusterRoles : ["team_lead", "builder"]}
-                          totalCount={topLevelBots.length}
-                          size={32}
-                        />
-                        <div className="bot-roster-copy">
-                          <div className="bot-roster-top">
-                            <span className="bot-roster-name">Group Chat</span>
-                          </div>
-                          <div className="bot-roster-sub">
-                            {topLevelBots.length} {topLevelBots.length === 1 ? "bot" : "bots"} in channel
-                          </div>
-                        </div>
-                      </button>
-
-                      {topLevelBots.map((bot) => {
-                        const meta = resolveBotRole(bot);
-                        const isSel = activeAgent?.id === bot.id && botsSubView === "chat_single";
-                        const subagents = allProjectBots.filter(
-                          (s) => s.scope === "sidekick" && s.parentAgentId === bot.id,
-                        );
-                        const subExpanded = expandedSubagentParents[bot.id] ?? true;
-
+                      {bf.projects.length === 0 && (
+                        <div className="drawer-empty-hint">No projects yet. Create one to start.</div>
+                      )}
+                      {bf.projects.map((p) => {
+                        const isActive = activeProject?.id === p.id;
+                        const expanded = expandedProjectIds[p.id] ?? isActive;
+                        const members = bf.agents.filter((a) => a.projectId === p.id && a.scope !== "sidekick");
+                        const roles = members.map((a) => resolveBotRole(a).role);
                         return (
-                          <div key={bot.id} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                          <div key={p.id} className="drawer-project-accordion">
                             <button
                               type="button"
-                              className={`bot-roster-row ${isSel ? "active" : ""}`}
-                              aria-current={isSel ? "true" : undefined}
-                              onClick={() => selectRosterBot(bot.id)}
+                              className={`drawer-item drawer-project-row ${isActive ? "active" : ""}`}
+                              aria-expanded={expanded}
+                              onClick={() => {
+                                setSelectedProjectId(p.id);
+                                setExpandedProjectIds((prev) => ({ ...prev, [p.id]: isActive ? !expanded : true }));
+                              }}
                             >
-                              <BotAvatar
-                                role={meta.role}
-                                size={30}
-                                live
-                                decorative
-                                agentStatus={bot.status}
-                                seed={bot.id}
-                              />
-                              <div className="bot-roster-copy">
-                                <div className="bot-roster-top">
-                                  <span className="bot-roster-name">{bot.name}</span>
-                                  <JobTitlePill label={meta.jobTitle} role={meta.role} />
-                                </div>
-                                <div className="bot-roster-sub">
-                                  {bot.status.replaceAll("_", " ")}
-                                  {bot.lastSummary ? ` · ${bot.lastSummary}` : ""}
-                                </div>
-                              </div>
+                              {expanded ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
+                              <span className="drawer-item-label">{p.name}</span>
+                              <span className="drawer-item-meta">{members.length} {members.length === 1 ? "bot" : "bots"}</span>
                             </button>
-
-                            {subagents.length > 0 && (
-                              <div className="subagent-tree">
+                            {expanded && (
+                              <div className="drawer-thread-list">
                                 <button
                                   type="button"
-                                  className="subagent-tree-toggle"
-                                  aria-expanded={subExpanded}
-                                  onClick={() =>
-                                    setExpandedSubagentParents((prev) => ({
-                                      ...prev,
-                                      [bot.id]: !subExpanded,
-                                    }))
-                                  }
+                                  className={`drawer-thread-item ${isActive && world === "chat" ? "active" : ""}`}
+                                  onClick={() => {
+                                    setSelectedProjectId(p.id);
+                                    setWorld("chat");
+                                    exitBrowserFullscreen();
+                                    if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
+                                  }}
                                 >
-                                  {subExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                                  <span>Subagents ({subagents.length})</span>
+                                  <BotAvatar role="orchestrator" size={22} seed={`${p.id}-main`} />
+                                  <span className="drawer-thread-copy">
+                                    <span>Main Agent</span>
+                                    <small>Decisions and delivery</small>
+                                  </span>
                                 </button>
-                                {subExpanded &&
-                                  subagents.map((sub) => {
-                                    const subSel =
-                                      activeAgent?.id === sub.id && botsSubView === "chat_single";
-                                    return (
-                                      <button
-                                        key={sub.id}
-                                        type="button"
-                                        className={`subagent-node ${subSel ? "active" : ""}`}
-                                        aria-current={subSel ? "true" : undefined}
-                                        onClick={() => selectRosterBot(sub.id)}
-                                      >
-                                        <BotAvatar
-                                          live
-                                          decorative
-                                          role="cub"
-                                          size={22}
-                                          active={sub.status === "working"}
-                                          agentStatus={sub.status}
-                                          seed={sub.id}
-                                        />
-                                        <span className="drawer-item-label">{sub.name}</span>
-                                        <span className="mono-tag">{sub.subagentMode ?? "readonly"}</span>
-                                      </button>
-                                    );
-                                  })}
+                                <button
+                                  type="button"
+                                  className="drawer-thread-item"
+                                  onClick={() => {
+                                    setSelectedProjectId(p.id);
+                                    setSelectedAgentId(null);
+                                    setBotsSubView("chat_group");
+                                    setWorld("bots");
+                                    exitBrowserFullscreen();
+                                    if (window.matchMedia("(max-width: 999px)").matches) setDrawerOpen(false);
+                                  }}
+                                >
+                                  <GroupAvatarCluster roles={roles.length > 0 ? roles : ["team_lead"]} totalCount={members.length} size={22} />
+                                  <span className="drawer-thread-copy">
+                                    <span>Team Chat</span>
+                                    <small>{members.length} {members.length === 1 ? "bot" : "bots"} in channel</small>
+                                  </span>
+                                </button>
                               </div>
                             )}
                           </div>
                         );
                       })}
                     </div>
-                  );
-                })}
 
-                <div className="drawer-section drawer-tools-section">
-                  <div className="section-eyebrow">
-                    <span>Workspace</span>
+                    {activeProject && activeArtifacts.length > 0 && (
+                      <div className="drawer-section drawer-files-section">
+                        <div className="section-eyebrow">
+                          <span>Files</span>
+                        </div>
+                        {activeArtifacts.map((art) => (
+                          <button
+                            key={art.relativePath}
+                            type="button"
+                            className="drawer-item"
+                            onClick={() => openArtifactInBrowser(art)}
+                          >
+                            {art.kind === "image" ? (
+                              <ImageTabIcon size={14} />
+                            ) : art.kind === "model_3d" ? (
+                              <Cube3DTabIcon size={14} />
+                            ) : (
+                              <DocTabIcon size={14} />
+                            )}
+                            <span className="drawer-item-label">{art.name}</span>
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="drawer-item"
+                          onClick={() => openDiffInBrowser(activeProject.id)}
+                        >
+                          <DiffBranchIcon size={14} />
+                          <span className="drawer-item-label">
+                            Git Diff ({activeGitDiff?.filesChanged ?? 0})
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className={`drawer-item ${botsSubView === "board" ? "active" : ""}`}
-                    onClick={() => selectBotsWorkspace("board")}
-                  >
-                    <Kanban size={14} strokeWidth={1.6} />
-                    <span className="drawer-item-label">Task Board</span>
-                    <span className="mono-tag">{activeTasks.length}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`drawer-item ${botsSubView === "checkpoints" ? "active" : ""}`}
-                    onClick={() => selectBotsWorkspace("checkpoints")}
-                  >
-                    <GitBranch size={14} strokeWidth={1.6} />
-                    <span className="drawer-item-label">Checkpoints &amp; Merge</span>
-                    <span className="mono-tag">{activeCheckpoints.length}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`drawer-item ${botsSubView === "selfmod" ? "active" : ""}`}
-                    onClick={() => selectBotsWorkspace("selfmod")}
-                  >
-                    <Layers size={14} strokeWidth={1.6} />
-                    <span className="drawer-item-label">Self-Mod Sandbox</span>
-                    <span className="mono-tag">{bf.selfModProposals.length}</span>
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </aside>
-        <ResizeSplitter
-          orientation="vertical"
-          edge="right"
-          className="side-drawer-splitter"
-          ariaLabel="Resize sidebar width"
-          onDelta={(dx) => setDrawerWidth((prev) => clampDrawerWidth(prev + dx))}
-          onResizeEnd={() => writeStoredNumber(LS_DRAWER_W, drawerWidthRef.current)}
-        />
-        </>
-      )}
-
-      {/* Center Primary Column + Resizable 4-Mode In-App Browser Shell */}
-      <div
-        className="workspace-split"
-        style={{
-          flexDirection: browserOpen && browserDockMode === "bottom" ? "column" : "row",
-        }}
-      >
-        <section className={`center-column ${browserOpen && browserDockMode === "fullscreen" ? "hidden" : ""}`}>
-          {!bf.connected && (
-            <div className="ws-banner" role="status">
-              <div className="ws-banner-left">
-                <WifiOff size={14} strokeWidth={1.7} />
-                <span>
-                  Daemon WebSocket disconnected — reconnecting to 127.0.0.1
-                  {bf.reconnectingAttempt > 0 ? ` (attempt ${bf.reconnectingAttempt})` : ""}…
-                </span>
-              </div>
-              <span className="mono-tag">Read-only until restored</span>
-            </div>
-          )}
-
-          <header className={`center-header${world === "bots" ? " bots-topbar" : ""}`}>
-            <div className="center-header-left">
-              {!drawerOpen && (
-                <button
-                  type="button"
-                  className="btn xs ghost drawer-reopen-btn"
-                  onClick={() => setDrawerOpen(true)}
-                  aria-label="Open navigation panel"
-                  title="Open panel (Ctrl+B)"
-                >
-                  <PanelLeftOpen size={15} strokeWidth={1.7} />
-                </button>
-              )}
-              {world === "bots" && (
-                <TeamSwitcher projects={bf.projects} agents={bf.agents} project={activeProject} onSelect={selectBotsTeam} />
-              )}
-              {world === "chat" ? (
-                <>
-                  {mainProfile}
-                  <span className="center-header-title">Main Agent</span>
-                  {activeProject && <span className="mono-tag main-header-project">{activeProject.name}</span>}
-                </>
-              ) : botsSubView === "chat_group" && activeProject ? null : botsSubView === "chat_single" && activeAgent && activeBotMeta ? (
-                <>
-                  <AgentProfile
-                    key={activeAgent.id}
-                    name={activeAgent.name}
-                    role={activeBotMeta.role}
-                    job={activeBotMeta.jobTitle}
-                    status={activeAgent.status}
-                    model={`${activeAgent.provider}/${activeAgent.model}`}
-                    seed={activeAgent.id}
-                  />
-                  <span className="center-header-title">{activeAgent.name}</span>
-                  <JobTitlePill label={activeBotMeta.jobTitle} role={activeBotMeta.role} />
-                  <span className="bots-inspected-model" title={`${activeAgent.provider}/${activeAgent.model}`}>
-                    {activeAgent.model}
-                  </span>
-                  {activeAgent.worktreeBranch && (
-                    <span className="mono-tag">{activeAgent.worktreeBranch}</span>
-                  )}
                 </>
               ) : (
-                <span className="center-header-title">
-                  {botsSubView === "board"
-                    ? "Task Board"
-                    : botsSubView === "checkpoints"
-                      ? "Checkpoints & Merge"
-                      : "Self-Mod Sandbox"}
-                </span>
+                <>
+                  <div className="drawer-header">
+                    <span className="drawer-title">Team Workspace</span>
+                    <button
+                      type="button"
+                      className="btn xs"
+                      onClick={() => setProjectModalOpen(true)}
+                    >
+                      <Plus size={12} strokeWidth={1.6} />
+                      <span>Project</span>
+                    </button>
+                  </div>
+
+                  <div className="drawer-scroll">
+                    {bf.projects.length === 0 && (
+                      <div className="drawer-empty-hint">
+                        No projects yet. Use <b>+ Project</b> to start.
+                      </div>
+                    )}
+
+                    {(activeProject ? [activeProject] : []).map((p) => {
+                      const allProjectBots = projectAgents;
+                      const topLevelBots = allProjectBots.filter((a) => a.scope !== "sidekick");
+                      const clusterRoles = topLevelBots.map((b) => resolveBotRole(b).role);
+
+                      return (
+                        <div key={p.id} className="drawer-section">
+                          <div className="drawer-proj-row">
+                            <div className="drawer-proj-title">
+                              <span>{p.name}</span>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn xs ghost"
+                              title="Spawn a new peer bot in an isolated worktree"
+                              onClick={() => {
+                                setSelectedProjectId(p.id);
+                                setBotSpawnModalOpen(true);
+                              }}
+                            >
+                              <Plus size={12} strokeWidth={1.6} />
+                              <span>Bot</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            className={`bot-roster-row ${botsSubView === "chat_group" ? "active" : ""}`}
+                            aria-current={botsSubView === "chat_group" ? "true" : undefined}
+                            onClick={() => selectBotsTeam(p.id)}
+                          >
+                            <GroupAvatarCluster
+                              roles={clusterRoles.length > 0 ? clusterRoles : ["team_lead", "builder"]}
+                              totalCount={topLevelBots.length}
+                              size={32}
+                            />
+                            <div className="bot-roster-copy">
+                              <div className="bot-roster-top">
+                                <span className="bot-roster-name">Group Chat</span>
+                              </div>
+                              <div className="bot-roster-sub">
+                                {topLevelBots.length} {topLevelBots.length === 1 ? "bot" : "bots"} in channel
+                              </div>
+                            </div>
+                          </button>
+
+                          {topLevelBots.map((bot) => {
+                            const meta = resolveBotRole(bot);
+                            const isSel = activeAgent?.id === bot.id && botsSubView === "chat_single";
+                            const subagents = allProjectBots.filter(
+                              (s) => s.scope === "sidekick" && s.parentAgentId === bot.id,
+                            );
+                            const subExpanded = expandedSubagentParents[bot.id] ?? true;
+
+                            return (
+                              <div key={bot.id} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                                <button
+                                  type="button"
+                                  className={`bot-roster-row ${isSel ? "active" : ""}`}
+                                  aria-current={isSel ? "true" : undefined}
+                                  onClick={() => selectRosterBot(bot.id)}
+                                >
+                                  <BotAvatar
+                                    role={meta.role}
+                                    size={30}
+                                    live
+                                    decorative
+                                    agentStatus={bot.status}
+                                    seed={bot.id}
+                                  />
+                                  <div className="bot-roster-copy">
+                                    <div className="bot-roster-top">
+                                      <span className="bot-roster-name">{bot.name}</span>
+                                      <JobTitlePill label={meta.jobTitle} role={meta.role} />
+                                    </div>
+                                    <div className="bot-roster-sub">
+                                      {bot.status.replaceAll("_", " ")}
+                                      {bot.lastSummary ? ` · ${bot.lastSummary}` : ""}
+                                    </div>
+                                  </div>
+                                </button>
+
+                                {subagents.length > 0 && (
+                                  <div className="subagent-tree">
+                                    <button
+                                      type="button"
+                                      className="subagent-tree-toggle"
+                                      aria-expanded={subExpanded}
+                                      onClick={() =>
+                                        setExpandedSubagentParents((prev) => ({
+                                          ...prev,
+                                          [bot.id]: !subExpanded,
+                                        }))
+                                      }
+                                    >
+                                      {subExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                                      <span>Subagents ({subagents.length})</span>
+                                    </button>
+                                    {subExpanded &&
+                                      subagents.map((sub) => {
+                                        const subSel =
+                                          activeAgent?.id === sub.id && botsSubView === "chat_single";
+                                        return (
+                                          <button
+                                            key={sub.id}
+                                            type="button"
+                                            className={`subagent-node ${subSel ? "active" : ""}`}
+                                            aria-current={subSel ? "true" : undefined}
+                                            onClick={() => selectRosterBot(sub.id)}
+                                          >
+                                            <BotAvatar
+                                              live
+                                              decorative
+                                              role="cub"
+                                              size={22}
+                                              active={sub.status === "working"}
+                                              agentStatus={sub.status}
+                                              seed={sub.id}
+                                            />
+                                            <span className="drawer-item-label">{sub.name}</span>
+                                            <span className="mono-tag">{sub.subagentMode ?? "readonly"}</span>
+                                          </button>
+                                        );
+                                      })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+
+                    <div className="drawer-section drawer-tools-section">
+                      <div className="section-eyebrow">
+                        <span>Workspace</span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`drawer-item ${botsSubView === "board" ? "active" : ""}`}
+                        onClick={() => selectBotsWorkspace("board")}
+                      >
+                        <Kanban size={14} strokeWidth={1.6} />
+                        <span className="drawer-item-label">Task Board</span>
+                        <span className="mono-tag">{activeTasks.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`drawer-item ${botsSubView === "checkpoints" ? "active" : ""}`}
+                        onClick={() => selectBotsWorkspace("checkpoints")}
+                      >
+                        <GitBranch size={14} strokeWidth={1.6} />
+                        <span className="drawer-item-label">Checkpoints &amp; Merge</span>
+                        <span className="mono-tag">{activeCheckpoints.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`drawer-item ${botsSubView === "selfmod" ? "active" : ""}`}
+                        onClick={() => selectBotsWorkspace("selfmod")}
+                      >
+                        <Layers size={14} strokeWidth={1.6} />
+                        <span className="drawer-item-label">Self-Mod Sandbox</span>
+                        <span className="mono-tag">{bf.selfModProposals.length}</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
-            </div>
-
-            <div className="center-header-right">
-              {world === "bots" && <div className="bots-header-controls" ref={setBotsControlsSlot} />}
-              {bf.pendingPermissions.length > 0 && (
-                <button
-                  type="button"
-                  data-inbox-trigger="true"
-                  className="btn xs accent"
-                  onClick={() => setInboxOpen(true)}
-                >
-                  <Bell size={12} strokeWidth={1.7} />
-                  <span>{bf.pendingPermissions.length} Permission</span>
-                </button>
-              )}
-            </div>
-          </header>
-
-          <main className="world-container">
-            {world === "chat" ? (
-              <div className="world-pane">
-                <ChatWorldPane
-                  streamingStore={bf.streamingStore}
-                  messages={bf.chatMessages}
-                  cards={bf.chatCards}
-                  projects={bf.projects}
-                  activeProject={activeProject}
-                  tasksByProject={bf.tasksByProject}
-                  quietStatus={bf.quietStatus}
-                  activeModelLabel={
-                    effectiveChatTarget
-                      ? `${effectiveChatTarget.provider}/${effectiveChatTarget.model}`
-                      : "mistral-hosted/mistral-large-latest"
-                  }
-                  providers={bf.providers}
-                  selectedTarget={effectiveChatTarget}
-                  onSelectTarget={handleSelectTarget}
-                  contextPercent={contextBudget?.percent}
-                  contextTooltip={contextBudget?.tooltip}
-                  gitDiff={activeGitDiff}
-                  effort={effort}
-                  autonomy={autonomy}
-                  onChangeEffort={setEffort}
-                  onChangeAutonomy={setAutonomy}
-                  attachments={composerAttachmentsByTarget[chatTargetKey] ?? []}
-                  onRemoveAttachment={(id) => removeComposerAttachment(chatTargetKey, id)}
-                  onClearAttachments={(sent) => clearSentAttachments(chatTargetKey, sent)}
-                  draft={chatDraftsByKey[chatTargetKey] ?? ""}
-                  onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [chatTargetKey]: text }))}
-                  onSelectProject={setSelectedProjectId}
-                  onSendChat={async (text) => {
-                    await bf.sendCommand({
-                      type: "chat.send",
-                      text,
-                      projectId: activeProject?.id,
-                      reasoningEffort: effort,
-                      autonomyLevel: autonomy,
-                    });
-                  }}
-                  onOpenNewProjectModal={() => setProjectModalOpen(true)}
-                  onOpenProjectPreview={(projectId, artifactPath) => {
-                    setSelectedProjectId(projectId);
-                    const path = artifactPath ?? "plans/roadmap.md";
-                    const kind: BrowserTabKind =
-                      path.endsWith(".glb") || path.endsWith(".gltf")
-                        ? "model_3d"
-                        : /\.(png|jpg|jpeg|svg|webp)$/i.test(path)
-                          ? "image"
-                          : "doc";
-                    openBrowserTab({
-                      projectId,
-                      kind,
-                      target: path,
-                      label: path.split("/").pop() ?? path,
-                    });
-                  }}
-                  onOpenDiffInBrowser={openDiffInBrowser}
-                  onOpenBrowser={toggleBrowserSidebar}
-                  onSwitchToBots={(projectId) => {
-                    if (projectId) setSelectedProjectId(projectId);
-                    setBotsSubView("chat_group");
-                    setWorld("bots");
-                    exitBrowserFullscreen();
-                  }}
-                  onOpenMemoryStudio={() => {
-                    setMemoryStudioOpen(true);
-                    void bf.fetchMemoryStudio(activeProject?.id).catch(() => {});
-                  }}
-                  onMergeTask={async (projectId, taskId) => {
-                    await bf.sendCommand({
-                      type: "task.merge",
-                      projectId,
-                      taskId,
-                      strategy: "squash",
-                    });
-                    pushToast("Task squash-merge queued for main", "success");
-                  }}
-                />
-              </div>
-            ) : (
-              <div className="world-pane">
-                <BotsTab
-                  isVisible={botsVisible}
-                  projects={bf.projects}
-                  activeProject={activeProject}
-                  agents={bf.agents}
-                  metaAgentId={metaAgent?.id ?? null}
-                  providers={bf.providers}
-                  tasks={activeTasks}
-                  goals={activeGoals}
-                  timelinesByAgent={bf.timelinesByAgent}
-                  streamingStore={bf.streamingStore}
-                  artifacts={activeArtifacts}
-                  debates={activeDebates}
-                  debateMessagesByDebate={bf.debateMessagesByDebate}
-                  verifications={activeVerifications}
-                  checkpoints={activeCheckpoints}
-                  lastMergeFailure={bf.lastMergeFailure}
-                  onClearMergeFailure={bf.clearMergeFailure}
-                  gitDiff={activeGitDiff}
-                  activeSubView={botsSubView}
-                  conversationKey={botsTargetKey}
-                  activeAgentId={activeAgent?.id ?? null}
-                  selfModProposals={bf.selfModProposals}
-                  draft={chatDraftsByKey[botsTargetKey] ?? ""}
-                  onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [botsTargetKey]: text }))}
-                  attachments={composerAttachmentsByTarget[botsTargetKey] ?? []}
-                  onRemoveAttachment={(id) => removeComposerAttachment(botsTargetKey, id)}
-                  onClearAttachments={(sent) => clearSentAttachments(botsTargetKey, sent)}
-                  headerControlsSlot={botsControlsSlot}
-                  onSelectSubView={handleSelectSubView}
-                  onOpenProjectModal={() => setProjectModalOpen(true)}
-                  onOpenBotSpawnModal={() => setBotSpawnModalOpen(true)}
-                  onOpenBrowserItem={openBrowserItem}
-                  onSendCommand={bf.sendCommand}
-                  onFetchCheckpoints={bf.fetchCheckpoints}
-                  onNotifyError={(msg) => pushToast(msg, "error")}
-                />
-              </div>
-            )}
-          </main>
-        </section>
-
-        {browserOpen && (
-          <BrowserWorkspaceShell dockMode={browserDockMode}>
-            <InAppBrowser
-              project={activeProject}
-              artifacts={activeArtifacts}
-              annotations={activeAnnotations}
-              repoFiles={activeRepoFiles}
-              gitDiff={activeGitDiff}
-              activeAgentId={activeCodeAgentId}
-              tabs={projectBrowserTabs}
-              activeTabId={activeBrowserTabId}
-              expanded={browserDockMode === "fullscreen"}
-              dockMode={browserDockMode}
-              onChangeDockMode={(next) => {
-                setBrowserDockMode(next);
-                try {
-                  localStorage.setItem(LS_BROWSER_DOCK, next);
-                } catch {
-                  // Ignore storage write errors.
-                }
-              }}
-              attachmentDestinations={attachmentDestinations}
-              onImportToChat={handleImportAttachment}
-              onArtifactSaved={(filePath) => {
-                if (activeProject) {
-                  void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
-                  pushToast(`Saved ${filePath}`, "success");
-                }
-              }}
-              onSelectTab={(tabId) => {
-                if (activeProject) {
-                  setActiveTabIdByProject((prev) => ({ ...prev, [activeProject.id]: tabId }));
-                }
-              }}
-              onCloseTab={closeBrowserTab}
-              onOpenTab={openBrowserTab}
-              onToggleExpand={() =>
-                setBrowserDockMode((m) => (m === "fullscreen" ? "right" : "fullscreen"))
-              }
-              onCloseSidebar={() => {
-                setBrowserOpen(false);
-                if (browserDockMode === "fullscreen") setBrowserDockMode("right");
-              }}
-              onRefreshContext={() => {
-                if (activeProject) {
-                  void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
-                }
-              }}
-              onCreateAnnotation={async (params) => {
-                if (!activeProject) return;
-                await bf.sendCommand({
-                  type: "annotation.create",
-                  projectId: activeProject.id,
-                  anchor: params.anchor,
-                  comment: params.comment,
-                  snapshotDataUrl: params.snapshotDataUrl,
-                  requestFixNow: params.requestFixNow,
-                });
-              }}
-              onResolveAnnotation={async (annotationId, status) => {
-                await bf.sendCommand({ type: "annotation.resolve", annotationId, status });
-              }}
+            </aside>
+            <ResizeSplitter
+              orientation="vertical"
+              edge="right"
+              className="side-drawer-splitter"
+              ariaLabel="Resize sidebar width"
+              onDelta={(dx) => setDrawerWidth((prev) => clampDrawerWidth(prev + dx))}
+              onResizeEnd={() => writeStoredNumber(LS_DRAWER_W, drawerWidthRef.current)}
             />
-          </BrowserWorkspaceShell>
-        )}
+            </>
+          )}
+
+          {/* Center Primary Column + Resizable 4-Mode In-App Browser Shell */}
+          <div
+            className="workspace-split"
+            style={{
+              flexDirection: browserOpen && browserDockMode === "bottom" ? "column" : "row",
+            }}
+          >
+            <section className={`center-column ${browserOpen && browserDockMode === "fullscreen" ? "hidden" : ""}`}>
+              {!bf.connected && (
+                <div className="ws-banner" role="status">
+                  <div className="ws-banner-left">
+                    <WifiOff size={14} strokeWidth={1.7} />
+                    <span>
+                      Daemon WebSocket disconnected — reconnecting to 127.0.0.1
+                      {bf.reconnectingAttempt > 0 ? ` (attempt ${bf.reconnectingAttempt})` : ""}…
+                    </span>
+                  </div>
+                  <span className="mono-tag">Read-only until restored</span>
+                </div>
+              )}
+
+              <header className={`center-header${world === "bots" ? " bots-topbar" : ""}`}>
+                <div className="center-header-left">
+                  {!drawerOpen && (
+                    <button
+                      type="button"
+                      className="btn xs ghost drawer-reopen-btn"
+                      onClick={() => setDrawerOpen(true)}
+                      aria-label="Open navigation panel"
+                      title="Open panel (Ctrl+B)"
+                    >
+                      <PanelLeftOpen size={15} strokeWidth={1.7} />
+                    </button>
+                  )}
+                  {world === "bots" && (
+                    <TeamSwitcher projects={bf.projects} agents={bf.agents} project={activeProject} onSelect={selectBotsTeam} />
+                  )}
+                  {world === "chat" ? (
+                    <>
+                      {mainProfile}
+                      <span className="center-header-title">Main Agent</span>
+                      {activeProject && <span className="mono-tag main-header-project">{activeProject.name}</span>}
+                    </>
+                  ) : botsSubView === "chat_group" && activeProject ? null : botsSubView === "chat_single" && activeAgent && activeBotMeta ? (
+                    <>
+                      <AgentProfile
+                        key={activeAgent.id}
+                        name={activeAgent.name}
+                        role={activeBotMeta.role}
+                        job={activeBotMeta.jobTitle}
+                        status={activeAgent.status}
+                        model={`${activeAgent.provider}/${activeAgent.model}`}
+                        seed={activeAgent.id}
+                        monogramMode={monogramMode}
+                        onOpenDrawer={() => setInspectedAgentId(activeAgent.id)}
+                      />
+                      <span className="center-header-title">{activeAgent.name}</span>
+                      <JobTitlePill label={activeBotMeta.jobTitle} role={activeBotMeta.role} />
+                      <span className="bots-inspected-model" title={`${activeAgent.provider}/${activeAgent.model}`}>
+                        {activeAgent.model}
+                      </span>
+                      {activeAgent.worktreeBranch && (
+                        <span className="mono-tag">{activeAgent.worktreeBranch}</span>
+                      )}
+                      <button
+                        type="button"
+                        className="btn xs ghost"
+                        onClick={() => setInspectedAgentId(activeAgent.id)}
+                        title={`Inspect ${activeAgent.name} seal & telemetry`}
+                      >
+                        Inspect
+                      </button>
+                    </>
+                  ) : (
+                    <span className="center-header-title">
+                      {botsSubView === "board"
+                        ? "Task Board"
+                        : botsSubView === "checkpoints"
+                          ? "Checkpoints & Merge"
+                          : "Self-Mod Sandbox"}
+                    </span>
+                  )}
+                </div>
+
+                <div className="center-header-right">
+                  {world === "bots" && <div className="bots-header-controls" ref={setBotsControlsSlot} />}
+                  {bf.pendingPermissions.length > 0 && (
+                    <button
+                      type="button"
+                      data-inbox-trigger="true"
+                      className="btn xs accent"
+                      onClick={() => setInboxOpen(true)}
+                    >
+                      <Bell size={12} strokeWidth={1.7} />
+                      <span>{bf.pendingPermissions.length} Permission</span>
+                    </button>
+                  )}
+                </div>
+              </header>
+
+              <main className="world-container">
+                {world === "chat" ? (
+                  <div className="world-pane">
+                    <ChatWorldPane
+                      streamingStore={bf.streamingStore}
+                      messages={bf.chatMessages}
+                      cards={bf.chatCards}
+                      projects={bf.projects}
+                      activeProject={activeProject}
+                      tasksByProject={bf.tasksByProject}
+                      quietStatus={bf.quietStatus}
+                      activeModelLabel={
+                        effectiveChatTarget
+                          ? `${effectiveChatTarget.provider}/${effectiveChatTarget.model}`
+                          : "mistral-hosted/mistral-large-latest"
+                      }
+                      providers={bf.providers}
+                      selectedTarget={effectiveChatTarget}
+                      onSelectTarget={handleSelectTarget}
+                      contextPercent={contextBudget?.percent}
+                      contextTooltip={contextBudget?.tooltip}
+                      gitDiff={activeGitDiff}
+                      effort={effort}
+                      autonomy={autonomy}
+                      onChangeEffort={setEffort}
+                      onChangeAutonomy={setAutonomy}
+                      attachments={composerAttachmentsByTarget[chatTargetKey] ?? []}
+                      onRemoveAttachment={(id) => removeComposerAttachment(chatTargetKey, id)}
+                      onClearAttachments={(sent) => clearSentAttachments(chatTargetKey, sent)}
+                      draft={chatDraftsByKey[chatTargetKey] ?? ""}
+                      onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [chatTargetKey]: text }))}
+                      hasPendingEscalations={pendingEscalationsCount > 0}
+                      pendingEscalationsCount={pendingEscalationsCount}
+                      onOpenNeedsYou={() => setNeedsYouOpen(true)}
+                      onCreateSchedule={handleCreateSchedule}
+                      costLabel={costLabel}
+                      onSelectProject={setSelectedProjectId}
+                      onSendChat={async (text) => {
+                        await bf.sendCommand({
+                          type: "chat.send",
+                          text,
+                          projectId: activeProject?.id,
+                          reasoningEffort: effort,
+                          autonomyLevel: autonomy,
+                        });
+                      }}
+                      onOpenNewProjectModal={() => setProjectModalOpen(true)}
+                      onOpenProjectPreview={(projectId, artifactPath) => {
+                        setSelectedProjectId(projectId);
+                        const path = artifactPath ?? "plans/roadmap.md";
+                        const kind: BrowserTabKind =
+                          path.endsWith(".glb") || path.endsWith(".gltf")
+                            ? "model_3d"
+                            : /\.(png|jpg|jpeg|svg|webp)$/i.test(path)
+                              ? "image"
+                              : "doc";
+                        openBrowserTab({
+                          projectId,
+                          kind,
+                          target: path,
+                          label: path.split("/").pop() ?? path,
+                        });
+                      }}
+                      onOpenDiffInBrowser={openDiffInBrowser}
+                      onOpenBrowser={toggleBrowserSidebar}
+                      onSwitchToBots={(projectId) => {
+                        if (projectId) setSelectedProjectId(projectId);
+                        setBotsSubView("chat_group");
+                        setWorld("bots");
+                        exitBrowserFullscreen();
+                      }}
+                      onOpenMemoryStudio={() => {
+                        setMemoryStudioOpen(true);
+                        void bf.fetchMemoryStudio(activeProject?.id).catch(() => {});
+                      }}
+                      onMergeTask={async (projectId, taskId) => {
+                        await bf.sendCommand({
+                          type: "task.merge",
+                          projectId,
+                          taskId,
+                          strategy: "squash",
+                        });
+                        pushToast("Task squash-merge queued for main", "success");
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className="world-pane">
+                    <BotsTab
+                      isVisible={botsVisible}
+                      projects={bf.projects}
+                      activeProject={activeProject}
+                      agents={bf.agents}
+                      metaAgentId={metaAgent?.id ?? null}
+                      providers={bf.providers}
+                      tasks={activeTasks}
+                      goals={activeGoals}
+                      timelinesByAgent={bf.timelinesByAgent}
+                      streamingStore={bf.streamingStore}
+                      artifacts={activeArtifacts}
+                      debates={activeDebates}
+                      debateMessagesByDebate={bf.debateMessagesByDebate}
+                      verifications={activeVerifications}
+                      checkpoints={activeCheckpoints}
+                      lastMergeFailure={bf.lastMergeFailure}
+                      onClearMergeFailure={bf.clearMergeFailure}
+                      gitDiff={activeGitDiff}
+                      activeSubView={botsSubView}
+                      conversationKey={botsTargetKey}
+                      activeAgentId={activeAgent?.id ?? null}
+                      selfModProposals={bf.selfModProposals}
+                      draft={chatDraftsByKey[botsTargetKey] ?? ""}
+                      onDraftChange={(text) => setChatDraftsByKey((prev) => ({ ...prev, [botsTargetKey]: text }))}
+                      attachments={composerAttachmentsByTarget[botsTargetKey] ?? []}
+                      onRemoveAttachment={(id) => removeComposerAttachment(botsTargetKey, id)}
+                      onClearAttachments={(sent) => clearSentAttachments(botsTargetKey, sent)}
+                      headerControlsSlot={botsControlsSlot}
+                      costSummary={bf.quietStatus.costSummary ?? null}
+                      monogramMode={monogramMode}
+                      hasPendingEscalations={pendingEscalationsCount > 0}
+                      pendingEscalationsCount={pendingEscalationsCount}
+                      onOpenNeedsYou={() => setNeedsYouOpen(true)}
+                      onCreateSchedule={handleCreateSchedule}
+                      costLabel={costLabel}
+                      onInspectBot={(agent) => setInspectedAgentId(agent.id)}
+                      onSelectSubView={handleSelectSubView}
+                      onOpenProjectModal={() => setProjectModalOpen(true)}
+                      onOpenBotSpawnModal={() => setBotSpawnModalOpen(true)}
+                      onOpenBrowserItem={openBrowserItem}
+                      onSendCommand={bf.sendCommand}
+                      onFetchCheckpoints={bf.fetchCheckpoints}
+                      onNotifyError={(msg) => pushToast(msg, "error")}
+                    />
+                  </div>
+                )}
+              </main>
+            </section>
+
+            {browserOpen && (
+              <BrowserWorkspaceShell dockMode={browserDockMode}>
+                <InAppBrowser
+                  project={activeProject}
+                  artifacts={activeArtifacts}
+                  annotations={activeAnnotations}
+                  repoFiles={activeRepoFiles}
+                  gitDiff={activeGitDiff}
+                  activeAgentId={activeCodeAgentId}
+                  tabs={projectBrowserTabs}
+                  activeTabId={activeBrowserTabId}
+                  expanded={browserDockMode === "fullscreen"}
+                  dockMode={browserDockMode}
+                  onChangeDockMode={(next) => {
+                    setBrowserDockMode(next);
+                    try {
+                      localStorage.setItem(LS_BROWSER_DOCK, next);
+                    } catch {
+                      // Ignore storage write errors.
+                    }
+                  }}
+                  attachmentDestinations={attachmentDestinations}
+                  onImportToChat={handleImportAttachment}
+                  onArtifactSaved={(filePath) => {
+                    if (activeProject) {
+                      void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
+                      pushToast(`Saved ${filePath}`, "success");
+                    }
+                  }}
+                  onSelectTab={(tabId) => {
+                    if (activeProject) {
+                      setActiveTabIdByProject((prev) => ({ ...prev, [activeProject.id]: tabId }));
+                    }
+                  }}
+                  onCloseTab={closeBrowserTab}
+                  onOpenTab={openBrowserTab}
+                  onToggleExpand={() =>
+                    setBrowserDockMode((m) => (m === "fullscreen" ? "right" : "fullscreen"))
+                  }
+                  onCloseSidebar={() => {
+                    setBrowserOpen(false);
+                    if (browserDockMode === "fullscreen") setBrowserDockMode("right");
+                  }}
+                  onRefreshContext={() => {
+                    if (activeProject) {
+                      void bf.refreshProjectCodeContext(activeProject.id, activeCodeAgentId);
+                    }
+                  }}
+                  onCreateAnnotation={async (params) => {
+                    if (!activeProject) return;
+                    await bf.sendCommand({
+                      type: "annotation.create",
+                      projectId: activeProject.id,
+                      anchor: params.anchor,
+                      comment: params.comment,
+                      snapshotDataUrl: params.snapshotDataUrl,
+                      requestFixNow: params.requestFixNow,
+                    });
+                  }}
+                  onResolveAnnotation={async (annotationId, status) => {
+                    await bf.sendCommand({ type: "annotation.resolve", annotationId, status });
+                  }}
+                />
+              </BrowserWorkspaceShell>
+            )}
+          </div>
+        </div>
+
+        {/* Quiet 28px Keyboard Footer + Wallpaper Toggle */}
+        <footer className="keyboard-footer">
+          <div className="keyboard-footer-keys">
+            <button
+              type="button"
+              className="keyboard-footer-item"
+              onClick={() => {
+                setPaletteOpen(true);
+                setPaletteQuery("");
+                setPaletteIndex(0);
+              }}
+              style={{ border: "none", background: "transparent", font: "inherit", cursor: "pointer", padding: 0 }}
+            >
+              <span className="keyboard-footer-kbd">⌘ K</span>
+              <span>Command</span>
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="keyboard-footer-item"
+              onClick={toggleBrowserSidebar}
+              style={{ border: "none", background: "transparent", font: "inherit", cursor: "pointer", padding: 0 }}
+            >
+              <span className="keyboard-footer-kbd">V</span>
+              <span>Preview</span>
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="keyboard-footer-item"
+              onClick={() => openDiffInBrowser(activeProject?.id)}
+              style={{ border: "none", background: "transparent", font: "inherit", cursor: "pointer", padding: 0 }}
+            >
+              <span className="keyboard-footer-kbd">D</span>
+              <span>Diff</span>
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="keyboard-footer-item"
+              onClick={handlePauseOrResumeShortcut}
+              style={{ border: "none", background: "transparent", font: "inherit", cursor: "pointer", padding: 0 }}
+            >
+              <span className="keyboard-footer-kbd">P</span>
+              <span>Pause</span>
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="keyboard-footer-item"
+              onClick={() => setNeedsYouOpen((o) => !o)}
+              style={{
+                border: "none",
+                background: "transparent",
+                color: pendingEscalationsCount > 0 ? "var(--nous-vermilion, #ff8442)" : undefined,
+                font: "inherit",
+                cursor: "pointer",
+                padding: 0,
+              }}
+            >
+              <span className="keyboard-footer-kbd">Alt+N</span>
+              <span>Needs You{pendingEscalationsCount > 0 ? ` (${pendingEscalationsCount})` : ""}</span>
+            </button>
+          </div>
+
+          <div className="keyboard-footer-meta">
+            <button
+              type="button"
+              data-testid="wallpaper-toggle-btn"
+              onClick={() =>
+                setWallpaperPreset((preset) =>
+                  preset === "vanta-field" ? "mist-slate" : "vanta-field",
+                )
+              }
+              title={`Switch wallpaper preset (current: ${wallpaperPreset})`}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                border: "none",
+                background: "transparent",
+                color: "var(--ink-muted)",
+                font: "inherit",
+                cursor: "pointer",
+                padding: "2px 4px",
+              }}
+            >
+              <Sparkles size={10} strokeWidth={1.6} />
+              <span>{wallpaperPreset === "vanta-field" ? "Field: Vanta" : "Field: Mist"}</span>
+            </button>
+          </div>
+        </footer>
       </div>
+
+      {/* Single-Instance Bot Profile Seal Drawer */}
+      <BotProfileDrawer
+        agent={inspectedAgent}
+        agents={bf.agents}
+        open={inspectedAgent !== null}
+        onClose={() => setInspectedAgentId(null)}
+        onPause={async (id) => {
+          await bf.sendCommand({ type: "bot.pause", agentId: id });
+        }}
+        onResume={async (id) => {
+          await bf.sendCommand({ type: "bot.resume", agentId: id });
+        }}
+        onStop={async (id) => {
+          await bf.sendCommand({ type: "bot.stop", agentId: id });
+        }}
+        onSteer={async (id, note) => {
+          const targetAgent = bf.agents.find((a) => a.id === id);
+          if (!targetAgent?.projectId) return;
+          await bf.sendCommand({
+            type: "bot.message",
+            projectId: targetAgent.projectId,
+            agentId: id,
+            message: note,
+            senderRole: "user",
+          });
+        }}
+        costUsd={
+          inspectedAgent?.projectId
+            ? bf.quietStatus.costSummary?.byProjectUsd?.[inspectedAgent.projectId]
+            : bf.quietStatus.costSummary?.globalDailyUsd
+        }
+        memoryFactsCount={bf.l2Facts.length}
+        monogramMode={monogramMode}
+        onToggleMonogram={() => setMonogramMode((m) => !m)}
+      />
+
+      {/* Needs You Decision Rangefinder */}
+      <NeedsYouRangefinder
+        open={needsYouOpen}
+        escalations={pendingEscalations}
+        agents={bf.agents}
+        projects={bf.projects}
+        onClose={() => setNeedsYouOpen(false)}
+        onRespond={async (escalationId, decision) => {
+          await bf.sendCommand({ type: "escalation.respond", escalationId, decision });
+        }}
+        onRequestSecondOpinion={async (escalationId) => {
+          await bf.sendCommand({ type: "escalation.second_opinion", escalationId });
+        }}
+        onOpenMerge={(projectId) => {
+          setSelectedProjectId(projectId);
+          setWorld("bots");
+          exitBrowserFullscreen();
+          setBotsSubView("checkpoints");
+          setNeedsYouOpen(false);
+        }}
+      />
 
       {/* Floating Escalation Inbox Popover */}
       <EscalationInbox

@@ -111,9 +111,9 @@
 }
 
 [data-theme="vanta"] .bots-team-pop {
-  background: rgba(7, 6, 13, 0.96);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--nous-slate-1, #12151b);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .bots-team-pop input {
@@ -167,7 +167,7 @@
 .bots-center-shell .bcs-root .bcs-bubble.human {
   background: var(--bots-user);
   color: var(--bots-user-ink);
-  border: 1px solid var(--accent-purple);
+  border: var(--nous-hairline);
   border-radius: 0px;
 }
 

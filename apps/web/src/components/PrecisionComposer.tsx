@@ -1,21 +1,20 @@
 import type { GitDiffResponse, ProjectRecord } from "@bot-factory/shared";
-import { Box, FileText, Image as ImageIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useId, type JSX } from "react";
+import { AlertTriangle, Box, Clock, FileText, Image as ImageIcon } from "lucide-react";
+import { type JSX, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ComposerAttachment } from "../browser/types";
 import type { ProviderSummary } from "../client/useBotFactory";
 import {
   AutonomyBarsIcon,
   BrowserPaneIcon,
-  DiffBranchIcon,
   PixelCheckIcon as Check,
   PixelChevronDownIcon as ChevronDown,
-  PixelCloseIcon as X,
+  DiffBranchIcon,
   PixelFolderIcon as FolderGit2,
   PixelPlusIcon as Plus,
-  SendArrowIcon,
   SlashKeyIcon,
+  PixelCloseIcon as X,
 } from "./BotFactoryIcons";
-import { ReasoningEffortControl, type ReasoningEffort } from "./ReasoningEffortSlider";
+import { type ReasoningEffort, ReasoningEffortControl } from "./ReasoningEffortSlider";
 import "./PrecisionComposer.css";
 
 export type { ComposerAttachment };
@@ -25,6 +24,14 @@ export type AutonomyLevel = "spec" | "low" | "medium" | "high";
 export interface ModelTargetSelection {
   provider: string;
   model: string;
+}
+
+export interface ComposerScheduleInput {
+  name: string;
+  kind: "cron" | "once";
+  cronExpr?: string;
+  runAt?: number;
+  goalText: string;
 }
 
 export interface PrecisionComposerProps {
@@ -59,6 +66,11 @@ export interface PrecisionComposerProps {
   targetLabel?: string;
   onSubmit: (text: string) => Promise<void>;
   onSlashAction?: (command: string) => void;
+  hasPendingEscalations?: boolean;
+  pendingEscalationsCount?: number;
+  onOpenNeedsYou?: () => void;
+  onCreateSchedule?: (input: ComposerScheduleInput) => Promise<void>;
+  costLabel?: string;
 }
 
 const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
@@ -84,8 +96,35 @@ const AUTONOMY_LABEL: Record<AutonomyLevel, string> = {
   high: "High",
 };
 
+const CRON_PRESETS: { label: string; expr: string }[] = [
+  { label: "Hourly", expr: "0 * * * *" },
+  { label: "Daily 09:00", expr: "0 9 * * *" },
+  { label: "Weekdays 09:00", expr: "0 9 * * 1-5" },
+];
+
 const COMPOSER_MIN_H = 56;
 const COMPOSER_MAX_H = 300;
+
+function getSendCapsuleLabel(): string {
+  if (typeof navigator === "undefined") return "Ctrl ↵";
+  const lang = (navigator.language || "").toLowerCase();
+  if (lang.startsWith("de")) return "Strg ↵";
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = (
+    nav.userAgentData?.platform ||
+    navigator.platform ||
+    navigator.userAgent ||
+    ""
+  ).toLowerCase();
+  if (platform.includes("mac")) return "⌘ ↵";
+  return "Ctrl ↵";
+}
+
+function defaultRunAtInputValue(): string {
+  const d = new Date(Date.now() + 60 * 60_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 function formatRuntimeLabel(runtime: string): string {
   if (runtime === "native_http") return "API";
@@ -117,10 +156,18 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
     );
   } else if (key.includes("google") || key.includes("gemini")) {
     mark = (
-      <path d="M12 3 L14 10 L21 12 L14 14 L12 21 L10 14 L3 12 L10 10 Z" fill={`url(#${gradientId})`} />
+      <path
+        d="M12 3 L14 10 L21 12 L14 14 L12 21 L10 14 L3 12 L10 10 Z"
+        fill={`url(#${gradientId})`}
+      />
     );
   } else if (key.includes("anthropic") || key.includes("claude")) {
-    mark = <path d="M5 18 L12 5 L19 18 H15.7 L12 10.8 L8.3 18 Z" fill="var(--accent-orange-ink)" />;
+    mark = (
+      <path
+        d="M5 18 L12 5 L19 18 H15.7 L12 10.8 L8.3 18 Z"
+        fill="var(--accent-orange-ink, #ff8442)"
+      />
+    );
   } else if (key.includes("openai")) {
     mark = (
       <g fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -131,29 +178,64 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
   } else if (key.includes("devin") || key.includes("acp")) {
     mark = (
       <>
-        <path d="M12 3 L19 7 V17 L12 21 L5 17 V7 Z" fill="var(--status-active-ink)" opacity="0.92" />
+        <path
+          d="M12 3 L19 7 V17 L12 21 L5 17 V7 Z"
+          fill="var(--status-active-ink, #6eddff)"
+          opacity="0.92"
+        />
         <path d="M9 8 H12.3 A4.2 4.2 0 0 1 12.3 16 H9 Z" fill="var(--bg-canvas)" />
       </>
     );
   } else {
-    const initials = label.split(" ").map((part) => part.charAt(0)).join("").slice(0, 2).toUpperCase();
-    mark = <text x="12" y="15" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="var(--ink-secondary)">{initials}</text>;
+    const initials = label
+      .split(" ")
+      .map((part) => part.charAt(0))
+      .join("")
+      .slice(0, 2)
+      .toUpperCase();
+    mark = (
+      <text
+        x="12"
+        y="15"
+        textAnchor="middle"
+        fontSize="8.5"
+        fontWeight="700"
+        fill="var(--ink-secondary)"
+      >
+        {initials}
+      </text>
+    );
   }
   return (
-    <svg className="pc-provider-logo" width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={`${label} provider`}>
+    <svg
+      className="pc-provider-logo"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      role="img"
+      aria-label={`${label} provider`}
+    >
       <defs>
         <linearGradient id={gradientId} x1="4" y1="4" x2="20" y2="20">
-          <stop offset="0" stopColor="var(--accent-purple)" />
-          <stop offset="1" stopColor="var(--accent-purple-ink)" />
+          <stop offset="0" stopColor="var(--nous-cobalt, #0847c4)" />
+          <stop offset="1" stopColor="var(--nous-ice, #6eddff)" />
         </linearGradient>
       </defs>
-      <rect x="1.5" y="1.5" width="21" height="21" rx="0" fill="var(--bg-surface-subtle)" stroke="var(--border-strong)" />
+      <rect
+        x="1.5"
+        y="1.5"
+        width="21"
+        height="21"
+        rx="0"
+        fill="var(--bg-surface-subtle)"
+        stroke="var(--border-strong)"
+      />
       {mark}
     </svg>
   );
 }
 
-type PopKind = "slash" | "autonomy" | "project" | "attach" | "model" | null;
+type PopKind = "slash" | "autonomy" | "project" | "attach" | "model" | "schedule" | null;
 
 function formatComposerSubmission(text: string, attachments?: ComposerAttachment[]): string {
   const trimmed = text.trim();
@@ -189,15 +271,21 @@ function formatComposerSubmission(text: string, attachments?: ComposerAttachment
   return trimmed ? `${attachmentSection}\n\n${trimmed}` : attachmentSection;
 }
 
-function ContextRingGauge({ percent, tooltip }: { percent: number; tooltip?: string }): JSX.Element {
+function ContextRingGauge({
+  percent,
+  tooltip,
+}: {
+  percent: number;
+  tooltip?: string;
+}): JSX.Element {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
   const filledBars = Math.max(0, Math.min(4, Math.ceil((clamped / 100) * 4)));
   const activeFill =
     clamped >= 85
-      ? "var(--status-danger-ink, #fb7185)"
+      ? "var(--status-danger-ink, #ff8442)"
       : clamped >= 65
-        ? "var(--status-warning-ink, #fbbf24)"
-        : "var(--accent-purple-ink, #c4b5fd)";
+        ? "var(--status-warning-ink, #ffcd42)"
+        : "var(--nous-ice, #6eddff)";
 
   return (
     <span
@@ -206,7 +294,13 @@ function ContextRingGauge({ percent, tooltip }: { percent: number; tooltip?: str
       title={tooltip ?? `L1 Memory & Context budget: ${clamped}%`}
       aria-label={tooltip ?? `Context usage ${clamped}%`}
     >
-      <svg width="14" height="14" viewBox="0 0 14 14" shapeRendering="crispEdges" aria-hidden="true">
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 14 14"
+        shapeRendering="crispEdges"
+        aria-hidden="true"
+      >
         <rect
           x="0"
           y="0"
@@ -264,6 +358,11 @@ export function PrecisionComposer({
   targetLabel,
   onSubmit,
   onSlashAction,
+  hasPendingEscalations,
+  pendingEscalationsCount,
+  onOpenNeedsYou,
+  onCreateSchedule,
+  costLabel,
 }: PrecisionComposerProps): JSX.Element {
   const [localText, setLocalText] = useState("");
   const text = draft ?? localText;
@@ -277,8 +376,19 @@ export function PrecisionComposer({
   const [resizingHeight, setResizingHeight] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [focusedModelIdx, setFocusedModelIdx] = useState(0);
+
+  // Schedule Routine popover state
+  const [scheduleName, setScheduleName] = useState("");
+  const [scheduleKind, setScheduleKind] = useState<"cron" | "once">("cron");
+  const [scheduleCron, setScheduleCron] = useState("0 9 * * *");
+  const [scheduleRunAt, setScheduleRunAt] = useState(() => defaultRunAtInputValue());
+  const [scheduleGoal, setScheduleGoal] = useState("");
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+
   const modelPickerId = useId().replace(/:/g, "");
   const modelListId = `${modelPickerId}-list`;
+  const schedulePopId = `${modelPickerId}-schedule`;
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
@@ -290,6 +400,9 @@ export function PrecisionComposer({
   const isDisabled = Boolean(disabled);
   const hasAttachments = Boolean(attachments && attachments.length > 0);
   const canSend = !isDisabled && !isBusy && (text.trim().length > 0 || hasAttachments);
+  const sendCapsuleLabel = useMemo(() => getSendCapsuleLabel(), []);
+  const escalationCount = pendingEscalationsCount ?? 0;
+  const escalationActive = Boolean(hasPendingEscalations) || escalationCount > 0;
 
   const diffHash = `${activeProject?.id ?? "none"}:${gitDiff?.branch ?? ""}:${gitDiff?.filesChanged ?? 0}:${gitDiff?.insertions ?? 0}:${gitDiff?.deletions ?? 0}`;
   useEffect(() => {
@@ -350,8 +463,13 @@ export function PrecisionComposer({
     ? `${selectedTarget.provider}/${selectedTarget.model}`
     : activeModelLabel;
   const activeProviderName = selectedTarget?.provider ?? displayModelLabel.split("/")[0] ?? "";
-  const activeModelName = selectedTarget?.model ?? (displayModelLabel.includes("/") ? displayModelLabel.split("/").slice(1).join("/") : displayModelLabel);
-  const activeRuntime = providers?.find((provider) => provider.name === activeProviderName)?.runtime ?? "";
+  const activeModelName =
+    selectedTarget?.model ??
+    (displayModelLabel.includes("/")
+      ? displayModelLabel.split("/").slice(1).join("/")
+      : displayModelLabel);
+  const activeRuntime =
+    providers?.find((provider) => provider.name === activeProviderName)?.runtime ?? "";
 
   const filteredModelChoices = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
@@ -409,26 +527,31 @@ export function PrecisionComposer({
     const re = /(^|\s)(\/(?:goal|plan|verify|preview|spawn-bot|diff))(?=\s|$)/g;
     const parts: (string | JSX.Element)[] = [];
     let last = 0;
-    let match: RegExpExecArray | null;
+    let match: RegExpExecArray | null = re.exec(text);
     let key = 0;
-    while ((match = re.exec(text)) !== null) {
+    while (match !== null) {
       const leading = match[1];
       const token = match[2];
-      if (leading === undefined || token === undefined) continue;
-      const tokenStart = match.index + leading.length;
-      parts.push(text.slice(last, tokenStart));
-      parts.push(
-        <span key={`cmd-${key++}`} className="pc-command-token">
-          {token}
-        </span>,
-      );
-      last = tokenStart + token.length;
+      if (leading !== undefined && token !== undefined) {
+        const tokenStart = match.index + leading.length;
+        parts.push(text.slice(last, tokenStart));
+        parts.push(
+          <span key={`cmd-${key++}`} className="pc-command-token">
+            {token}
+          </span>,
+        );
+        last = tokenStart + token.length;
+      }
+      match = re.exec(text);
     }
     parts.push(text.slice(last));
     return parts;
   }, [text]);
 
-  const slashFilter = text.startsWith("/") && !text.includes(" ") ? text.slice(1).toLowerCase() : null;
+  const slashFilter =
+    text.startsWith("/") && !text.includes(" ") && !text.includes("\n")
+      ? text.slice(1).toLowerCase()
+      : null;
   const slashItems = useMemo(
     () =>
       slashFilter === null
@@ -480,7 +603,57 @@ export function PrecisionComposer({
   };
 
   const togglePop = (pop: Exclude<PopKind, null>) => {
+    if (pop === "schedule" && openPop !== "schedule") {
+      setScheduleError(null);
+      setScheduleRunAt((cur) => cur || defaultRunAtInputValue());
+      if (!scheduleGoal.trim() && text.trim()) {
+        setScheduleGoal(text.trim());
+      }
+    }
     setOpenPop((cur) => (cur === pop ? null : pop));
+  };
+
+  const submitSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreateSchedule || scheduleBusy) return;
+    const trimmedName = scheduleName.trim() || "Scheduled routine";
+    const trimmedGoal = scheduleGoal.trim();
+    if (!trimmedGoal) {
+      setScheduleError("Enter a routine goal or prompt.");
+      return;
+    }
+    let parsedRunAt: number | undefined;
+    if (scheduleKind === "cron") {
+      if (!scheduleCron.trim()) {
+        setScheduleError("Enter a 5-field cron expression.");
+        return;
+      }
+    } else {
+      const ts = Date.parse(scheduleRunAt);
+      if (!Number.isFinite(ts) || ts <= Date.now()) {
+        setScheduleError("Choose a future date and time.");
+        return;
+      }
+      parsedRunAt = ts;
+    }
+
+    setScheduleBusy(true);
+    setScheduleError(null);
+    try {
+      await onCreateSchedule({
+        name: trimmedName,
+        kind: scheduleKind,
+        ...(scheduleKind === "cron" ? { cronExpr: scheduleCron.trim() } : { runAt: parsedRunAt }),
+        goalText: trimmedGoal,
+      });
+      setOpenPop(null);
+      setScheduleName("");
+      setScheduleGoal("");
+    } catch (err) {
+      setScheduleError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScheduleBusy(false);
+    }
   };
 
   const startResizeGrip = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -505,7 +678,10 @@ export function PrecisionComposer({
 
     const onMove = (ev: PointerEvent) => {
       const deltaY = ev.clientY - startY;
-      const next = Math.max(COMPOSER_MIN_H, Math.min(COMPOSER_MAX_H, Math.round(startHeight - deltaY)));
+      const next = Math.max(
+        COMPOSER_MIN_H,
+        Math.min(COMPOSER_MAX_H, Math.round(startHeight - deltaY)),
+      );
       setManualHeight(next);
     };
 
@@ -558,7 +734,28 @@ export function PrecisionComposer({
         </div>
       )}
 
-      <div className="pc-card">
+      <div
+        className={`pc-card glass-3${escalationActive ? " has-escalations" : ""}`}
+        data-has-escalations={escalationActive ? "true" : "false"}
+      >
+        {escalationActive && (
+          <div className="pc-escalation-rim">
+            <button
+              type="button"
+              className="pc-needs-you-tab"
+              data-testid="pc-needs-you-tab"
+              onClick={onOpenNeedsYou}
+              disabled={!onOpenNeedsYou}
+              title="Open Needs You decision gate (Alt+N)"
+            >
+              <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+              <span>
+                NEEDS YOU{escalationCount > 0 ? ` · ${escalationCount}` : ""}
+              </span>
+            </button>
+          </div>
+        )}
+
         {/* biome-ignore lint/a11y/useSemanticElements: this is an interactive separator widget with value/keyboard behavior; a void hr cannot host the grip affordance. */}
         <div
           className="pc-resize-grip"
@@ -621,56 +818,64 @@ export function PrecisionComposer({
             {highlightedText}
             {"\n"}
           </pre>
-        <textarea
-          ref={textareaRef}
-          className="pc-input pc-input-resizable"
-          rows={1}
-          aria-label={placeholder}
-          placeholder={placeholder}
-          value={text}
-          readOnly={draft !== undefined && isBusy}
-          disabled={isDisabled}
-          onChange={(e) => {
-            setText(e.target.value);
-            if (openPop === "slash" && !e.target.value.startsWith("/")) setOpenPop(null);
-          }}
-          onScroll={(e) => {
-            if (highlightRef.current) {
-              highlightRef.current.scrollTop = e.currentTarget.scrollTop;
-              highlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
-            }
-          }}
-          onKeyDown={(e) => {
-            if (slashOpen && slashItems.length > 0) {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setFocusedSlashIdx((i) => (i + 1) % slashItems.length);
-                return;
+          <textarea
+            ref={textareaRef}
+            className="pc-input pc-input-resizable"
+            rows={1}
+            aria-label={placeholder}
+            placeholder={placeholder}
+            value={text}
+            readOnly={draft !== undefined && isBusy}
+            disabled={isDisabled}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (openPop === "slash" && !e.target.value.startsWith("/")) setOpenPop(null);
+            }}
+            onScroll={(e) => {
+              if (highlightRef.current) {
+                highlightRef.current.scrollTop = e.currentTarget.scrollTop;
+                highlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
               }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setFocusedSlashIdx((i) => (i - 1 + slashItems.length) % slashItems.length);
-                return;
+            }}
+            onKeyDown={(e) => {
+              if (slashOpen) {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setOpenPop(null);
+                  if (text.startsWith("/")) setText("");
+                  return;
+                }
+                if (slashItems.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setFocusedSlashIdx((i) => (i + 1) % slashItems.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setFocusedSlashIdx((i) => (i - 1 + slashItems.length) % slashItems.length);
+                    return;
+                  }
+                  if (
+                    e.key === "Enter" &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    const picked = slashItems[focusedSlashIdx] ?? slashItems[0];
+                    if (picked) pickSlash(picked.cmd);
+                    return;
+                  }
+                }
               }
-              if (e.key === "Escape") {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                setOpenPop(null);
-                if (text.startsWith("/")) setText("");
-                return;
+                void submit();
               }
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                const picked = slashItems[focusedSlashIdx] ?? slashItems[0];
-                if (picked) pickSlash(picked.cmd);
-                return;
-              }
-            }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void submit();
-            }
-          }}
-        />
+            }}
+          />
         </div>
 
         <div className="pc-bar">
@@ -688,7 +893,8 @@ export function PrecisionComposer({
             {openPop === "attach" && (
               <div className="pc-pop" role="menu">
                 <div className="pc-pop-sec">Quick Actions</div>
-                <button role="menuitem"
+                <button
+                  role="menuitem"
                   type="button"
                   className="pc-pop-item"
                   disabled={!onViewDiff}
@@ -701,7 +907,8 @@ export function PrecisionComposer({
                   <span>View diff</span>
                   <span className="pc-pi-sub">git</span>
                 </button>
-                <button role="menuitem"
+                <button
+                  role="menuitem"
                   type="button"
                   className="pc-pop-item"
                   disabled={!onOpenBrowser}
@@ -717,15 +924,30 @@ export function PrecisionComposer({
                 {onSlashAction && (
                   <>
                     <div className="pc-pop-sec">Workflows</div>
-                    <button role="menuitem" type="button" className="pc-pop-item" onClick={() => pickSlash("/plan")}>
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className="pc-pop-item"
+                      onClick={() => pickSlash("/plan")}
+                    >
                       <span className="pc-pi-cmd">/plan</span>
                       <span className="pc-pi-sub">roadmap</span>
                     </button>
-                    <button role="menuitem" type="button" className="pc-pop-item" onClick={() => pickSlash("/verify")}>
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className="pc-pop-item"
+                      onClick={() => pickSlash("/verify")}
+                    >
                       <span className="pc-pi-cmd">/verify</span>
                       <span className="pc-pi-sub">fresh audit</span>
                     </button>
-                    <button role="menuitem" type="button" className="pc-pop-item" onClick={() => pickSlash("/spawn-bot")}>
+                    <button
+                      role="menuitem"
+                      type="button"
+                      className="pc-pop-item"
+                      onClick={() => pickSlash("/spawn-bot")}
+                    >
                       <span className="pc-pi-cmd">/spawn-bot</span>
                       <span className="pc-pi-sub">team</span>
                     </button>
@@ -755,7 +977,8 @@ export function PrecisionComposer({
                   </div>
                 )}
                 {slashItems.map((c, idx) => (
-                  <button role="menuitem"
+                  <button
+                    role="menuitem"
                     type="button"
                     key={c.cmd}
                     className={`pc-pop-item ${idx === focusedSlashIdx ? "focused" : ""}`.trim()}
@@ -769,6 +992,124 @@ export function PrecisionComposer({
               </div>
             )}
           </span>
+
+          {onCreateSchedule && (
+            <span className="pc-anchor">
+              <button
+                type="button"
+                className={`pc-btn ${openPop === "schedule" ? "on" : ""}`}
+                data-testid="pc-schedule-btn"
+                title="Schedule routine"
+                aria-label="Schedule routine"
+                aria-haspopup="dialog"
+                aria-expanded={openPop === "schedule"}
+                aria-controls={openPop === "schedule" ? schedulePopId : undefined}
+                disabled={isDisabled}
+                onClick={() => togglePop("schedule")}
+              >
+                <Clock size={14} strokeWidth={1.7} />
+              </button>
+              {openPop === "schedule" && (
+                <form
+                  id={schedulePopId}
+                  className="pc-pop pc-schedule-pop"
+                  role="dialog"
+                  aria-label="Schedule routine"
+                  onSubmit={(e) => void submitSchedule(e)}
+                >
+                  <div className="pc-pop-sec">Schedule Routine</div>
+                  <label className="pc-sched-field">
+                    <span className="pc-sched-label">Name</span>
+                    <input
+                      type="text"
+                      className="pc-sched-input"
+                      placeholder="Nightly verification sweep"
+                      value={scheduleName}
+                      onChange={(e) => setScheduleName(e.target.value)}
+                    />
+                  </label>
+                  <fieldset className="pc-sched-kind-row" aria-label="Schedule cadence">
+                    <button
+                      type="button"
+                      className={`pc-sched-kind-btn ${scheduleKind === "cron" ? "on" : ""}`}
+                      onClick={() => setScheduleKind("cron")}
+                    >
+                      Recurring (Cron)
+                    </button>
+                    <button
+                      type="button"
+                      className={`pc-sched-kind-btn ${scheduleKind === "once" ? "on" : ""}`}
+                      onClick={() => setScheduleKind("once")}
+                    >
+                      One-shot
+                    </button>
+                  </fieldset>
+                  {scheduleKind === "cron" ? (
+                    <div className="pc-sched-field">
+                      <span className="pc-sched-label">Cron expression</span>
+                      <input
+                        type="text"
+                        className="pc-sched-input mono"
+                        value={scheduleCron}
+                        onChange={(e) => setScheduleCron(e.target.value)}
+                        placeholder="0 9 * * *"
+                        aria-label="Cron expression"
+                      />
+                      <div className="pc-sched-presets">
+                        {CRON_PRESETS.map((p) => (
+                          <button
+                            key={p.expr}
+                            type="button"
+                            className={`pc-sched-preset ${scheduleCron.trim() === p.expr ? "on" : ""}`}
+                            onClick={() => setScheduleCron(p.expr)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="pc-sched-field">
+                      <span className="pc-sched-label">Run at</span>
+                      <input
+                        type="datetime-local"
+                        className="pc-sched-input mono"
+                        value={scheduleRunAt}
+                        onChange={(e) => setScheduleRunAt(e.target.value)}
+                      />
+                    </label>
+                  )}
+                  <label className="pc-sched-field">
+                    <span className="pc-sched-label">Goal / Prompt</span>
+                    <textarea
+                      className="pc-sched-textarea"
+                      rows={3}
+                      placeholder="Describe what the routine should run..."
+                      value={scheduleGoal}
+                      onChange={(e) => setScheduleGoal(e.target.value)}
+                    />
+                  </label>
+                  {scheduleError && (
+                    <div className="pc-sched-err" role="alert">
+                      {scheduleError}
+                    </div>
+                  )}
+                  <div className="pc-sched-actions">
+                    <button
+                      type="button"
+                      className="pc-sched-cancel"
+                      onClick={() => setOpenPop(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className="pc-sched-submit" disabled={scheduleBusy}>
+                      {scheduleBusy ? "Scheduling…" : "Schedule"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </span>
+          )}
 
           <span className="pc-anchor">
             <button
@@ -786,7 +1127,8 @@ export function PrecisionComposer({
               <div className="pc-pop" role="menu">
                 <div className="pc-pop-sec">Autonomy</div>
                 {AUTONOMY_OPTIONS.map((o) => (
-                  <button role="menuitem"
+                  <button
+                    role="menuitem"
                     type="button"
                     key={o.value}
                     className={`pc-pop-item ${o.value === autonomy ? "on" : ""}`}
@@ -797,7 +1139,12 @@ export function PrecisionComposer({
                   >
                     <AutonomyBarsIcon level={o.value} size={14} />
                     <span>
-                      <span style={{ fontWeight: "var(--weight-medium)", color: "var(--ink-primary)" }}>
+                      <span
+                        style={{
+                          fontWeight: "var(--weight-medium)",
+                          color: "var(--ink-primary)",
+                        }}
+                      >
                         {o.label}
                       </span>
                       <span className="pc-pop-desc" style={{ display: "block" }}>
@@ -809,6 +1156,12 @@ export function PrecisionComposer({
               </div>
             )}
           </span>
+
+          {costLabel && (
+            <span className="pc-cost-pill" data-testid="pc-cost-pill" title="Session & project spend">
+              {costLabel}
+            </span>
+          )}
 
           <span className="pc-spacer" />
 
@@ -827,11 +1180,18 @@ export function PrecisionComposer({
               >
                 <ProviderLogo provider={activeProviderName} size={17} />
                 <span className="pc-model-label">{activeModelName}</span>
-                {activeRuntime && <span className="pc-model-type">{formatRuntimeLabel(activeRuntime)}</span>}
+                {activeRuntime && (
+                  <span className="pc-model-type">{formatRuntimeLabel(activeRuntime)}</span>
+                )}
                 <ChevronDown size={11} strokeWidth={1.6} />
               </button>
               {openPop === "model" && (
-                <div className="pc-pop right pc-model-pop" role="dialog" id={modelPickerId} aria-label="Model target">
+                <div
+                  className="pc-pop right pc-model-pop"
+                  role="dialog"
+                  id={modelPickerId}
+                  aria-label="Model target"
+                >
                   <div className="pc-model-head">
                     <span className="pc-pop-sec">Model target</span>
                     <span className="pc-model-count">{filteredModelChoices.length} routes</span>
@@ -843,7 +1203,9 @@ export function PrecisionComposer({
                     aria-expanded="true"
                     aria-controls={modelListId}
                     aria-activedescendant={
-                      filteredModelChoices.length > 0 ? `${modelListId}-option-${focusedModelIdx}` : undefined
+                      filteredModelChoices.length > 0
+                        ? `${modelListId}-option-${focusedModelIdx}`
+                        : undefined
                     }
                     aria-label="Search models"
                     placeholder="Search models, providers, runtimes"
@@ -858,7 +1220,10 @@ export function PrecisionComposer({
                         setFocusedModelIdx((idx) => (idx + 1) % filteredModelChoices.length);
                       } else if (e.key === "ArrowUp" && filteredModelChoices.length > 0) {
                         e.preventDefault();
-                        setFocusedModelIdx((idx) => (idx - 1 + filteredModelChoices.length) % filteredModelChoices.length);
+                        setFocusedModelIdx(
+                          (idx) =>
+                            (idx - 1 + filteredModelChoices.length) % filteredModelChoices.length,
+                        );
                       } else if (e.key === "Home" && filteredModelChoices.length > 0) {
                         e.preventDefault();
                         setFocusedModelIdx(0);
@@ -867,7 +1232,8 @@ export function PrecisionComposer({
                         setFocusedModelIdx(filteredModelChoices.length - 1);
                       } else if (e.key === "Enter" && filteredModelChoices.length > 0) {
                         e.preventDefault();
-                        const choice = filteredModelChoices[focusedModelIdx] ?? filteredModelChoices[0];
+                        const choice =
+                          filteredModelChoices[focusedModelIdx] ?? filteredModelChoices[0];
                         if (choice !== undefined) selectModelChoice(choice);
                       } else if (e.key === "Escape") {
                         e.preventDefault();
@@ -877,7 +1243,12 @@ export function PrecisionComposer({
                     }}
                     autoFocus
                   />
-                  <div className="pc-model-options" id={modelListId} role="listbox" aria-label="Available model routes">
+                  <div
+                    className="pc-model-options"
+                    id={modelListId}
+                    role="listbox"
+                    aria-label="Available model routes"
+                  >
                     {filteredModelChoices.length === 0 && (
                       <div className="pc-model-empty">No models match “{modelQuery}”.</div>
                     )}
@@ -906,11 +1277,22 @@ export function PrecisionComposer({
                               <ProviderLogo provider={choice.provider} size={20} />
                               <span className="pc-model-copy">
                                 <span className="pc-model-name">{choice.model}</span>
-                                <span className="pc-model-provider">{formatProviderLabel(choice.provider)}</span>
+                                <span className="pc-model-provider">
+                                  {formatProviderLabel(choice.provider)}
+                                </span>
                               </span>
                               <span className="pc-model-trail">
-                                <span className="pc-model-runtime">{formatRuntimeLabel(choice.runtime)}</span>
-                                {isCurrent && <Check className="pc-model-check" size={13} strokeWidth={2} aria-hidden="true" />}
+                                <span className="pc-model-runtime">
+                                  {formatRuntimeLabel(choice.runtime)}
+                                </span>
+                                {isCurrent && (
+                                  <Check
+                                    className="pc-model-check"
+                                    size={13}
+                                    strokeWidth={2}
+                                    aria-hidden="true"
+                                  />
+                                )}
                               </span>
                             </button>
                           );
@@ -942,20 +1324,26 @@ export function PrecisionComposer({
             <ContextRingGauge percent={contextPercent} tooltip={contextTooltip} />
           )}
 
-        </div>
-        <div className="pc-send-slot">
-          {sending && <span className="pc-sending" role="status">Sending...</span>}
-          <button
-            type="button"
-            className="pc-send"
-            title={mode === "steer" ? `Send: ${targetLabel ?? "Steer → Team Lead"}` : "Send message"}
-            aria-label={mode === "steer" ? `Send: ${targetLabel ?? "Steer → Team Lead"}` : "Send message"}
-            aria-busy={sending}
-            disabled={!canSend}
-            onClick={() => void submit()}
-          >
-            <SendArrowIcon size={18} />
-          </button>
+          <div className="pc-send-slot">
+            <button
+              type="button"
+              className="pc-send pc-send-capsule"
+              data-testid="pc-send-btn"
+              title={
+                mode === "steer"
+                  ? `Send: ${targetLabel ?? "Steer → Team Lead"} (${sendCapsuleLabel})`
+                  : sendCapsuleLabel
+              }
+              aria-label={
+                mode === "steer" ? `Send: ${targetLabel ?? "Steer → Team Lead"}` : "Send message"
+              }
+              aria-busy={sending}
+              disabled={!canSend}
+              onClick={() => void submit()}
+            >
+              <span>{sending ? "Sending…" : sendCapsuleLabel}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -997,7 +1385,8 @@ export function PrecisionComposer({
               <div className="pc-pop" role="menu" style={{ minWidth: 220 }}>
                 <div className="pc-pop-sec">Project</div>
                 {projects.map((p) => (
-                  <button role="menuitem"
+                  <button
+                    role="menuitem"
                     type="button"
                     key={p.id}
                     className={`pc-pop-item ${p.id === activeProject?.id ? "on" : ""}`}

@@ -312,9 +312,6 @@ export function BotChatStream({
     return { human: false, name: agent.name, meta, agent };
   }, [mode, agentById, activeAgent]);
 
-  // Classic Messenger Multi-Role Alignment:
-  // Right: You (user / steer)
-  // Left: Main Agent (Orchestrator) & all Engineering Bots / Subagent Cubs
   const sideFor = useCallback((speaker: SpeakerInfo): "left" | "right" => {
     return speaker.human ? "right" : "left";
   }, []);
@@ -515,7 +512,7 @@ export function BotChatStream({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeline, debates, debateMessages, scopedVerifications, scopedArtifacts, mode, agentById, activeAgent, agents, teamLead, metaAgentId, speakerFor, sideFor]);
 
-  // Active streaming bubbles
+  // Active streaming turns
   const streamingEntries = useMemo(() => {
     const candidates = mode === "single" ? (activeAgent ? [activeAgent] : []) : agents;
     const out: Array<{ agent: AgentRecord; text: string; thought: string }> = [];
@@ -599,7 +596,14 @@ export function BotChatStream({
           ) : (
             <BotAvatar role="cub" size={168} seed="empty-bot" />
           )}
-          <div className="bcs-empty-title">
+          <div
+            className="bcs-empty-title"
+            style={{
+              fontFamily: 'var(--font-display, "EB Garamond", Georgia, serif)',
+              fontSize: "22px",
+              fontWeight: 500,
+            }}
+          >
             {mode === "group" ? `${project.name} · Group Chat` : (activeAgent?.name ?? "Bot")}
           </div>
           <div className="bcs-empty-sub">
@@ -684,7 +688,7 @@ export function BotChatStream({
                   </span>
                 ))}
 
-              <div className="group-msg-stack">
+              <div className="group-msg-stack" style={{ maxWidth: speaker.human ? "min(560px, 82%)" : "min(680px, 92%)" }}>
                 {!grouped && <div className="bcs-msg-head">
                   <span className="bcs-msg-name">{speaker.name}</span>
                   {node.eyebrow && <span className="bcs-msg-eyebrow">{node.eyebrow}</span>}
@@ -726,6 +730,25 @@ export function BotChatStream({
                 <div
                   className={`bcs-bubble ${speaker.human ? "human" : `bot ${bubbleRoleClass}`.trim()}`}
                   title={grouped ? `${speaker.name} · ${timeLabel(node.ts)}` : undefined}
+                  style={
+                    speaker.human
+                      ? {
+                          background: "transparent",
+                          border: "none",
+                          borderRight: "2px solid var(--border-strong)",
+                          color: "var(--ink-primary)",
+                          padding: "3px 12px 3px 0",
+                          textAlign: "right",
+                        }
+                      : {
+                          background: "transparent",
+                          border: "none",
+                          borderLeft: `2px solid ${speaker.meta?.accentVar ?? "var(--nous-cobalt, #4a78ff)"}`,
+                          boxShadow: "none",
+                          color: "var(--ink-primary)",
+                          padding: "2px 0 2px 13px",
+                        }
+                  }
                 >
                   {grouped && <span className="bots-visually-hidden">{speaker.name}, {timeLabel(node.ts)}: </span>}
                   <MarkdownRenderer content={node.text} />
@@ -782,6 +805,9 @@ export function BotChatStream({
                 onClick={() => toggle(node.key)}
                 aria-expanded={open}
               >
+                <span aria-hidden="true" style={{ color: "var(--nous-cobalt, #4a78ff)" }}>
+                  &gt;
+                </span>
                 <span>
                   {node.items.length} {node.items.length === 1 ? "step" : "steps"}
                   {" · "}
@@ -865,7 +891,7 @@ export function BotChatStream({
         return null;
       })}
 
-      {/* Live Streaming Bot Bubbles */}
+      {/* Live Streaming Bot Turns */}
       {streamingEntries.map(({ agent, text, thought }) => {
         let meta: ResolvedBotMeta | null = null;
         try {
@@ -893,19 +919,29 @@ export function BotChatStream({
                 {agent.name.charAt(0).toUpperCase()}
               </span>
             )}
-            <div className="group-msg-stack">
+            <div className="group-msg-stack" style={{ maxWidth: "min(680px, 92%)" }}>
               <div className="bcs-msg-head">
                 <span className="bcs-msg-name">{agent.name}</span>
                 <span className="bcs-msg-time">streaming</span>
               </div>
               {thought.trim().length > 0 && (
                 <details className="bots-live-activity">
-                  <summary>Live activity</summary>
+                  <summary>&gt; Live activity</summary>
                   <div className="chat-thought-pill">{thought}</div>
                 </details>
               )}
               {text.trim().length > 0 && (
-                <div className={`bcs-bubble bot ${streamRoleClass}`.trim()}>
+                <div
+                  className={`bcs-bubble bot ${streamRoleClass}`.trim()}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    borderLeft: `2px solid ${meta?.accentVar ?? "var(--nous-cobalt, #4a78ff)"}`,
+                    boxShadow: "none",
+                    color: "var(--ink-primary)",
+                    padding: "2px 0 2px 13px",
+                  }}
+                >
                   <MarkdownRenderer content={text} />
                 </div>
               )}

@@ -1,0 +1,202 @@
+import type {
+  AgentRecord,
+  BudgetSummaryProjection,
+  ProjectRecord,
+  TaskRecord,
+  TeamGoalRecord,
+} from "@bot-factory/shared";
+import { DollarSign, GitMerge, Kanban, MessageSquare } from "lucide-react";
+import type { JSX } from "react";
+import { resolveBotRole } from "../components/BotAvatars";
+import { BotSeal, mapAgentStatusToSealState } from "../components/seals/BotSeal";
+import { resolveSealOrder } from "../components/seals/mintSeal";
+import type { BotsSubView } from "./BotsTab";
+
+function formatUsd(amount: number): string {
+  if (amount > 0 && amount < 0.01) return `$${amount.toFixed(4)}`;
+  return `$${amount.toFixed(2)}`;
+}
+
+export interface TeamOperationsDeckProps {
+  project: ProjectRecord;
+  agents: AgentRecord[];
+  tasks: TaskRecord[];
+  activeGoal: TeamGoalRecord | null;
+  activeSubView: BotsSubView;
+  activeAgentId: string | null;
+  costSummary?: BudgetSummaryProjection | null;
+  monogramMode?: boolean;
+  onSelectSubView: (view: BotsSubView, agentId?: string | null) => void;
+  onInspectBot: (agent: AgentRecord) => void;
+}
+
+export function TeamOperationsDeck({
+  project,
+  agents,
+  tasks,
+  activeGoal,
+  activeSubView,
+  activeAgentId,
+  costSummary,
+  monogramMode = false,
+  onSelectSubView,
+  onInspectBot,
+}: TeamOperationsDeckProps): JSX.Element {
+  const doneCount = tasks.filter((t) => t.status === "verified" || t.status === "merged").length;
+  const verifiedCount = tasks.filter((t) => t.status === "verified").length;
+  const progressPct = tasks.length > 0 ? Math.round((doneCount / tasks.length) * 100) : 0;
+
+  const projectUsd =
+    costSummary?.byProjectUsd?.[project.id] ?? costSummary?.globalDailyUsd ?? 0;
+  const budgetCap =
+    activeGoal?.budgetUsd ??
+    costSummary?.globalDailyHardUsd ??
+    costSummary?.globalDailySoftUsd ??
+    null;
+
+  const orderedAgents = [...agents].sort((a, b) => {
+    const rank = (ag: AgentRecord) =>
+      ag.scope === "project" ? 0 : ag.scope === "verifier" ? 1 : ag.scope === "peer" ? 2 : 3;
+    return rank(a) - rank(b);
+  });
+
+  const chatActive = activeSubView === "chat_group" || activeSubView === "chat_single";
+
+  return (
+    <section className="team-ops-deck" aria-label="Team Operations Deck">
+      <div className="team-ops-top">
+        <div className="team-ops-heading">
+          <span className="team-ops-eyebrow">
+            {activeGoal ? `PM Goal · ${activeGoal.status}` : `${project.name} · Team Operations`}
+          </span>
+          <h2
+            className="team-ops-goal-title"
+            title={activeGoal?.goal ?? project.name}
+          >
+            {activeGoal ? activeGoal.goal : `${project.name} Engineering Team`}
+          </h2>
+        </div>
+
+        <div className="team-ops-telemetry">
+          <span
+            className="team-ops-budget"
+            data-testid="team-ops-spend-pill"
+            title={
+              costSummary?.killSwitchActive
+                ? "Budget kill-switch active"
+                : "Project & daily spend telemetry"
+            }
+            style={
+              costSummary?.killSwitchActive
+                ? {
+                    borderColor: "var(--status-danger-border)",
+                    color: "var(--status-danger-ink)",
+                    background: "var(--status-danger-bg)",
+                  }
+                : undefined
+            }
+          >
+            <DollarSign size={11} strokeWidth={1.7} />
+            <span>
+              {formatUsd(projectUsd)}
+              {budgetCap !== null ? ` / ${formatUsd(budgetCap)}` : ""}
+            </span>
+          </span>
+        </div>
+      </div>
+
+      <div className="team-ops-progress">
+        <div
+          className="team-ops-progress-track"
+          role="progressbar"
+          aria-label="Goal task progress"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(1, tasks.length)}
+          aria-valuenow={doneCount}
+        >
+          <div
+            className={`team-ops-progress-fill ${progressPct === 100 && tasks.length > 0 ? "is-verified" : ""}`.trim()}
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <span className="team-ops-progress-meta">
+          {doneCount}/{tasks.length} tasks
+        </span>
+      </div>
+
+      <div className="team-ops-bottom">
+        <ul
+          className="team-ops-seals"
+          aria-label="Project specialist seals"
+          style={{ listStyle: "none", margin: 0, padding: 0 }}
+        >
+          {orderedAgents.map((agent) => {
+            const roleMeta = resolveBotRole(agent);
+            const sealState = mapAgentStatusToSealState(agent.status);
+            const isSelected = activeSubView === "chat_single" && activeAgentId === agent.id;
+            return (
+              <li key={agent.id} style={{ display: "inline-flex" }}>
+                <button
+                  type="button"
+                  data-testid={`specialist-seal-${agent.id}`}
+                  className={`team-ops-seal-btn ${isSelected ? "active" : ""}`.trim()}
+                  onClick={() => onInspectBot(agent)}
+                  title={`Inspect ${agent.name} (${roleMeta.jobTitle} · ${agent.status.replaceAll("_", " ")})`}
+                >
+                  <BotSeal
+                    order={resolveSealOrder(agent)}
+                    seed={agent.id}
+                    name={agent.name}
+                    roleLabel={roleMeta.jobTitle}
+                    state={sealState}
+                    size={26}
+                    specialistCount={orderedAgents.length}
+                    monogramMode={monogramMode}
+                    decorative
+                  />
+                  <span>{agent.name}</span>
+                  <span className="mono-tag" style={{ fontSize: "9.5px" }}>
+                    {roleMeta.jobTitle}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+
+        <nav className="team-ops-links" aria-label="Team views">
+          <button
+            type="button"
+            className={`team-ops-link ${chatActive ? "active" : ""}`.trim()}
+            onClick={() => onSelectSubView("chat_group", null)}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <MessageSquare size={11} strokeWidth={1.6} />
+              <span>Shared Chat</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`team-ops-link ${activeSubView === "board" ? "active" : ""}`.trim()}
+            onClick={() => onSelectSubView("board")}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <Kanban size={11} strokeWidth={1.6} />
+              <span>Task Board ({tasks.length})</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`team-ops-link ${activeSubView === "checkpoints" ? "active" : ""}`.trim()}
+            onClick={() => onSelectSubView("checkpoints")}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <GitMerge size={11} strokeWidth={1.6} />
+              <span>Merge Queue{verifiedCount > 0 ? ` (${verifiedCount})` : ""}</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+    </section>
+  );
+}

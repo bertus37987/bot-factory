@@ -1,4 +1,6 @@
+import { AlertTriangle } from "lucide-react";
 import type { JSX } from "react";
+import type { ThemeMode } from "./appUtils";
 import type { BotsSubView } from "./bots/BotsTab";
 import {
   AgentChatApertureIcon,
@@ -10,7 +12,6 @@ import {
   SettingsFactoryIcon,
   ThemeEclipseIcon,
 } from "./components/BotFactoryIcons";
-import type { ThemeMode } from "./appUtils";
 
 interface DestinationRailProps {
   world: "chat" | "bots";
@@ -22,12 +23,15 @@ interface DestinationRailProps {
   theme: ThemeMode;
   runningBots: number;
   inboxAlertCount: number;
+  pendingEscalationsCount?: number;
+  needsYouOpen?: boolean;
   permissionsPending: boolean;
   onOpenMain: () => void;
   onOpenTeams: () => void;
   onToggleBrowser: () => void;
   onOpenPalette: () => void;
   onToggleInbox: () => void;
+  onOpenNeedsYou?: () => void;
   onOpenMemoryStudio: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -43,19 +47,46 @@ export function DestinationRail({
   theme,
   runningBots,
   inboxAlertCount,
+  pendingEscalationsCount = 0,
+  needsYouOpen = false,
   permissionsPending,
   onOpenMain,
   onOpenTeams,
   onToggleBrowser,
   onOpenPalette,
   onToggleInbox,
+  onOpenNeedsYou,
   onOpenMemoryStudio,
   onOpenSettings,
   onToggleTheme,
 }: DestinationRailProps): JSX.Element {
+  const needsYouCount = pendingEscalationsCount > 0 ? pendingEscalationsCount : inboxAlertCount;
+  const showNeedsYou = pendingEscalationsCount > 0 || inboxAlertCount > 0;
+
   return (
     <nav className="icon-rail" aria-label="Primary navigation">
       <div className="icon-rail-top">
+        {showNeedsYou && (
+          <>
+            <button
+              type="button"
+              data-testid="rail-needs-you-btn"
+              className={`rail-needs-you-pin ${needsYouOpen ? "active" : ""}`}
+              onClick={onOpenNeedsYou ?? onToggleInbox}
+              title={`Needs You (${needsYouCount}) — Alt+N`}
+              aria-label={`Needs You (${needsYouCount} pending)`}
+              aria-pressed={needsYouOpen}
+            >
+              <AlertTriangle size={15} strokeWidth={1.7} />
+              <span className="rail-label" style={{ fontSize: "8px", letterSpacing: "0.04em" }}>
+                NEEDS YOU
+              </span>
+              <span className="rail-badge danger">{needsYouCount}</span>
+            </button>
+            <div className="rail-divider" aria-hidden="true" />
+          </>
+        )}
+
         <button
           type="button"
           className={`rail-mode-btn ${world === "chat" ? "active" : ""}`}
@@ -85,7 +116,7 @@ export function DestinationRail({
           type="button"
           className={`rail-util-btn ${browserOpen ? "active" : ""}`}
           onClick={onToggleBrowser}
-          title="In-App Browser"
+          title="In-App Browser (V)"
           aria-label="Browser"
           aria-pressed={browserOpen}
         >
@@ -153,7 +184,6 @@ export function DestinationRail({
           className="rail-util-btn"
           onClick={onToggleTheme}
           title={theme === "vanta" ? "Switch to Light Mode" : "Switch to Vanta Black"}
- 
           aria-label={theme === "vanta" ? "Switch to Light theme" : "Switch to Vanta Black theme"}
         >
           <ThemeEclipseIcon size={16} />

@@ -1,6 +1,7 @@
 import type {
   AgentRecord,
   ArtifactEntry,
+  BudgetSummaryProjection,
   CheckpointRecord,
   DebateMessageRecord,
   DebateRecord,
@@ -16,13 +17,10 @@ import type {
 import {
   AlertCircle,
   ArrowLeft,
-  GitMerge,
-  Kanban,
   OctagonX,
   Pause,
   Plus,
   RotateCw,
-  Target,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
@@ -37,6 +35,7 @@ import {
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
 import { BotChatStream, resolveSingleMentionTarget } from "./BotChatStream";
+import { TeamOperationsDeck } from "./TeamOperationsDeck";
 import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
 import "./BotsInbox.css";
 
@@ -77,6 +76,20 @@ export interface BotsTabProps {
   onRemoveAttachment?: (id: string) => void;
   onClearAttachments?: (sent: ComposerAttachment[]) => void;
   headerControlsSlot?: HTMLElement | null;
+  costSummary?: BudgetSummaryProjection | null;
+  monogramMode?: boolean;
+  hasPendingEscalations?: boolean;
+  pendingEscalationsCount?: number;
+  onOpenNeedsYou?: () => void;
+  onCreateSchedule?: (input: {
+    name: string;
+    kind: "cron" | "once";
+    cronExpr?: string;
+    runAt?: number;
+    goalText: string;
+  }) => Promise<void>;
+  costLabel?: string;
+  onInspectBot?: (agent: AgentRecord) => void;
   onFocusPane?: () => void;
   onSelectSubView: (view: BotsSubView, agentId?: string | null) => void;
   onOpenProjectModal: () => void;
@@ -125,6 +138,14 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     onRemoveAttachment,
     onClearAttachments,
     headerControlsSlot,
+    costSummary,
+    monogramMode = false,
+    hasPendingEscalations,
+    pendingEscalationsCount,
+    onOpenNeedsYou,
+    onCreateSchedule,
+    costLabel,
+    onInspectBot,
     onFocusPane,
     onSelectSubView,
     onOpenProjectModal,
@@ -285,8 +306,6 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     () => goals.find((g) => g.status === "active") ?? goals[0] ?? null,
     [goals],
   );
-
-  const verifiedCount = useMemo(() => tasks.filter((t) => t.status === "verified").length, [tasks]);
 
   const activeModelLabel = useMemo(() => {
     if (selectedTarget) return `${selectedTarget.provider}/${selectedTarget.model}`;
@@ -521,61 +540,26 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
       data-density="compact"
       onFocusCapture={() => onFocusPane?.()}
     >
-      {/* Goal Status Strip + Explicit Target Bot Safety Controls in Chat Views */}
-      {activeProject && (activeSubView === "chat_group" || activeSubView === "chat_single") && (
-        activeGoal && (
-            <div className="goal-banner">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                <Target size={13} strokeWidth={1.6} color="var(--accent-orange)" style={{ flexShrink: 0 }} />
-                <span
-                  className={`pill ${
-                    activeGoal.status === "completed"
-                      ? "success"
-                      : activeGoal.status === "blocked"
-                        ? "danger"
-                        : "active"
-                  }`}
-                >
-                  Goal · {activeGoal.status}
-                </span>
-                <span
-                  style={{
-                    color: "var(--ink-primary)",
-                    fontWeight: 500,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                  title={activeGoal.goal}
-                >
-                  {activeGoal.goal}
-                </span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                <span className="mono-tag">
-                  {tasks.filter((t) => t.status === "verified" || t.status === "merged").length}/{tasks.length} done
-                </span>
-                <button
-                  type="button"
-                  className="btn xs"
-                  onClick={() => onSelectSubView("board")}
-                >
-                  <Kanban size={11} strokeWidth={1.6} />
-                  <span>Board</span>
-                </button>
-                {verifiedCount > 0 && (
-                  <button
-                    type="button"
-                    className="btn xs primary"
-                    onClick={() => onSelectSubView("checkpoints")}
-                  >
-                    <GitMerge size={11} strokeWidth={1.6} />
-                    <span>Merge ({verifiedCount})</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )
+      {/* World 2 Team Operations Deck */}
+      {activeProject && activeSubView !== "selfmod" && (
+        <TeamOperationsDeck
+          project={activeProject}
+          agents={projectAgents}
+          tasks={tasks}
+          activeGoal={activeGoal}
+          activeSubView={activeSubView}
+          activeAgentId={activeAgent?.id ?? null}
+          costSummary={costSummary}
+          monogramMode={monogramMode}
+          onSelectSubView={onSelectSubView}
+          onInspectBot={(agent) => {
+            if (onInspectBot) {
+              onInspectBot(agent);
+            } else {
+              onSelectSubView("chat_single", agent.id);
+            }
+          }}
+        />
       )}
 
       {renderBotHeaderControls()}
@@ -718,31 +702,31 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           <div className="bots-workbench-pad">
             <Suspense fallback={null}>
               <SelfModPanel
-              proposals={selfModProposals}
-              onPropose={async (params: {
-                kind: SelfModKind;
-                targetId: string;
-                title: string;
-                rationale: string;
-                content: string;
-                autoVerify: boolean;
-              }) => {
-                await onSendCommand({ type: "selfmod.propose", ...params });
-              }}
-              onVerify={async (proposalId) => {
-                await onSendCommand({ type: "selfmod.verify", proposalId });
-              }}
-              onPromote={async (proposalId) => {
-                await onSendCommand({ type: "selfmod.promote", proposalId });
-              }}
-              onRollback={async (proposalId, reason) => {
-                await onSendCommand({
-                  type: "selfmod.rollback",
-                  proposalId,
-                  ...(reason ? { reason } : {}),
-                });
-              }}
-            />
+                proposals={selfModProposals}
+                onPropose={async (params: {
+                  kind: SelfModKind;
+                  targetId: string;
+                  title: string;
+                  rationale: string;
+                  content: string;
+                  autoVerify: boolean;
+                }) => {
+                  await onSendCommand({ type: "selfmod.propose", ...params });
+                }}
+                onVerify={async (proposalId) => {
+                  await onSendCommand({ type: "selfmod.verify", proposalId });
+                }}
+                onPromote={async (proposalId) => {
+                  await onSendCommand({ type: "selfmod.promote", proposalId });
+                }}
+                onRollback={async (proposalId, reason) => {
+                  await onSendCommand({
+                    type: "selfmod.rollback",
+                    proposalId,
+                    ...(reason ? { reason } : {}),
+                  });
+                }}
+              />
             </Suspense>
           </div>
         )}
@@ -785,85 +769,90 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             : !teamLead && !liveGroupMentionTarget;
 
         return (
-        <div className="bots-composer-wrap">
-          <div className="bots-compose-destination">
-            {destinationText}
-          </div>
-          {mentionPrefix && (
-            <div style={{ maxWidth: 704, margin: "0 auto 6px", display: "flex", alignItems: "center", gap: 6 }}>
-              <button
-                type="button"
-                className="mention-chip"
-                onClick={() => setMentionPrefix(null)}
-                title="Clear @mention target"
-              >
-                <span>Addressing @{mentionPrefix}</span>
-                <X size={10} strokeWidth={1.8} />
-              </button>
+          <div className="bots-composer-wrap">
+            <div className="bots-compose-destination">
+              {destinationText}
             </div>
-          )}
-          <PrecisionComposer
-            key={conversationKey}
-            mode="steer"
-            placeholder={composerPlaceholder}
-            busy={Boolean(sendingByConversation[conversationKey])}
-            disabled={composerDisabled}
-            activeProject={activeProject}
-            projects={projects}
-            draft={currentDraft}
-            onDraftChange={handleDraftChange}
-            activeModelLabel={activeModelLabel}
-            providers={providers}
-            selectedTarget={selectedTarget}
-            onSelectTarget={(target) => void handleSelectComposerTarget(target).catch(() => {})}
-            gitDiff={gitDiff}
-            showDiffTray={true}
-            onViewDiff={openDiff}
-            onOpenBrowser={openFirstArtifactOrDiff}
-            effort={effort}
-            onChangeEffort={setEffort}
-            autonomy={autonomy}
-            onChangeAutonomy={setAutonomy}
-            attachments={attachments}
-            onRemoveAttachment={onRemoveAttachment}
-            onClearAttachments={onClearAttachments}
-            targetLabel={targetLabelText}
-            onSubmit={async (msg) => {
-              const finalMsg = mentionPrefix ? `@${mentionPrefix} ${msg}` : msg;
-              const groupMentionTarget =
-                activeSubView === "chat_group"
-                  ? resolveSingleMentionTarget(finalMsg, projectAgents, mentionPrefix)
-                  : null;
-              const directTarget =
-                activeSubView === "chat_single" && activeAgent ? activeAgent : groupMentionTarget;
+            {mentionPrefix && (
+              <div style={{ maxWidth: 704, margin: "0 auto 6px", display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  className="mention-chip"
+                  onClick={() => setMentionPrefix(null)}
+                  title="Clear @mention target"
+                >
+                  <span>Addressing @{mentionPrefix}</span>
+                  <X size={10} strokeWidth={1.8} />
+                </button>
+              </div>
+            )}
+            <PrecisionComposer
+              key={conversationKey}
+              mode="steer"
+              placeholder={composerPlaceholder}
+              busy={Boolean(sendingByConversation[conversationKey])}
+              disabled={composerDisabled}
+              activeProject={activeProject}
+              projects={projects}
+              draft={currentDraft}
+              onDraftChange={handleDraftChange}
+              activeModelLabel={activeModelLabel}
+              providers={providers}
+              selectedTarget={selectedTarget}
+              onSelectTarget={(target) => void handleSelectComposerTarget(target).catch(() => {})}
+              gitDiff={gitDiff}
+              showDiffTray={true}
+              onViewDiff={openDiff}
+              onOpenBrowser={openFirstArtifactOrDiff}
+              effort={effort}
+              onChangeEffort={setEffort}
+              autonomy={autonomy}
+              onChangeAutonomy={setAutonomy}
+              attachments={attachments}
+              onRemoveAttachment={onRemoveAttachment}
+              onClearAttachments={onClearAttachments}
+              targetLabel={targetLabelText}
+              hasPendingEscalations={hasPendingEscalations}
+              pendingEscalationsCount={pendingEscalationsCount}
+              onOpenNeedsYou={onOpenNeedsYou}
+              onCreateSchedule={onCreateSchedule}
+              costLabel={costLabel}
+              onSubmit={async (msg) => {
+                const finalMsg = mentionPrefix ? `@${mentionPrefix} ${msg}` : msg;
+                const groupMentionTarget =
+                  activeSubView === "chat_group"
+                    ? resolveSingleMentionTarget(finalMsg, projectAgents, mentionPrefix)
+                    : null;
+                const directTarget =
+                  activeSubView === "chat_single" && activeAgent ? activeAgent : groupMentionTarget;
 
-              setSendingByConversation((prev) => ({ ...prev, [conversationKey]: true }));
-              try {
-                if (directTarget) {
-                  await onSendCommand({
-                    type: "bot.message",
-                    projectId: activeProject.id,
-                    agentId: directTarget.id,
-                    message: finalMsg,
-                    senderRole: "user",
-                  });
-                } else {
-                  await onSendCommand({
-                    type: "steer.submit",
-                    projectId: activeProject.id,
-                    message: finalMsg,
-                    reasoningEffort: effort,
-                    autonomyLevel: autonomy,
-                  });
+                setSendingByConversation((prev) => ({ ...prev, [conversationKey]: true }));
+                try {
+                  if (directTarget) {
+                    await onSendCommand({
+                      type: "bot.message",
+                      projectId: activeProject.id,
+                      agentId: directTarget.id,
+                      message: finalMsg,
+                      senderRole: "user",
+                    });
+                  } else {
+                    await onSendCommand({
+                      type: "steer.submit",
+                      projectId: activeProject.id,
+                      message: finalMsg,
+                      reasoningEffort: effort,
+                      autonomyLevel: autonomy,
+                    });
+                  }
+                  setMentionPrefix(null);
+                } finally {
+                  setSendingByConversation((prev) => ({ ...prev, [conversationKey]: false }));
                 }
-                setMentionPrefix(null);
-              } finally {
-                setSendingByConversation((prev) => ({ ...prev, [conversationKey]: false }));
-              }
-            }}
-            onSlashAction={handleSlash}
-          />
-        </div>
+              }}
+              onSlashAction={handleSlash}
+            />
+          </div>
         );
       })()}
     </div>

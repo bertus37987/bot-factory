@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Bots Center Column & Grok-Bot Multi-Side Group Chat (.bcs-* + .group-msg-row)
+   Bots Center Column, World 2 Team Operations Deck & Unbubbled Stream (.bcs-*)
    ========================================================================== */
 
 .bots-center-shell {
@@ -32,6 +32,170 @@
   flex-direction: column;
 }
 
+/* World 2 Team Operations Deck */
+.team-ops-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: var(--nous-hairline);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+}
+
+.team-ops-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.team-ops-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.team-ops-eyebrow {
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-oswald);
+  color: var(--ink-muted);
+}
+
+.team-ops-goal-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-ops-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.team-ops-budget {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: var(--nous-hairline);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}
+
+.team-ops-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.team-ops-progress-track {
+  flex: 1;
+  height: 3px;
+  background: var(--nous-hairline-color);
+  overflow: hidden;
+}
+
+.team-ops-progress-fill {
+  height: 100%;
+  background: var(--nous-cobalt);
+  transition: width var(--duration-base) var(--ease-out-quiet);
+}
+
+.team-ops-progress-fill.is-verified {
+  background: var(--nous-mint);
+}
+
+.team-ops-progress-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.team-ops-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.team-ops-seals {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.team-ops-seal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 4px;
+  background: transparent;
+  border: var(--nous-hairline);
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out-quiet), border-color var(--duration-fast) var(--ease-out-quiet);
+}
+
+.team-ops-seal-btn:hover,
+.team-ops-seal-btn.active {
+  background: var(--bg-hover);
+  border-color: var(--nous-hairline-strong-color);
+  color: var(--ink-primary);
+}
+
+.team-ops-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.team-ops-link {
+  padding: 4px 9px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-oswald);
+  cursor: pointer;
+}
+
+.team-ops-link:hover {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+
+.team-ops-link.active {
+  color: var(--ink-primary);
+  border-bottom-color: var(--nous-cobalt);
+  background: var(--studio-selected);
+}
+
 /* BotChatStream (.bcs-*) */
 .bcs-root {
   display: flex;
@@ -40,10 +204,10 @@
 }
 
 .bcs-viewport > .bcs-root {
-  max-width: 760px;
+  max-width: 780px;
   width: 100%;
   margin: 0 auto;
-  padding: 14px 20px 18px;
+  padding: 16px 22px 18px;
 }
 
 .bots-composer-wrap {
@@ -54,7 +218,6 @@
   flex-shrink: 0;
 }
 
-
 .bots-workbench-pad {
   padding: var(--density-pad-md) 18px;
   overflow-y: auto;
@@ -64,7 +227,7 @@
 
 .bots-empty-state {
   margin: auto;
-  max-width: 420px;
+  max-width: 440px;
   text-align: center;
   padding: 32px 16px;
   display: flex;
@@ -74,8 +237,9 @@
 }
 
 .bots-empty-title {
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 500;
   color: var(--ink-primary);
 }
 
@@ -94,21 +258,18 @@
   flex-wrap: wrap;
   min-width: 0;
   padding: 8px 14px;
-  background: var(--bg-surface);
-  border-bottom: var(--hairline);
+  background: var(--bg-canvas);
+  border-bottom: var(--nous-hairline);
   font-size: var(--text-xs);
   flex-shrink: 0;
 }
 
-
-
-
-/* Classic Messenger Multi-Role Group & Single Chat Primitives */
+/* Editorial Multi-Role Group & Single Chat Primitives */
 .group-msg-row {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 11px;
+  margin-bottom: 16px;
 }
 
 .group-msg-row > button,
@@ -130,7 +291,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: min(560px, 82%);
+  max-width: min(600px, 84%);
   min-width: 0;
 }
 
@@ -148,10 +309,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
-  border-left: 2px solid var(--accent-orange);
-  background: var(--bg-surface);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  padding: 3px 8px;
+  border-left: 2px solid var(--nous-cobalt);
+  background: transparent;
   font-size: var(--text-2xs);
   color: var(--ink-muted);
   max-width: 100%;
@@ -165,17 +325,18 @@
   align-items: center;
   gap: 3px;
   padding: 0 6px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-orange-soft);
-  border: 1px solid var(--accent-orange-border);
-  color: var(--accent-orange-ink);
+  border-radius: 0px;
+  background: var(--nous-cobalt-soft);
+  border: 1px solid var(--nous-cobalt-border);
+  color: var(--accent-cobalt-ink);
+  font-family: var(--font-mono);
   font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
   cursor: pointer;
 }
 
 .mention-chip:hover {
-  background: color-mix(in srgb, var(--accent-orange-soft) 75%, var(--accent-orange) 25%);
+  background: color-mix(in srgb, var(--nous-cobalt-soft) 75%, var(--nous-cobalt) 25%);
 }
 
 .bcs-empty {
@@ -189,9 +350,10 @@
 }
 
 .bcs-empty-title {
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-snug);
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   color: var(--ink-primary);
 }
 
@@ -212,18 +374,17 @@
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   color: var(--ink-muted);
-  background: var(--bg-surface);
-  border: var(--hairline-subtle);
-  border-radius: var(--radius-pill);
+  background: transparent;
+  border-bottom: var(--nous-hairline);
   padding: 2px 10px;
   font-variant-numeric: tabular-nums;
 }
 
 .bcs-row {
   display: flex;
-  align-items: flex-end;
-  gap: 9px;
-  margin-bottom: 14px;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
 }
 
 .bcs-row.right {
@@ -234,7 +395,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: min(560px, 80%);
+  max-width: min(600px, 84%);
   min-width: 0;
 }
 
@@ -252,18 +413,19 @@
 }
 
 .bcs-msg-name {
-  font-weight: var(--weight-medium);
-  color: var(--ink-secondary);
+  font-weight: var(--weight-semibold);
+  color: var(--ink-primary);
   white-space: nowrap;
 }
 
 .bcs-msg-eyebrow {
-  font-family: var(--font-mono);
+  font-family: var(--font-display);
   font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-oswald);
   color: var(--status-warning-ink);
   background: var(--status-warning-bg);
   border: 1px solid var(--status-warning-border);
-  border-radius: var(--radius-xs);
   padding: 0 5px;
   white-space: nowrap;
 }
@@ -276,91 +438,96 @@
   flex: 0 0 auto;
 }
 
+/* Unbubbled Editorial Team Turns */
 .bcs-bubble {
-  padding: 10px 14px;
+  padding: 2px 0 2px 13px;
   font-size: var(--density-text);
   line-height: 1.6;
   word-break: break-word;
   overflow-wrap: anywhere;
+  border-radius: 0px;
 }
 
 .bcs-bubble.bot {
-  background: var(--bg-surface-subtle);
-  border: 1px solid var(--border-hairline);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--nous-hairline-strong-color);
   color: var(--ink-primary);
-  border-radius: 6px 16px 16px 16px;
 }
 
 .bcs-bubble.human {
-  background: var(--bubble-user-bg);
-  border: 1px solid var(--bubble-user-border);
-  color: var(--bubble-user-fg);
-  border-radius: 16px 16px 4px 16px;
+  background: transparent;
+  border: none;
+  border-right: 2px solid var(--nous-hairline-strong-color);
+  padding: 2px 13px 2px 0;
+  color: var(--ink-primary);
+  text-align: right;
 }
 
-/* Per-Role Messenger Bubble Themes */
+/* Per-Role Editorial Left-Rule Accents (No Heavy Nested Boxes) */
 .chat-prose-assistant.role-orchestrator,
 .bcs-bubble.bot.role-orchestrator {
-  background: var(--bubble-orch-bg);
-  border-color: var(--bubble-orch-border);
-  color: var(--bubble-orch-fg);
-  box-shadow: inset 3px 0 0 var(--bubble-orch-accent);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--bubble-orch-accent);
+  color: var(--ink-primary);
+  box-shadow: none;
 }
 
 .bcs-bubble.bot.role-team_lead {
-  background: var(--bubble-lead-bg);
-  border-color: var(--bubble-lead-border);
-  color: var(--bubble-lead-fg);
-  box-shadow: inset 3px 0 0 var(--bubble-lead-accent);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--bubble-lead-accent);
+  color: var(--ink-primary);
 }
 
 .bcs-bubble.bot.role-builder {
-  background: var(--bubble-builder-bg);
-  border-color: var(--bubble-builder-border);
-  color: var(--bubble-builder-fg);
-  box-shadow: inset 3px 0 0 var(--bubble-builder-accent);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--bubble-builder-accent);
+  color: var(--ink-primary);
 }
 
 .bcs-bubble.bot.role-artist_3d {
-  background: var(--bubble-artist-bg);
-  border-color: var(--bubble-artist-border);
-  color: var(--bubble-artist-fg);
-  box-shadow: inset 3px 0 0 var(--bubble-artist-accent);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--bubble-artist-accent);
+  color: var(--ink-primary);
 }
 
 .bcs-bubble.bot.role-research {
-  background: var(--bubble-research-bg);
-  border-color: var(--bubble-research-border);
-  color: var(--bubble-research-fg);
-  box-shadow: inset 3px 0 0 var(--bubble-research-accent);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--bubble-research-accent);
+  color: var(--ink-primary);
 }
 
 .bcs-bubble.bot.role-verifier {
-  background: var(--bubble-verifier-bg);
-  border-color: var(--bubble-verifier-border);
-  color: var(--bubble-verifier-fg);
-  box-shadow: inset 3px 0 0 var(--bubble-verifier-accent);
+  background: transparent;
+  border: none;
+  border-left: 2px solid var(--bubble-verifier-accent);
+  color: var(--ink-primary);
 }
 
 .bcs-bubble.bot.role-cub {
-  background: var(--bubble-cub-bg);
-  border-color: var(--bubble-cub-border);
-  border-style: dashed;
-  color: var(--bubble-cub-fg);
-  box-shadow: inset 3px 0 0 var(--bubble-cub-accent);
+  background: transparent;
+  border: none;
+  border-left: 2px dashed var(--bubble-cub-accent);
+  color: var(--ink-secondary);
 }
 
 .bcs-avatar-fallback {
-  width: 32px;
-  height: 32px;
-  border-radius: 9999px;
-  background: var(--bg-surface-subtle);
-  border: var(--hairline);
+  width: 28px;
+  height: 28px;
+  border-radius: 0px;
+  background: var(--nous-slate-1);
+  border: var(--nous-hairline);
   display: flex;
   align-items: center;
   justify-content: center;
+  font-family: var(--font-display);
   font-size: 11px;
-  font-weight: var(--weight-semibold);
+  font-weight: 500;
   color: var(--ink-muted);
   flex: 0 0 auto;
 }
@@ -379,7 +546,7 @@
 }
 
 .bcs-trace {
-  margin: 0 0 14px;
+  margin: 0 0 12px;
 }
 
 .bcs-trace-head {
@@ -393,7 +560,6 @@
   border: none;
   cursor: pointer;
   padding: 3px 7px;
-  border-radius: var(--radius-sm);
   font-variant-numeric: tabular-nums;
   transition: background var(--duration-fast) var(--ease-out-quiet), color var(--duration-fast) var(--ease-out-quiet);
 }
@@ -415,7 +581,7 @@
 
 .bcs-trace-body {
   margin: 4px 0 4px 10px;
-  border-left: 1px solid var(--border-hairline);
+  border-left: var(--nous-hairline);
   padding: 6px 2px 6px 12px;
   display: flex;
   flex-direction: column;
@@ -449,7 +615,6 @@
   color: var(--status-active-ink);
   background: var(--status-active-bg);
   border: 1px solid var(--status-active-border);
-  border-radius: var(--radius-xs);
   padding: 0 5px;
   cursor: pointer;
   flex: 0 0 auto;
@@ -460,19 +625,18 @@
   align-items: center;
   gap: 9px;
   max-width: 440px;
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   padding: 8px 11px;
-  background: var(--bg-canvas);
-  border: var(--hairline);
-  border-radius: var(--radius-md);
+  background: var(--nous-slate-1);
+  border: var(--nous-hairline);
   cursor: pointer;
   text-align: left;
-  transition: border-color var(--duration-fast) var(--ease-out-quiet), box-shadow var(--duration-fast) var(--ease-out-quiet);
+  transition: border-color var(--duration-fast) var(--ease-out-quiet);
 }
 
 .bcs-artifact:hover {
-  border-color: var(--border-strong);
-  box-shadow: 0 1px 3px rgba(23, 23, 23, 0.05);
+  border-color: var(--nous-hairline-strong-color);
+  background: var(--bg-hover);
 }
 
 .bcs-artifact-ic {
@@ -507,7 +671,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   flex-wrap: wrap;
 }
 
@@ -515,7 +679,6 @@
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: var(--weight-medium);
-  border-radius: var(--radius-sm);
   padding: 2px 8px;
   border: 1px solid;
   white-space: nowrap;
@@ -546,7 +709,6 @@
   color: var(--status-active-ink);
   background: var(--status-active-bg);
   border: 1px solid var(--status-active-border);
-  border-radius: var(--radius-xs);
   padding: 1px 5px;
   white-space: nowrap;
 }
@@ -569,10 +731,9 @@
 
 .bcs-progress {
   max-width: 580px;
-  margin: 2px 0 16px;
-  border: var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  margin: 2px 0 14px;
+  border: var(--nous-hairline);
+  background: var(--nous-slate-1);
   overflow: hidden;
 }
 
@@ -617,7 +778,7 @@
 }
 
 .bcs-progress-body {
-  border-top: var(--hairline);
+  border-top: var(--nous-hairline);
   padding: 6px 8px;
   display: flex;
   flex-direction: column;
@@ -630,21 +791,19 @@
   align-items: center;
   gap: 8px;
   padding: 5px 6px;
-  border-radius: var(--radius-sm);
   font-size: var(--text-xs);
 }
 
 .bcs-task:hover {
-  background: var(--bg-surface);
+  background: var(--bg-hover);
 }
 
 .bcs-task-status {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--ink-muted);
-  background: var(--bg-surface-subtle);
-  border: var(--hairline-subtle);
-  border-radius: var(--radius-xs);
+  background: transparent;
+  border: var(--nous-hairline);
   padding: 1px 5px;
   flex: 0 0 auto;
   text-transform: uppercase;
@@ -686,9 +845,8 @@
   font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
   color: var(--ink-secondary);
-  background: var(--bg-canvas);
-  border: var(--hairline);
-  border-radius: var(--radius-sm);
+  background: transparent;
+  border: var(--nous-hairline);
   padding: 3px 8px;
   cursor: pointer;
   flex: 0 0 auto;
@@ -696,7 +854,7 @@
 }
 
 .bcs-task-btn:hover:not(:disabled) {
-  border-color: var(--border-strong);
+  border-color: var(--nous-hairline-strong-color);
   background: var(--bg-hover);
   color: var(--ink-primary);
 }
@@ -715,7 +873,7 @@
 .bcs-team-pill-wrap {
   display: flex;
   justify-content: center;
-  margin: 16px 0;
+  margin: 14px 0;
 }
 
 .bcs-team-pill {
@@ -723,9 +881,8 @@
   align-items: center;
   gap: 8px;
   padding: 5px 13px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
-  border: var(--hairline);
+  background: transparent;
+  border: var(--nous-hairline);
   font-size: var(--text-xs);
   color: var(--ink-secondary);
   cursor: pointer;
@@ -734,7 +891,7 @@
 
 .bcs-team-pill:hover {
   background: var(--bg-hover);
-  border-color: var(--border-strong);
+  border-color: var(--nous-hairline-strong-color);
   color: var(--ink-primary);
 }
 
@@ -748,7 +905,7 @@
   gap: 9px;
   margin-top: 4px;
   padding: 9px 4px 2px;
-  border-top: 1px dashed var(--border-hairline);
+  border-top: 1px dashed var(--nous-hairline-color);
 }
 
 .bcs-live-text {
@@ -764,4 +921,3 @@
   font-size: 10px;
   color: var(--ink-faint);
 }
-

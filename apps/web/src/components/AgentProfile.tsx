@@ -1,6 +1,19 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { AgentRecord } from "@bot-factory/shared";
-import { BotAvatar, type BotRoleKind } from "./BotAvatars";
+import type { AgentRecord, SealOrder } from "@bot-factory/shared";
+import { type BotRoleKind, mapBotRoleToSealOrder } from "./BotAvatars";
+import { BotSeal, mapAgentStatusToSealState } from "./seals/BotSeal";
+
+export interface AgentProfileProps {
+  name: string;
+  role: BotRoleKind;
+  job: string;
+  status?: AgentRecord["status"];
+  model?: string;
+  seed: string;
+  order?: SealOrder;
+  monogramMode?: boolean;
+  onOpenDrawer?: () => void;
+}
 
 export function AgentProfile({
   name,
@@ -9,21 +22,17 @@ export function AgentProfile({
   status,
   model,
   seed,
-}: {
-  name: string;
-  role: BotRoleKind;
-  job: string;
-  status?: AgentRecord["status"];
-  model?: string;
-  seed: string;
-}) {
+  order,
+  monogramMode = false,
+  onOpenDrawer,
+}: AgentProfileProps) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || onOpenDrawer) return;
     const dismissOutside = (e: PointerEvent | FocusEvent) => {
       if (e.target instanceof Node && !root.current?.contains(e.target)) setOpen(false);
     };
@@ -41,7 +50,19 @@ export function AgentProfile({
       document.removeEventListener("focusin", dismissOutside);
       document.removeEventListener("keydown", dismissOnEscape);
     };
-  }, [open]);
+  }, [open, onOpenDrawer]);
+
+  const resolvedOrder = order ?? mapBotRoleToSealOrder(role);
+  const sealState = mapAgentStatusToSealState(status);
+
+  const handleClick = () => {
+    if (onOpenDrawer) {
+      setOpen(false);
+      onOpenDrawer();
+      return;
+    }
+    setOpen((prev) => !prev);
+  };
 
   return (
     <div className="agent-profile" ref={root}>
@@ -50,14 +71,23 @@ export function AgentProfile({
         type="button"
         className="agent-profile-trigger"
         aria-label={`${name} profile`}
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
+        aria-expanded={onOpenDrawer ? undefined : open}
+        aria-controls={!onOpenDrawer && open ? id : undefined}
         title={`View ${name} profile`}
-        onClick={() => setOpen(!open)}
+        onClick={handleClick}
       >
-        <BotAvatar role={role} size={32} live decorative agentStatus={status} seed={seed} />
+        <BotSeal
+          order={resolvedOrder}
+          seed={seed}
+          name={name}
+          roleLabel={job}
+          state={sealState}
+          size={32}
+          monogramMode={monogramMode}
+          decorative
+        />
       </button>
-      {open && (
+      {!onOpenDrawer && open && (
         <section className="agent-profile-card" id={id} aria-label={`${name} details`}>
           <strong>{name}</strong>
           <dl>

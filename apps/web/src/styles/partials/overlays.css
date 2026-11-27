@@ -1,5 +1,6 @@
 /* ==========================================================================
    Modals, Command Palette, AuthUnlockGate & Wave 4 Studios
+   Zero backdrop-filter (Topology B restricts blur to <= 3 glass layers)
    ========================================================================== */
 
 .modal-backdrop {
@@ -11,7 +12,6 @@
   justify-content: center;
   padding: 64px 16px 24px;
   z-index: var(--z-modal);
-  backdrop-filter: blur(2px);
   overflow-y: auto;
 }
 
@@ -21,9 +21,9 @@
   max-height: calc(100vh - 96px);
   display: flex;
   flex-direction: column;
-  background: var(--bg-canvas);
-  border: var(--hairline-strong);
-  border-radius: var(--radius-lg);
+  background: var(--nous-slate-1);
+  border: var(--nous-hairline-strong);
+  border-radius: 0px;
   box-shadow: var(--shadow-modal);
   overflow: hidden;
 }
@@ -38,14 +38,16 @@
   justify-content: space-between;
   gap: 10px;
   padding: 13px 16px;
-  border-bottom: var(--hairline);
+  border-bottom: var(--nous-hairline);
   background: var(--bg-surface);
   flex-shrink: 0;
 }
 
 .modal-title {
-  font-size: var(--text-base);
-  font-weight: var(--weight-semibold);
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 500;
+  line-height: 1.25;
   color: var(--ink-primary);
   margin: 0;
 }
@@ -62,7 +64,7 @@
 
 .modal-footer {
   padding: 12px 16px;
-  border-top: var(--hairline);
+  border-top: var(--nous-hairline);
   background: var(--bg-surface);
   display: flex;
   align-items: center;
@@ -89,9 +91,8 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border-radius: var(--radius-md);
   background: var(--bg-surface-subtle);
-  border: var(--hairline);
+  border: var(--nous-hairline);
   flex-wrap: wrap;
 }
 
@@ -107,8 +108,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 11px;
-  border-radius: var(--radius-md);
-  border: var(--hairline);
+  border: var(--nous-hairline);
   background: var(--bg-surface);
 }
 
@@ -124,23 +124,20 @@
   justify-content: space-between;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: var(--hairline);
+  border: var(--nous-hairline);
   background: var(--bg-surface);
 }
 
 .memory-gauge {
   height: 7px;
-  border-radius: var(--radius-pill);
   background: var(--bg-surface-subtle);
-  border: var(--hairline);
+  border: var(--nous-hairline);
   overflow: hidden;
 }
 
 .memory-gauge-fill {
   height: 100%;
-  background: var(--accent-orange);
-  border-radius: var(--radius-pill);
+  background: var(--nous-cobalt);
   transition: width 180ms ease;
 }
 
@@ -153,7 +150,7 @@
 .memory-facts-table th,
 .memory-facts-table td {
   padding: 7px 9px;
-  border-bottom: var(--hairline);
+  border-bottom: var(--nous-hairline);
   text-align: left;
   vertical-align: top;
 }
@@ -168,9 +165,8 @@
 .palette-card {
   width: 540px;
   max-width: 92vw;
-  background: var(--bg-canvas);
-  border: var(--hairline-strong);
-  border-radius: var(--radius-lg);
+  background: var(--nous-slate-1);
+  border: var(--nous-hairline-strong);
   overflow: hidden;
   box-shadow: var(--shadow-modal);
 }
@@ -180,7 +176,7 @@
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-bottom: var(--hairline);
+  border-bottom: var(--nous-hairline);
 }
 
 .composer-input {
@@ -208,10 +204,10 @@
 }
 
 .palette-section-title {
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-family: var(--font-display);
+  font-size: 10.5px;
   text-transform: uppercase;
-  letter-spacing: var(--tracking-wide);
+  letter-spacing: var(--tracking-oswald);
   color: var(--ink-muted);
   padding: 8px 10px 3px;
 }
@@ -223,7 +219,6 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: var(--radius-sm);
   border: none;
   background: transparent;
   cursor: pointer;
@@ -253,8 +248,7 @@
   width: 420px;
   max-width: 94vw;
   padding: 26px 24px;
-  border-radius: var(--radius-lg);
-  border: var(--hairline-strong);
+  border: var(--nous-hairline-strong);
   background: var(--bg-surface);
   box-shadow: var(--shadow-modal);
   display: flex;
@@ -267,4 +261,3 @@
   flex-direction: column;
   gap: 10px;
 }
-

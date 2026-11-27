@@ -16,6 +16,141 @@ def capture_studio(page, name):
         page.screenshot(path=os.path.join(directory, f"{name}.png"), animations="disabled")
 
 
+def assert_topology_b_glass_restraint(page, context_label: str) -> None:
+    glass_els = page.evaluate(
+        """() => {
+            const out = [];
+            for (const el of document.querySelectorAll('*')) {
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+                const bf = style.backdropFilter || style.webkitBackdropFilter || 'none';
+                if (bf && bf !== 'none') {
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) {
+                        out.push({
+                            tag: el.tagName,
+                            className: String(el.className || ''),
+                            backdropFilter: bf,
+                        });
+                    }
+                }
+            }
+            return out;
+        }"""
+    )
+    if len(glass_els) == 0:
+        raise AssertionError(
+            f"Expected active Leica Glass backdrop-filter layers in {context_label}, got 0"
+        )
+    if len(glass_els) > 3:
+        raise AssertionError(
+            f"Topology B glass restraint violated in {context_label}: expected <= 3 backdrop-filter elements, got {len(glass_els)}: {glass_els}"
+        )
+
+
+def assert_zero_purple_neon(page) -> None:
+    purple_hits = page.evaluate(
+        """() => {
+            const forbidden = [
+                '124, 58, 237',
+                '139, 92, 246',
+                '168, 85, 247',
+                '147, 51, 234',
+                '192, 132, 252',
+                '167, 139, 250',
+            ];
+            const hits = [];
+            for (const el of document.querySelectorAll('*')) {
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                const hay = [
+                    style.color,
+                    style.backgroundColor,
+                    style.borderColor,
+                    style.boxShadow,
+                    style.stroke,
+                    style.fill,
+                ].join(' | ');
+                for (const rgb of forbidden) {
+                    if (hay.includes(rgb)) {
+                        hits.push({
+                            tag: el.tagName,
+                            className: String(el.className || ''),
+                            rgb,
+                        });
+                        break;
+                    }
+                }
+            }
+            return hits.slice(0, 10);
+        }"""
+    )
+    if purple_hits:
+        raise AssertionError(f"Forbidden purple neon colors detected: {purple_hits}")
+
+
+def assert_seals_and_images_healthy(
+    page,
+    *,
+    require_seal: bool = True,
+    require_team_crest: bool = False,
+) -> None:
+    if require_seal:
+        seals = page.locator(".bf-seal svg.bf-seal-svg")
+        if seals.count() == 0:
+            raise AssertionError("Expected at least one .bf-seal svg.bf-seal-svg element")
+        expect(seals.first).to_be_visible()
+
+    if require_team_crest:
+        crests = page.locator(".bf-team-crest")
+        if crests.count() == 0:
+            raise AssertionError("Expected at least one .bf-team-crest element")
+        expect(crests.first).to_be_visible()
+
+    small_seals = page.evaluate(
+        """() => {
+            const bad = [];
+            for (const el of document.querySelectorAll('.bf-seal, .bf-team-crest')) {
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 && r.height === 0) continue;
+                if (r.width < 23.95 || r.height < 23.95) {
+                    bad.push({
+                        className: String(el.className || ''),
+                        width: r.width,
+                        height: r.height,
+                    });
+                }
+            }
+            return bad;
+        }"""
+    )
+    if small_seals:
+        raise AssertionError(f"Rendered seals below 24px minimum bounding box: {small_seals}")
+
+    broken = page.evaluate(
+        """() => {
+            const out = [];
+            for (const img of document.querySelectorAll('img')) {
+                const style = window.getComputedStyle(img);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                if (!img.complete || img.naturalWidth <= 0) {
+                    out.push({
+                        src: img.getAttribute('src') || '',
+                        className: img.className || '',
+                        complete: img.complete,
+                        naturalWidth: img.naturalWidth,
+                    });
+                }
+            }
+            return out;
+        }"""
+    )
+    if broken:
+        raise AssertionError(f"Broken <img> elements detected: {broken}")
+
+
 def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, held_acks):
     bots = page.locator(".bots-center-shell")
     bot_controls = page.locator('.bots-topbar [aria-label="Bot controls"]')
@@ -29,7 +164,12 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     sidebar.get_by_role("button", name="Group Chat").click()
     expect(bots.locator(".bots-compose-destination")).to_contain_text(first)
 
-    # Truthful team seats: five members render three portraits + a compact overflow seat.
+    # TeamCrest + TeamOperationsDeck seal checks
+    first_cluster = sidebar.locator(".bot-roster-row.active .bf-team-crest")
+    expect(first_cluster).to_be_visible()
+    assert_seals_and_images_healthy(page, require_seal=True, require_team_crest=True)
+
+    # Five members render a TeamCrest with member count badge "5"
     for bot_name in ("Vega", "Nox", "Iris"):
         bot_controls.locator('button[title="Spawn a new project bot"]').click()
         spawn_dialog = page.get_by_role("dialog", name="Spawn Project Bot")
@@ -37,10 +177,10 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
         spawn_dialog.get_by_role("button", name="Spawn Bot").click()
         expect(spawn_dialog).to_have_count(0)
     sidebar.get_by_role("button", name="Group Chat").click()
-    first_cluster = sidebar.locator(".bot-roster-row.active .bf-group-cluster")
+    first_cluster = sidebar.locator(".bot-roster-row.active .bf-team-crest")
     expect(first_cluster).to_have_attribute("aria-label", "Bot team (5)")
-    expect(first_cluster.locator(".bf-group-overflow-cell")).to_have_text("+2")
-    expect(first_cluster.locator(".bf-group-empty-cell")).to_have_count(0)
+    expect(first_cluster.locator(".bf-team-crest-badge")).to_have_text("5")
+    expect(first_cluster.locator(".bf-seal")).to_have_count(1)
 
     composer.fill("Draft for the build team")
     close_panel.click()
@@ -59,11 +199,10 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     expect(modal).to_have_count(0)
     expect(team).to_contain_text(second)
     expect(composer).to_have_value("")
-    second_cluster = sidebar.locator(".bot-roster-row.active .bf-group-cluster")
+    second_cluster = sidebar.locator(".bot-roster-row.active .bf-team-crest")
     expect(second_cluster).to_have_attribute("aria-label", "Bot team (1)")
-    expect(second_cluster.locator(".bf-group-overflow-cell")).to_have_count(0)
-    expect(second_cluster.locator(".bf-group-empty-cell")).to_have_count(0)
-    expect(second_cluster.locator(".bear-avatar-wrap")).to_have_count(1)
+    expect(second_cluster.locator(".bf-team-crest-badge")).to_have_text("1")
+    expect(second_cluster.locator(".bf-seal")).to_have_count(1)
     expect(sidebar).not_to_contain_text("Atlas")
     expect(bot_controls.get_by_label("Bot control target").locator("option")).to_have_count(1)
     composer.fill("Draft for the research team")
@@ -89,22 +228,32 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     expect(bots.locator(".todo-board-row", has_text="Playwright V2 Animated Todo")).to_have_count(0)
     sidebar.get_by_role("button", name="Group Chat").click()
     assert not steer_outbox, "Team changes must not dispatch a steer"
-    composer.fill("Sentinel failed steer")
+
+    # Hard composer keyboard contract in Teams: plain Enter inserts newline without sending
+    composer.fill("Multiline team check")
     composer.press("Enter")
+    expect(composer).to_have_value("Multiline team check\n")
+    assert not steer_outbox, "Plain Enter must insert newline without sending steer"
+
+    composer.fill("Sentinel failed steer")
+    composer.press("Control+Enter")
     expect(bots.get_by_text("Simulated send rejection")).to_be_visible()
     expect(composer).to_have_value("Sentinel failed steer")
     assert len(steer_outbox) == 1
 
     bots.get_by_role("button", name="ui-mockup.svg").click()
+    # Topology B auto-collapses .side-drawer when browser opens at <1600px
+    expect(sidebar).to_have_count(0)
     page.locator(".iab-image-toolbar").get_by_role("button", name="Add to Studio Research team").click()
     chips = bots.get_by_test_id("pc-attachments")
     expect(chips).to_contain_text("ui-mockup.svg")
     page.get_by_role("button", name="Close browser").click()
 
     composer.fill("Which findings should we include in the release brief?")
-    composer.press("Enter")
+    composer.press("Control+Enter")
     expect(bots.locator(".bcs-bubble.human")).to_contain_text("release brief")
-    expect(bots.get_by_role("status").filter(has_text="Sending...")).to_be_visible()
+    expect(bots.get_by_test_id("pc-send-btn")).to_have_attribute("aria-busy", "true")
+    expect(bots.get_by_test_id("pc-send-btn")).to_contain_text("Sending")
     team.click()
     search.fill("playwright")
     search.press("Enter")
@@ -136,7 +285,8 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
         page.screenshot(path=os.path.join(capture_dir, "bots-team-chat-light.png"), animations="disabled")
     theme_toggle.click()
 
-    close_panel.click()
+    if sidebar.count() > 0:
+        close_panel.click()
     page.set_viewport_size({"width": 1024, "height": 768})
     expect(page.get_by_test_id("split-chat-toggle-btn")).to_have_count(0)
     expect(page.locator(".split-active")).to_have_count(0)
@@ -168,53 +318,20 @@ def check_team_inbox(page, sidebar, theme_toggle, capture_dir, steer_outbox, hel
     expect(sidebar).to_have_count(0)
 
     composer.fill("Research notes\n" + "\n".join(f"Finding {i}: Check the implementation." for i in range(25)))
-    composer.press("Enter")
+    composer.press("Control+Enter")
     expect(bots.locator(".bcs-bubble.human").last).to_contain_text("Finding 24")
     scroll = bots.locator(".bcs-viewport")
     scroll.evaluate("el => { el.scrollTop = 0; }")
     jump = bots.get_by_role("button", name="Jump to Latest")
     expect(jump).to_be_visible()
     composer.fill("New steer while reading older messages")
-    composer.press("Enter")
+    composer.press("Control+Enter")
     expect(bots.locator(".bcs-bubble.human").last).to_contain_text("New steer while reading")
     assert scroll.evaluate("el => el.scrollTop < 56")
     jump.click()
     expect(jump).to_have_count(0)
     expect(scroll).to_be_focused()
     assert scroll.evaluate("el => el.scrollHeight - el.clientHeight - el.scrollTop < 56")
-
-
-def assert_all_images_loaded(page, *, require_bear_avatar: bool = True) -> None:
-    if require_bear_avatar:
-        plush_bodies = page.locator(".bear-avatar-wrap svg.bear-plush-body")
-        if plush_bodies.count() == 0:
-            raise AssertionError("Expected at least one .bear-avatar-wrap svg.bear-plush-body element")
-        expect(plush_bodies.first).to_be_visible()
-        eye_rigs = page.locator(".bear-avatar-wrap svg.bear-eye-rig")
-        if eye_rigs.count() == 0:
-            raise AssertionError("Expected at least one .bear-avatar-wrap svg.bear-eye-rig SVG element")
-        expect(eye_rigs.first).to_be_visible()
-
-    broken = page.evaluate(
-        """() => {
-            const out = [];
-            for (const img of document.querySelectorAll('img')) {
-                const style = window.getComputedStyle(img);
-                if (style.display === 'none' || style.visibility === 'hidden') continue;
-                if (!img.complete || img.naturalWidth <= 0) {
-                    out.push({
-                        src: img.getAttribute('src') || '',
-                        className: img.className || '',
-                        complete: img.complete,
-                        naturalWidth: img.naturalWidth,
-                    });
-                }
-            }
-            return out;
-        }"""
-    )
-    if broken:
-        raise AssertionError(f"Broken <img> elements detected: {broken}")
 
 
 def main() -> int:
@@ -301,29 +418,43 @@ def main() -> int:
         expect(page.locator(".auth-gate-backdrop")).to_have_count(0)
         expect(page.locator(".ws-banner")).to_have_count(0)
 
-        # 1b. Vanta Black default theme + Light Mode toggle round-trip
+        # 1b. Vanta Obsidian (#080b0f / #000000) -> Light Alabaster (#f7fafd / #ffffff) -> Vanta round-trip
         html_el = page.locator("html")
+        backdrop_el = page.get_by_test_id("wallpaper-backdrop")
+        chat_root_el = page.locator(".chat-root")
         expect(html_el).to_have_attribute("data-theme", "vanta")
-        vanta_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if vanta_bg != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected Vanta Black canvas rgb(0, 0, 0), got {vanta_bg}")
+        vanta_obsidian_bg = chat_root_el.evaluate("el => getComputedStyle(el).backgroundColor")
+        vanta_black_bg = backdrop_el.evaluate("el => getComputedStyle(el).backgroundColor")
+        if vanta_obsidian_bg != "rgb(8, 11, 15)":
+            raise AssertionError(f"Expected Vanta Obsidian plate rgb(8, 11, 15), got {vanta_obsidian_bg}")
+        if vanta_black_bg != "rgb(0, 0, 0)":
+            raise AssertionError(f"Expected Vanta Black backdrop rgb(0, 0, 0), got {vanta_black_bg}")
+        assert_zero_purple_neon(page)
+        assert_topology_b_glass_restraint(page, "Main Studio (vanta)")
 
         theme_toggle_btn = page.locator('[data-testid="theme-toggle-btn"]')
         expect(theme_toggle_btn).to_be_visible()
         theme_toggle_btn.click()
         expect(html_el).to_have_attribute("data-theme", "light")
-        light_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if light_bg != "rgb(255, 255, 255)":
-            raise AssertionError(f"Expected Light Mode canvas rgb(255, 255, 255), got {light_bg}")
+        light_alabaster_bg = chat_root_el.evaluate("el => getComputedStyle(el).backgroundColor")
+        light_elevated_token = page.evaluate(
+            "() => getComputedStyle(document.documentElement).getPropertyValue('--bg-elevated').trim().toLowerCase()"
+        )
+        if light_alabaster_bg != "rgb(247, 250, 253)":
+            raise AssertionError(f"Expected Light Alabaster canvas rgb(247, 250, 253), got {light_alabaster_bg}")
+        if light_elevated_token != "#ffffff":
+            raise AssertionError(f"Expected Light elevated token #ffffff, got {light_elevated_token}")
+        assert_zero_purple_neon(page)
 
         theme_toggle_btn.click()
         expect(html_el).to_have_attribute("data-theme", "vanta")
-        restored_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if restored_bg != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected restored Vanta Black canvas rgb(0, 0, 0), got {restored_bg}")
+        restored_bg = chat_root_el.evaluate("el => getComputedStyle(el).backgroundColor")
+        restored_black = backdrop_el.evaluate("el => getComputedStyle(el).backgroundColor")
+        if restored_bg != "rgb(8, 11, 15)" or restored_black != "rgb(0, 0, 0)":
+            raise AssertionError(f"Expected restored Vanta theme (#080b0f/#000000), got {restored_bg}/{restored_black}")
 
-        # 1c. Bear avatars + SVG eye rigs + zero broken images
-        assert_all_images_loaded(page, require_bear_avatar=True)
+        # 1c. BotSeal SVGs (>=24px floor) + zero broken images
+        assert_seals_and_images_healthy(page, require_seal=True)
 
         # 2. + New Project -> ProjectModal -> submit -> verify in sidebar
         page.locator(".drawer-new-btn").click()
@@ -340,8 +471,9 @@ def main() -> int:
         expect(sidebar).to_contain_text("roadmap.md")
         expect(sidebar).to_contain_text("ui-mockup.svg")
         expect(sidebar).to_contain_text("hero-monolith.glb")
+        assert_seals_and_images_healthy(page, require_seal=True, require_team_crest=True)
 
-        # 3. Inspect the keyboard-accessible model target picker, then send a Main Agent message
+        # 3. Inspect the keyboard-accessible model target picker, test Enter/Ctrl+Enter contract, then send
         chat_pane = page.locator(".world-pane:not(.hidden)")
         model_btn = chat_pane.locator(".pc-model-btn")
         expect(model_btn).to_be_visible()
@@ -364,9 +496,6 @@ def main() -> int:
         expect(model_btn).to_be_focused()
         expect(model_btn).to_have_attribute("aria-expanded", "false")
 
-        # Reopen and exercise real model selection: the popover must close cleanly,
-        # the compact model pill must remain populated, and selection must not raise
-        # page or console errors (asserted globally at the end of this E2E).
         initial_model_label = (model_btn.locator(".pc-model-label").inner_text() or "").strip()
         assert initial_model_label
         model_btn.click()
@@ -384,22 +513,28 @@ def main() -> int:
         if alternate_options.count() > 0:
             assert updated_model_label == selected_model_name
 
+        # Hard composer keyboard contract: plain Enter inserts newline WITHOUT sending; Control+Enter sends
         chat_input = chat_pane.locator("textarea.pc-input")
+        user_turns_before = chat_pane.locator(".chat-turn.user.msg-side-right").count()
+        chat_input.fill("First line")
+        chat_input.press("Enter")
+        expect(chat_input).to_have_value("First line\n")
+        assert chat_pane.locator(".chat-turn.user.msg-side-right").count() == user_turns_before
+
         user_prompt = "Hello Main Agent, verify workspace status for Playwright."
         chat_input.fill(user_prompt)
-        chat_input.press("Enter")
+        chat_input.press("Control+Enter")
 
         user_bubble = chat_pane.locator(".chat-turn.user.msg-side-right").last
         expect(user_bubble).to_be_visible()
         expect(user_bubble).to_contain_text(user_prompt)
 
-        main_avatar = page.get_by_role("button", name="Main Agent profile").locator(".bear-avatar-wrap")
-        main_portrait = main_avatar.locator(".bear-portrait-stage")
-        expect(main_portrait).to_have_css("animation-name", "bear-work-command")
-        expect(main_avatar.locator(".bear-working-dots")).to_be_visible()
-        expect(main_avatar.locator(".bear-working-dots > span")).to_have_count(3)
+        main_seal = page.get_by_role("button", name="Main Agent profile").locator(".bf-seal")
+        expect(main_seal).to_have_attribute("data-order", "nous")
+        expect(main_seal).to_have_attribute("data-state", "working")
+        expect(main_seal.locator(".bf-seal-ring")).to_have_css("animation-name", "bf-seal-work")
         page.emulate_media(reduced_motion="reduce")
-        expect(main_portrait).to_have_css("animation-name", "none")
+        expect(main_seal.locator(".bf-seal-ring")).to_have_css("animation-name", "none")
         page.emulate_media(reduced_motion="no-preference")
         defer_main_reply = False
         for socket, reply in held_main_reply:
@@ -410,13 +545,15 @@ def main() -> int:
         assistant_turn = assistant_row.locator(".chat-prose-assistant.role-orchestrator")
         expect(assistant_turn).to_be_visible()
         expect(assistant_turn).not_to_be_empty()
-        expect(assistant_row.locator(".bear-eye-rig")).to_be_visible()
-        expect(assistant_row.locator(".bear-portrait-stage")).to_have_css("animation-name", "none")
-        assert_all_images_loaded(page, require_bear_avatar=True)
-        expect(assistant_turn).to_have_css("background-color", "rgb(15, 15, 23)")
+        expect(assistant_row.locator(".bf-seal")).to_be_visible()
+        expect(assistant_row.locator(".bf-seal .bf-seal-ring")).to_have_css("animation-name", "none")
+        assert_seals_and_images_healthy(page, require_seal=True)
+        expect(assistant_turn).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        expect(assistant_turn).to_have_css("border-left-color", "rgb(8, 71, 196)")
         capture_studio(page, "main-agent-vanta")
         theme_toggle_btn.click()
-        expect(assistant_turn).to_have_css("background-color", "rgb(241, 238, 247)")
+        expect(assistant_turn).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        expect(assistant_turn).to_have_css("border-left-color", "rgb(8, 71, 196)")
         capture_studio(page, "main-agent-light")
         theme_toggle_btn.click()
 
@@ -436,13 +573,13 @@ def main() -> int:
 
         conversation = chat_pane.get_by_role("region", name="Main Agent conversation")
         chat_input.fill("Implementation review\n" + "\n".join(f"Review point {i}" for i in range(60)))
-        chat_input.press("Enter")
+        chat_input.press("Control+Enter")
         expect(user_bubble).to_contain_text("Review point 59")
         conversation.evaluate("el => { el.scrollTop = 0; }")
         jump = chat_pane.get_by_role("button", name="Jump to Latest")
         expect(jump).to_be_visible()
         chat_input.fill("Keep my place while this response arrives.")
-        chat_input.press("Enter")
+        chat_input.press("Control+Enter")
         expect(user_bubble).to_contain_text("Keep my place")
         expect(assistant_turn).to_contain_text("Keep my place")
         assert conversation.evaluate("el => el.scrollTop < 56")
@@ -458,6 +595,9 @@ def main() -> int:
         expect(browser_shell).to_have_attribute("data-dock-mode", "right")
         expect(browser_shell.locator(".browser-chrome-tabs")).to_be_visible()
         expect(browser_shell.locator(".browser-chrome-nav")).to_be_visible()
+        # Topology B auto-collapses .side-drawer when browser opens at <1600px
+        expect(sidebar).to_have_count(0)
+        assert_topology_b_glass_restraint(page, "Main Studio + Right Dock Browser")
 
         # Verify legacy Annotate / Pins buttons and .browser-resize-gutter do NOT exist anywhere in DOM
         expect(page.locator(".iab-annotate-toggle")).to_have_count(0)
@@ -513,6 +653,9 @@ def main() -> int:
         expect(chat_pane.locator('[data-testid="pc-attachments"]')).to_have_count(0)
 
         # 4c. Image viewer (ui-mockup.svg) -> floating micro-toolbar + Add to Chat thumbnail chip
+        # Manual drawer reopen is respected while browser remains open
+        page.locator(".drawer-reopen-btn").click()
+        expect(sidebar).to_be_visible()
         sidebar.locator("button.drawer-item", has_text="ui-mockup.svg").click()
         expect(browser_shell.locator(".iab-image-stage")).to_be_visible()
         expect(browser_shell.locator(".image-zoom-toolbar")).to_be_visible()
@@ -540,7 +683,7 @@ def main() -> int:
         thumb_nw = img_thumb.evaluate("el => el.naturalWidth")
         if not isinstance(thumb_nw, (int, float)) or thumb_nw <= 0:
             raise AssertionError(f"Expected composer thumbnail naturalWidth > 0, got {thumb_nw}")
-        assert_all_images_loaded(page, require_bear_avatar=True)
+        assert_seals_and_images_healthy(page, require_seal=True)
         expect(chat_input).to_have_value("")
         attachment_send = chat_pane.get_by_role("button", name="Send message")
         expect(attachment_send).to_be_enabled()
@@ -592,7 +735,7 @@ def main() -> int:
         browser_shell.locator(".iab-close").click()
         expect(browser_shell).to_have_count(0)
 
-        # 4g. Contextual panel close/reopen, disabled split regression, and Main Agent profile motion
+        # 4g. Contextual panel close/reopen, disabled split regression, and single-instance BotProfileDrawer
         page.locator(".drawer-close-btn").click()
         expect(page.locator(".side-drawer")).to_have_count(0)
         page.locator('nav.icon-rail button[aria-label="Main Agent"]').click()
@@ -603,19 +746,29 @@ def main() -> int:
         expect(page.locator(".world-container.split-active")).to_have_count(0)
 
         profile_btn = page.get_by_role("button", name="Main Agent profile")
-        profile_btn.hover()
-        expect(profile_btn.locator(".bear-portrait-stage")).to_have_css("animation-name", "bear-acknowledge")
+        expect(page.locator(".bf-profile-drawer")).to_have_count(0)
         profile_btn.click()
-        expect(page.get_by_role("region", name="Main Agent details")).to_contain_text("Orchestrator")
+        profile_drawer = page.get_by_role("dialog", name="Bot Profile")
+        expect(profile_drawer).to_be_visible()
+        expect(page.locator(".bf-profile-drawer")).to_have_count(1)
+        expect(profile_drawer).to_contain_text("Meta-Orchestrator")
+        expect(profile_drawer).to_contain_text("Orchestrator")
+        expect(profile_drawer).to_contain_text("Order I · Sovereign")
+        monogram_btn = profile_drawer.locator(".bf-profile-toggle-btn")
+        expect(monogram_btn).to_have_text("SIGIL ON")
+        monogram_btn.click()
+        expect(monogram_btn).to_have_text("MONOGRAM ON")
+        monogram_btn.click()
+        expect(monogram_btn).to_have_text("SIGIL ON")
+        assert_seals_and_images_healthy(page, require_seal=True)
         capture_studio(page, "workspace-profile-main")
         page.keyboard.press("Escape")
-        expect(profile_btn).to_be_focused()
-        expect(profile_btn).to_have_attribute("aria-expanded", "false")
+        expect(page.locator(".bf-profile-drawer")).to_have_count(0)
         page.emulate_media(reduced_motion="reduce")
-        expect(profile_btn.locator(".bear-portrait-stage")).to_have_css("animation-name", "none")
+        expect(profile_btn.locator(".bf-seal .bf-seal-ring")).to_have_css("animation-name", "none")
         page.emulate_media(reduced_motion="no-preference")
 
-        # 5. Switch via 44px icon rail to Engineering Teams -> verify NO "Debates & Verifier" -> Spawn Atlas -> TodoBoardView
+        # 5. Switch via icon rail to Engineering Teams -> verify NO "Debates & Verifier" -> Spawn Atlas -> TodoBoardView
         page.locator('nav.icon-rail button[aria-label="Engineering Teams"]').click()
         bots_shell = page.locator(".bots-center-shell")
         bots_header_controls = page.locator('.bots-topbar [aria-label="Bot controls"]')
@@ -623,10 +776,11 @@ def main() -> int:
         expect(bots_header_controls).to_be_visible()
         expect(page.locator(".bot-control-tab")).to_have_count(0)
         expect(bots_shell.locator(".bcs-root")).to_be_visible()
+        expect(bots_shell.locator(".team-ops-deck")).to_be_visible()
         feed_items = bots_shell.locator(".group-msg-row, .bcs-artifact, .bcs-system, .bcs-verify, .bcs-trace")
         if feed_items.count() == 0:
             expect(bots_shell.locator(".bcs-empty-title")).to_contain_text("Group Chat")
-            expect(bots_shell.locator(".bcs-empty .bear-avatar-wrap, .bcs-empty .bf-group-cluster").first).to_be_visible()
+            expect(bots_shell.locator(".bcs-empty .bear-avatar-wrap, .bcs-empty .bf-team-crest").first).to_be_visible()
             expect(bots_shell.locator(".bcs-empty .bf-orb-shell")).to_have_count(0)
         else:
             expect(feed_items.first).to_be_visible()
@@ -634,7 +788,7 @@ def main() -> int:
         roster_avatars = sidebar.locator(".bot-roster-row > .bear-avatar-wrap")
         if roster_avatars.count() > 0:
             avatar_width = roster_avatars.first.evaluate("el => parseFloat(getComputedStyle(el).width)")
-            assert 28 <= avatar_width <= 36, f"Expected compact roster avatar width (28-36px), got {avatar_width}"
+            assert 24 <= avatar_width <= 36, f"Expected compact roster seal width (24-36px), got {avatar_width}"
 
         expect(sidebar.locator("button.drawer-item", has_text="Debates & Verifier")).to_have_count(0)
         if "Debates & Verifier" in sidebar.inner_text():
@@ -650,7 +804,15 @@ def main() -> int:
 
         expect(sidebar).to_contain_text("Atlas")
         expect(page.locator(".center-header-title")).to_contain_text("Atlas")
-        assert_all_images_loaded(page, require_bear_avatar=True)
+        assert_seals_and_images_healthy(page, require_seal=True, require_team_crest=True)
+
+        # Open BotProfileDrawer from TeamOperationsDeck specialist seal and close via Close button
+        bots_shell.locator('.team-ops-seals button', has_text="Atlas").click()
+        expect(page.locator(".bf-profile-drawer")).to_have_count(1)
+        expect(page.get_by_role("dialog", name="Bot Profile")).to_contain_text("Atlas")
+        page.locator(".bf-profile-footer").get_by_role("button", name="Close").click()
+        expect(page.locator(".bf-profile-drawer")).to_have_count(0)
+
         if capture_dir := os.environ.get("BF_UI_CAPTURE_DIR"):
             page.screenshot(path=os.path.join(capture_dir, "bots-desktop-vanta.png"), animations="disabled")
             theme_toggle_btn.click()

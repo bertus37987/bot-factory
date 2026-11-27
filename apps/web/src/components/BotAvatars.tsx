@@ -1,12 +1,11 @@
-import type { AgentRecord } from "@bot-factory/shared";
+import type { AgentRecord, SealOrder } from "@bot-factory/shared";
 import type { CSSProperties, JSX } from "react";
-import { BearEyeRig, PlushBearBody } from "./PlushBear";
+import { BotSeal, mapAgentStatusToSealState, type SealState, TeamCrest } from "./seals/BotSeal";
 
 /* --------------------------------------------------------------------------
- * Bot-Factory Studio — vector plush bear crew
- * Crisp role-coded SVG plush bears with a separate animated eye layer:
- * one ownable teddy silhouette, large expressive eyes, and functional
- * workwear accessories instead of stock icons or raster artifacts.
+ * Bot-Factory Studio — Obsidian Sigil Seals & Role Registry
+ * Replaces plush bears with deterministic 4x4 octilinear seals, 4 geometric
+ * Orders (nous / octal / round / draft), and >=24px hard size floor.
  * ------------------------------------------------------------------------ */
 
 export type BotRoleKind =
@@ -81,7 +80,7 @@ export const ROLE_META: Record<BotRoleKind, Omit<ResolvedBotMeta, "role">> = {
   },
   cub: {
     displayName: "Cub",
-    jobTitle: "Subagent Cub",
+    jobTitle: "Subagent",
     tintBg: "var(--bubble-cub-bg)",
     tintBorder: "var(--bubble-cub-border)",
     tintInk: "var(--bubble-cub-accent)",
@@ -121,6 +120,13 @@ export function resolveBotRole(
   return { role, ...ROLE_META[role] };
 }
 
+export function mapBotRoleToSealOrder(role: BotRoleKind): SealOrder {
+  if (role === "orchestrator") return "nous";
+  if (role === "team_lead") return "octal";
+  if (role === "cub") return "draft";
+  return "round";
+}
+
 export function mapAgentStatusToBearStatus(
   agentStatus?: AgentRecord["status"],
   active?: boolean,
@@ -139,6 +145,21 @@ export function mapAgentStatusToBearStatus(
   return active ? "working" : "idle";
 }
 
+function resolveAvatarSealState(
+  live: boolean,
+  status?: BearAvatarStatus,
+  agentStatus?: AgentRecord["status"],
+  active?: boolean,
+): SealState {
+  if (!live) return "idle";
+  if (agentStatus) return mapAgentStatusToSealState(agentStatus, active);
+  if (status === "working") return "working";
+  if (status === "waiting") return "needs-you";
+  if (status === "done") return "done";
+  if (status === "error") return "error";
+  return active ? "working" : "idle";
+}
+
 export interface BotAvatarProps {
   role: BotRoleKind;
   size?: number;
@@ -150,15 +171,9 @@ export interface BotAvatarProps {
   agentStatus?: AgentRecord["status"];
   seed?: string;
   className?: string;
-}
-
-function avatarSeedHash(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
+  monogramMode?: boolean;
+  sealOrder?: SealOrder;
+  onClick?: () => void;
 }
 
 export function BotAvatar({
@@ -172,54 +187,37 @@ export function BotAvatar({
   agentStatus,
   seed,
   className,
+  monogramMode = false,
+  sealOrder,
+  onClick,
 }: BotAvatarProps): JSX.Element {
+  const renderSize = Math.max(24, Math.round(size));
   const meta = ROLE_META[role];
   const effectiveStatus = live ? status ?? mapAgentStatusToBearStatus(agentStatus, active) : "idle";
-  const badgeSize = Math.max(13, Math.round(size * 0.4));
+  const sealState = resolveAvatarSealState(live, status, agentStatus, active);
+  const resolvedOrder = sealOrder ?? mapBotRoleToSealOrder(role);
+  const badgeSize = Math.max(13, Math.round(renderSize * 0.4));
   const badgeLabel =
     badgeCount !== undefined && badgeCount > 0 ? (badgeCount > 9 ? "9+" : `${badgeCount}`) : null;
-  const isWorking = effectiveStatus === "working";
 
   const wrapStyle = {
-    width: size,
-    height: size,
-  } as CSSProperties;
-  const motionSeed = avatarSeedHash(seed ?? role);
-  const portraitStyle = {
-    width: size,
-    height: size,
-    "--bear-idle-duration": `${(7.4 + (motionSeed % 6) * 0.72).toFixed(2)}s`,
-    "--bear-idle-delay": `${(-((motionSeed % 53) * 0.17)).toFixed(2)}s`,
+    width: renderSize,
+    height: renderSize,
   } as CSSProperties;
 
-  return (
-    <span
-      className={`bear-avatar-wrap ${className ?? ""}`.trim()}
-      data-role={role}
-      data-status={effectiveStatus}
-      data-live={live || undefined}
-      role="img"
-      aria-label={decorative ? undefined : `${meta.displayName} · ${meta.jobTitle}`}
-      aria-hidden={decorative ? true : undefined}
-      title={decorative ? undefined : `${meta.displayName} · ${meta.jobTitle}`}
-      style={wrapStyle}
-    >
-      <span className="bear-portrait-stage" style={portraitStyle}>
-        <PlushBearBody role={role} />
-        <BearEyeRig role={role} status={effectiveStatus} seed={seed} />
-      </span>
-
-      {isWorking && (
-        <span className="bear-working-dots" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-        </span>
-      )}
-
-      {effectiveStatus === "waiting" && badgeLabel === null && (
-        <span className="bear-waiting-dot" aria-hidden="true" />
-      )}
+  const inner = (
+    <>
+      <BotSeal
+        order={resolvedOrder}
+        seed={seed ?? role}
+        name={meta.displayName}
+        roleLabel={meta.jobTitle}
+        state={sealState}
+        size={renderSize}
+        monogramMode={monogramMode}
+        decorative={!onClick}
+        onClick={onClick}
+      />
 
       {badgeLabel !== null && (
         <span
@@ -235,6 +233,36 @@ export function BotAvatar({
           {badgeLabel}
         </span>
       )}
+    </>
+  );
+
+  if (decorative || onClick) {
+    return (
+      <span
+        className={`bear-avatar-wrap ${className ?? ""}`.trim()}
+        data-role={role}
+        data-status={effectiveStatus}
+        data-live={live || undefined}
+        aria-hidden={decorative ? true : undefined}
+        style={wrapStyle}
+      >
+        {inner}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={`bear-avatar-wrap ${className ?? ""}`.trim()}
+      data-role={role}
+      data-status={effectiveStatus}
+      data-live={live || undefined}
+      role="img"
+      aria-label={`${meta.displayName} · ${meta.jobTitle}`}
+      title={`${meta.displayName} · ${meta.jobTitle}`}
+      style={wrapStyle}
+    >
+      {inner}
     </span>
   );
 }
@@ -264,68 +292,21 @@ export interface GroupAvatarClusterProps {
   totalCount?: number;
 }
 
-export function GroupAvatarCluster({ roles, size = 32, totalCount }: GroupAvatarClusterProps): JSX.Element {
+export function GroupAvatarCluster({
+  roles,
+  size = 32,
+  totalCount,
+}: GroupAvatarClusterProps): JSX.Element {
   const count = totalCount ?? roles.length;
-  const hasOverflow = count > 4;
-  const visibleRoles = roles.slice(0, hasOverflow ? 3 : 4);
-  const gap = Math.max(1, Math.round(size * 0.05));
-  const cellSize = Math.max(8, Math.floor((size - gap) / 2));
-  const cellRadius = Math.max(3, Math.round(size * 0.14));
-
-  if (!hasOverflow && count === 1 && visibleRoles[0]) {
-    return (
-      <span
-        className="bf-group-cluster bf-group-cluster-single"
-        role="img"
-        aria-label={`Bot team (${count})`}
-        style={{ width: size, height: size }}
-      >
-        <BotAvatar role={visibleRoles[0]} size={size} decorative seed={`cluster-single-${visibleRoles[0]}`} />
-      </span>
-    );
-  }
-
-  if (!hasOverflow && count === 2) {
-    return (
-      <span
-        className="bf-group-cluster bf-group-cluster-pair"
-        role="img"
-        aria-label={`Bot team (${count})`}
-        style={{ gap, width: size, height: size }}
-      >
-        {visibleRoles.map((role, i) => (
-          <BotAvatar key={`${i}-${role}`} role={role} size={cellSize} decorative seed={`cluster-pair-${i}-${role}`} />
-        ))}
-      </span>
-    );
-  }
+  const renderSize = Math.max(24, Math.round(size));
+  const seed = roles.length > 0 ? `team:${roles.join("+")}:${count}` : `team:${count}`;
 
   return (
-    <span
-      className="bf-group-cluster"
-      role="img"
-      aria-label={`Bot team (${count})`}
-      style={{ gap, width: size, height: size }}
-    >
-      {[0, 1, 2, 3].map((i) => {
-        if (hasOverflow && i === 3) {
-          return (
-            <span
-              key="overflow"
-              className="bf-group-overflow-cell"
-              style={{ borderRadius: cellRadius, fontSize: Math.max(7, Math.round(cellSize * 0.52)) }}
-            >
-              +{count - 3}
-            </span>
-          );
-        }
-        const role = visibleRoles[i];
-        return role ? (
-          <BotAvatar key={`${i}-${role}`} role={role} size={cellSize} decorative seed={`cluster-${i}-${role}`} />
-        ) : (
-          <span key={i} className="bf-group-empty-cell" aria-hidden="true" />
-        );
-      })}
-    </span>
+    <TeamCrest
+      memberCount={count}
+      size={renderSize}
+      seed={seed}
+      label={`Bot team (${count})`}
+    />
   );
 }

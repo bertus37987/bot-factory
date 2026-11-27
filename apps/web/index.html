@@ -4,6 +4,28 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Bot-Factory Studio</title>
+    <style>
+      html[data-theme="vanta"] {
+        background-color: #000000;
+        color: #f7fafd;
+        color-scheme: dark;
+      }
+      html[data-theme="light"] {
+        background-color: #f7fafd;
+        color: #080b0f;
+        color-scheme: light;
+      }
+    </style>
+    <script>
+      (() => {
+        try {
+          const stored = localStorage.getItem("bf_theme");
+          document.documentElement.dataset.theme = stored === "light" ? "light" : "vanta";
+        } catch (_err) {
+          document.documentElement.dataset.theme = "vanta";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
