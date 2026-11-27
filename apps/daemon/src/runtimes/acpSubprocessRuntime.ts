@@ -7,13 +7,15 @@ import type { SecretScrubber } from "../config";
 import { isPathStrictlyWithinRoot } from "./nativeHttpRuntime";
 import { buildSafeSpawnCommand } from "./winSpawn";
 import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "./processTree";
-import type {
-  AgentRuntime,
-  AutonomyLevel,
-  NormalizedAgentEvent,
-  RuntimeSessionHandle,
-  RuntimeSessionSpec,
-  TurnInput,
+import {
+  type AgentRuntime,
+  type AutonomyLevel,
+  type NormalizedAgentEvent,
+  type RuntimeSessionHandle,
+  type RuntimeSessionSpec,
+  type TurnInput,
+  normalizeTurnImages,
+  parseImageDataUrl,
 } from "./types";
 import { expectDefined } from "../utils/assertions";
 
@@ -876,10 +878,24 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       promptParts.push(input.userText);
       const promptText = promptParts.join("\n\n");
 
+      const promptBlocks: Array<Record<string, unknown>> = [{ type: "text", text: promptText }];
+      for (const att of normalizeTurnImages(input)) {
+        const parsed = parseImageDataUrl(att.dataUrl, att.mimeType);
+        if (!parsed) continue;
+        if (att.label) {
+          promptBlocks.push({ type: "text", text: `[Image: ${att.label}]` });
+        }
+        promptBlocks.push({
+          type: "image",
+          data: parsed.data,
+          mimeType: parsed.mimeType,
+        });
+      }
+
       const reqId = state.nextClientReqId;
       promptPromise = this.sendClientRequest(state, "session/prompt", {
         sessionId: state.externalSessionId,
-        prompt: [{ type: "text", text: promptText }],
+        prompt: promptBlocks,
       });
 
       let accumulated = "";

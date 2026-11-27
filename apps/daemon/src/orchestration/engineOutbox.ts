@@ -1,4 +1,4 @@
-import { newId, type AutonomyLevel, type ReasoningEffort } from "@bot-factory/shared";
+import { newId, type AutonomyLevel, type ElementGroundedEdit, type ReasoningEffort } from "@bot-factory/shared";
 import type { EngineOperations } from "./engineContext";
 
 export function registerOutboxHandlers(ctx: EngineOperations): void {
@@ -468,5 +468,126 @@ export function registerOutboxHandlers(ctx: EngineOperations): void {
       lane: "control",
       concurrencyKey: (eff) => `ckpt:${String(eff.payload.agentId ?? eff.id)}`,
     },
+  );
+
+  ctx.core.registerEffectHandler(
+    "preview.start.run",
+    async (eff) => {
+      const projectId = String(eff.payload.projectId ?? "");
+      try {
+        const status = await ctx.previewService.startPreview(projectId, {
+          command: typeof eff.payload.command === "string" ? eff.payload.command : undefined,
+          url: typeof eff.payload.url === "string" ? eff.payload.url : undefined,
+          port: typeof eff.payload.port === "number" ? eff.payload.port : undefined,
+          cwd: typeof eff.payload.cwd === "string" ? eff.payload.cwd : undefined,
+          mode: eff.payload.mode === "embed" ? "embed" : "stream",
+        });
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.status", status);
+      } catch (err) {
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.error", {
+          projectId,
+          command: "preview.start",
+          error: ctx.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        });
+      }
+    },
+    { lane: "work", concurrencyKey: (eff) => `preview:${String(eff.payload.projectId ?? eff.id)}` },
+  );
+
+  ctx.core.registerEffectHandler(
+    "preview.stop.run",
+    async (eff) => {
+      const projectId = String(eff.payload.projectId ?? "");
+      const sessionId = typeof eff.payload.sessionId === "string" ? eff.payload.sessionId : undefined;
+      const status = await ctx.previewService.stopPreview(projectId, sessionId);
+      if (status) {
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.status", status);
+      }
+    },
+    { lane: "control", concurrencyKey: (eff) => `preview:${String(eff.payload.projectId ?? eff.id)}` },
+  );
+
+  ctx.core.registerEffectHandler(
+    "preview.visual_qa.run",
+    async (eff) => {
+      const projectId = String(eff.payload.projectId ?? "");
+      try {
+        const evidence = await ctx.previewService.runVisualQa(projectId, {
+          taskId: typeof eff.payload.taskId === "string" ? eff.payload.taskId : undefined,
+          url: typeof eff.payload.url === "string" ? eff.payload.url : undefined,
+          route: typeof eff.payload.route === "string" ? eff.payload.route : undefined,
+          viewports: Array.isArray(eff.payload.viewports)
+            ? (eff.payload.viewports.filter((v): v is "desktop" | "mobile" => v === "desktop" || v === "mobile"))
+            : undefined,
+          label: typeof eff.payload.label === "string" ? eff.payload.label : undefined,
+        });
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.visual_qa.completed", {
+          projectId,
+          report: evidence.report,
+          images: evidence.images,
+        });
+      } catch (err) {
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.error", {
+          projectId,
+          command: "preview.visual_qa",
+          error: ctx.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        });
+      }
+    },
+    { lane: "work", concurrencyKey: (eff) => `preview_qa:${String(eff.payload.projectId ?? eff.id)}` },
+  );
+
+  ctx.core.registerEffectHandler(
+    "preview.inspect_at.run",
+    async (eff) => {
+      const projectId = String(eff.payload.projectId ?? "");
+      try {
+        const vp =
+          eff.payload.viewport && typeof eff.payload.viewport === "object"
+            ? (eff.payload.viewport as { width: number; height: number })
+            : undefined;
+        const edit = await ctx.previewService.inspectAt(projectId, {
+          url: typeof eff.payload.url === "string" ? eff.payload.url : undefined,
+          x: Number(eff.payload.x ?? 0),
+          y: Number(eff.payload.y ?? 0),
+          viewport: vp,
+          selector: typeof eff.payload.selector === "string" ? eff.payload.selector : undefined,
+        });
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.inspected", { projectId, edit });
+      } catch (err) {
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.error", {
+          projectId,
+          command: "preview.inspect_at",
+          error: ctx.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        });
+      }
+    },
+    { lane: "interactive", concurrencyKey: (eff) => `preview:${String(eff.payload.projectId ?? eff.id)}` },
+  );
+
+  ctx.core.registerEffectHandler(
+    "preview.whatif_apply.run",
+    async (eff) => {
+      const projectId = String(eff.payload.projectId ?? "");
+      try {
+        const res = await ctx.previewService.applyWhatIfEdit({
+          projectId,
+          edit: eff.payload.edit as ElementGroundedEdit,
+          instruction: typeof eff.payload.instruction === "string" ? eff.payload.instruction : undefined,
+          agentId: typeof eff.payload.agentId === "string" ? eff.payload.agentId : undefined,
+        });
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.whatif_applied", {
+          projectId,
+          ...res,
+        });
+      } catch (err) {
+        ctx.core.emitDirectEvent(`project:${projectId}:previews`, "preview.error", {
+          projectId,
+          command: "preview.whatif_apply",
+          error: ctx.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        });
+      }
+    },
+    { lane: "work", concurrencyKey: (eff) => `preview:${String(eff.payload.projectId ?? eff.id)}` },
   );
 }

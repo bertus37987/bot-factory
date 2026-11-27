@@ -220,11 +220,97 @@ export const Model3DAnchorSchema = z.object({
   }),
 });
 
+export const WebAnchorSchema = z.object({
+  kind: z.literal("web"),
+  filePath: z.string(),
+  url: z.string().min(1),
+  route: z.string().optional(),
+  viewport: z.object({ width: z.number().positive(), height: z.number().positive() }).optional(),
+  rect: z
+    .object({
+      x: z.number(),
+      y: z.number(),
+      w: z.number().nonnegative(),
+      h: z.number().nonnegative(),
+    })
+    .optional(),
+  selector: z.string().optional(),
+  sourceLocation: z.string().optional(),
+});
+
 export const AnnotationAnchorSchema = z.discriminatedUnion("kind", [
   DocAnchorSchema,
   ImageAnchorSchema,
   Model3DAnchorSchema,
+  WebAnchorSchema,
 ]);
+
+export const ImageAttachmentSchema = z.object({
+  dataUrl: z.string().min(1),
+  label: z.string().optional(),
+  mimeType: z.string().optional(),
+});
+
+export const VisualQaAssertionSchema = z.object({
+  id: z.string().min(1),
+  timestampMs: z.number().int().nonnegative(),
+  label: z.string().min(1),
+  viewport: z.enum(["desktop", "mobile"]),
+  passed: z.boolean(),
+  detail: z.string(),
+  screenshotPath: z.string().optional(),
+  domSnapshotPath: z.string().optional(),
+});
+
+export const VisualQaReportSchema = z.object({
+  taskId: z.string().min(1),
+  url: z.string().min(1),
+  passed: z.boolean(),
+  assertions: z.array(VisualQaAssertionSchema),
+  screenshots: z.array(
+    z.object({
+      viewport: z.enum(["desktop", "mobile"]),
+      path: z.string().min(1),
+      dataUrl: z.string().optional(),
+    }),
+  ),
+  consoleErrors: z.array(z.string()),
+  failedRequests: z.array(z.string()),
+  overflowIssues: z.array(z.string()),
+  brokenImages: z.array(z.string()),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const ElementGroundedEditSchema = z.object({
+  sourceLocation: z.string().optional(),
+  selector: z.string().min(1),
+  tagName: z.string().min(1),
+  computedStyles: z.record(z.string(), z.string()),
+  cropDataUrl: z.string().optional(),
+  rect: z.object({
+    x: z.number(),
+    y: z.number(),
+    w: z.number().nonnegative(),
+    h: z.number().nonnegative(),
+  }),
+  whatIfOverrides: z.record(z.string(), z.string()).optional(),
+});
+
+export const PreviewVerificationGateResultSchema = z.object({
+  gate: z.string().min(1),
+  passed: z.boolean(),
+  detail: z.string(),
+});
+
+export const PreviewSessionStatusSchema = z.object({
+  sessionId: z.string().min(1),
+  projectId: z.string().min(1),
+  url: z.string(),
+  mode: z.enum(["embed", "stream"]),
+  running: z.boolean(),
+  pid: z.number().int().nullable(),
+  logsCursor: z.number().int().nonnegative(),
+});
 
 export const VerifyCheckSchema = z.object({
   name: z.string().min(1),
@@ -910,5 +996,55 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     failurePolicy: FailurePolicySchema.optional(),
     autonomyLevel: AutonomyLevelSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("preview.start"),
+    projectId: z.string().min(1),
+    command: z.string().max(4096).optional(),
+    url: z.string().max(2048).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    cwd: z.string().max(2048).optional(),
+    mode: z.enum(["embed", "stream"]).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("preview.stop"),
+    projectId: z.string().min(1),
+    sessionId: z.string().min(1).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("preview.status"),
+    projectId: z.string().min(1),
+    logsCursor: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("preview.visual_qa"),
+    projectId: z.string().min(1),
+    taskId: z.string().min(1).optional(),
+    url: z.string().max(2048).optional(),
+    route: z.string().max(2048).optional(),
+    viewports: z.array(z.enum(["desktop", "mobile"])).min(1).max(2).optional(),
+    label: z.string().max(256).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("preview.inspect_at"),
+    projectId: z.string().min(1),
+    url: z.string().max(2048).optional(),
+    x: z.number(),
+    y: z.number(),
+    viewport: z.object({ width: z.number().positive(), height: z.number().positive() }).optional(),
+    selector: z.string().max(1024).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("preview.whatif_apply"),
+    projectId: z.string().min(1),
+    edit: ElementGroundedEditSchema,
+    instruction: z.string().max(65_536).optional(),
+    agentId: z.string().min(1).optional(),
   }),
 ]);

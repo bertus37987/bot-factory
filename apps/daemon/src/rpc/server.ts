@@ -4,6 +4,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import {
+  ElementGroundedEditSchema,
   RpcCommandSchema,
   type ProjectRecord,
   type SubscriptionTopic,
@@ -23,6 +24,7 @@ import type { StateDatabase } from "../db/database";
 import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "../git/worktrees";
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
+import { DESKTOP_VIEWPORT, MOBILE_VIEWPORT, type StreamInputEvent, validateLoopbackUrl } from "../preview";
 import { isDisallowedOutboundUrl, isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "../runtimes/processTree";
 import { buildSafeSpawnCommand } from "../runtimes/winSpawn";
@@ -30,7 +32,17 @@ import { expectDefined } from "../utils/assertions";
 
 interface WsClientData {
   id: string;
+  mode: "rpc" | "preview";
   topics: Set<SubscriptionTopic>;
+  previewProjectId?: string;
+}
+
+function stripFrameAncestorsFromCsp(cspValue: string): string {
+  return cspValue
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !/^frame-ancestors\b/i.test(part))
+    .join("; ");
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -245,7 +257,7 @@ function isAllowedLocalOrigin(req: Request, url: URL, boundPort: number): boolea
     return true;
   }
   const explicitToken = extractAuthToken(req);
-  if (explicitToken && url.pathname !== "/ws") {
+  if (explicitToken && url.pathname !== "/ws" && !url.pathname.startsWith("/ws/preview/")) {
     return true;
   }
   return false;
@@ -272,6 +284,7 @@ const STATIC_SECURITY_HEADERS = {
 export class DaemonServer {
   private server: Server | null = null;
   private readonly topicSubscribers = new Map<SubscriptionTopic, Set<ServerWebSocket<WsClientData>>>();
+  private readonly previewWsSubscriptions = new Map<ServerWebSocket<WsClientData>, () => void>();
   private unsubscribeCore: (() => void) | null = null;
   private readonly webDistDir: string;
   private readonly scrubber: SecretScrubber;
@@ -393,7 +406,28 @@ export class DaemonServer {
             return new Response("Unauthorized", { status: 401 });
           }
           const upgraded = server.upgrade(req, {
-            data: { id: crypto.randomUUID(), topics: new Set<SubscriptionTopic>() },
+            data: { id: crypto.randomUUID(), mode: "rpc", topics: new Set<SubscriptionTopic>() },
+          });
+          if (upgraded) return undefined;
+          return new Response("WebSocket upgrade failed", { status: 400 });
+        }
+
+        const previewWsMatch = /^\/ws\/preview\/([^/]+)$/.exec(url.pathname);
+        if (previewWsMatch) {
+          if (!this.isAuthenticated(req)) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          const projectId = safeDecodeParam(expectDefined(previewWsMatch[1]));
+          if (!projectId || !this.db.getProject(projectId)) {
+            return new Response("Project not found", { status: 404 });
+          }
+          const upgraded = server.upgrade(req, {
+            data: {
+              id: crypto.randomUUID(),
+              mode: "preview",
+              topics: new Set<SubscriptionTopic>(),
+              previewProjectId: projectId,
+            },
           });
           if (upgraded) return undefined;
           return new Response("WebSocket upgrade failed", { status: 400 });
@@ -805,6 +839,243 @@ export class DaemonServer {
           return Response.json(await computeWorkspaceGitDiff(codeRoot, (text) => this.scrubber.scrub(text)));
         }
 
+        const previewStatusMatch = /^\/api\/projects\/([^/]+)\/preview\/status$/.exec(url.pathname);
+        if (previewStatusMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(expectDefined(previewStatusMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const previewSvc = this.engine.getPreviewService();
+          return Response.json({ ok: true, status: previewSvc.getStatus(projectId) });
+        }
+
+        const previewLogsMatch = /^\/api\/projects\/([^/]+)\/preview\/logs$/.exec(url.pathname);
+        if (previewLogsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(expectDefined(previewLogsMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const cursorRaw = Number(url.searchParams.get("cursor") ?? 0);
+          const cursor = Number.isFinite(cursorRaw) ? Math.max(0, Math.trunc(cursorRaw)) : 0;
+          const logs = this.engine.getPreviewService().getLogsSince(projectId, cursor);
+          return Response.json({
+            ok: true,
+            cursor: logs.cursor,
+            nextCursor: logs.cursor,
+            logs: logs.lines.map((l) => `[${l.stream}] ${l.line}`),
+            entries: logs.lines,
+          });
+        }
+
+        const previewInspectMatch = /^\/api\/projects\/([^/]+)\/preview\/inspect$/.exec(url.pathname);
+        if (previewInspectMatch && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
+          const projectId = safeDecodeParam(expectDefined(previewInspectMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          let body: {
+            url?: unknown;
+            x?: unknown;
+            y?: unknown;
+            viewport?: unknown;
+            selector?: unknown;
+          };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_inspect_body" }, { status: 400 });
+            }
+            body = raw as typeof body;
+          } catch {
+            return Response.json({ ok: false, error: "invalid_inspect_json" }, { status: 400 });
+          }
+          const x = typeof body.x === "number" && Number.isFinite(body.x) ? body.x : 0;
+          const y = typeof body.y === "number" && Number.isFinite(body.y) ? body.y : 0;
+          const viewport =
+            body.viewport &&
+            typeof body.viewport === "object" &&
+            !Array.isArray(body.viewport) &&
+            typeof (body.viewport as { width?: unknown }).width === "number" &&
+            typeof (body.viewport as { height?: unknown }).height === "number"
+              ? {
+                  width: Number((body.viewport as { width: number }).width),
+                  height: Number((body.viewport as { height: number }).height),
+                }
+              : undefined;
+          try {
+            const edit = await this.engine.getPreviewService().inspectAt(projectId, {
+              url: typeof body.url === "string" ? body.url : undefined,
+              x,
+              y,
+              viewport,
+              selector: typeof body.selector === "string" ? body.selector : undefined,
+            });
+            return Response.json({ ok: true, edit });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        const previewVisualQaMatch = /^\/api\/projects\/([^/]+)\/preview\/visual-qa$/.exec(url.pathname);
+        if (previewVisualQaMatch && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
+          const projectId = safeDecodeParam(expectDefined(previewVisualQaMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          let body: { taskId?: unknown; url?: unknown; route?: unknown; viewports?: unknown; label?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_visual_qa_body" }, { status: 400 });
+            }
+            body = raw as typeof body;
+          } catch {
+            return Response.json({ ok: false, error: "invalid_visual_qa_json" }, { status: 400 });
+          }
+          const viewports = Array.isArray(body.viewports)
+            ? body.viewports.filter((v): v is "desktop" | "mobile" => v === "desktop" || v === "mobile")
+            : undefined;
+          try {
+            const evidence = await this.engine.getPreviewService().runVisualQa(projectId, {
+              taskId: typeof body.taskId === "string" ? body.taskId : undefined,
+              url: typeof body.url === "string" ? body.url : undefined,
+              route: typeof body.route === "string" ? body.route : undefined,
+              viewports: viewports && viewports.length > 0 ? viewports : undefined,
+              label: typeof body.label === "string" ? body.label : undefined,
+            });
+            return Response.json({ ok: true, report: evidence.report, images: evidence.images });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        const previewWhatIfApplyMatch = /^\/api\/projects\/([^/]+)\/preview\/whatif-apply$/.exec(url.pathname);
+        if (previewWhatIfApplyMatch && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
+          const projectId = safeDecodeParam(expectDefined(previewWhatIfApplyMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          let body: { edit?: unknown; instruction?: unknown; agentId?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_whatif_body" }, { status: 400 });
+            }
+            body = raw as typeof body;
+          } catch {
+            return Response.json({ ok: false, error: "invalid_whatif_json" }, { status: 400 });
+          }
+          const parsedEdit = ElementGroundedEditSchema.safeParse(body.edit);
+          if (!parsedEdit.success) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(parsedEdit.error.message) },
+              { status: 400 },
+            );
+          }
+          try {
+            const result = await this.engine.getPreviewService().applyWhatIfEdit({
+              projectId,
+              edit: parsedEdit.data,
+              instruction: typeof body.instruction === "string" ? body.instruction : undefined,
+              agentId: typeof body.agentId === "string" ? body.agentId : undefined,
+            });
+            return Response.json({ ok: true, ...result });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        const previewProxyMatch = /^\/api\/projects\/([^/]+)\/preview\/proxy(\/.*)?$/.exec(url.pathname);
+        if (previewProxyMatch) {
+          const projectId = safeDecodeParam(expectDefined(previewProxyMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const target = this.engine.getPreviewService().getRegisteredTarget(projectId);
+          if (!target) {
+            return Response.json({ ok: false, error: "preview_not_active" }, { status: 409 });
+          }
+          const subPath = previewProxyMatch[2] || "/";
+          const upstreamUrl = validateLoopbackUrl(`${target.baseUrl}${subPath}${url.search}`).toString();
+          const forwardHeaders = new Headers();
+          for (const [k, v] of req.headers.entries()) {
+            const lower = k.toLowerCase();
+            if (
+              lower === "host" ||
+              lower === "cookie" ||
+              lower === "x-bf-token" ||
+              lower === "authorization" ||
+              lower === "connection" ||
+              lower === "content-length"
+            ) {
+              continue;
+            }
+            forwardHeaders.set(k, v);
+          }
+          try {
+            const hasBody = req.method !== "GET" && req.method !== "HEAD";
+            const upstreamRes = await fetch(upstreamUrl, {
+              method: req.method,
+              headers: forwardHeaders,
+              body: hasBody ? await req.arrayBuffer() : undefined,
+              redirect: "manual",
+              signal: AbortSignal.timeout(15_000),
+            });
+            const resHeaders = new Headers();
+            for (const [k, v] of upstreamRes.headers.entries()) {
+              const lower = k.toLowerCase();
+              if (
+                lower === "x-frame-options" ||
+                lower === "content-encoding" ||
+                lower === "content-length" ||
+                lower === "transfer-encoding"
+              ) {
+                continue;
+              }
+              if (lower === "content-security-policy" || lower === "content-security-policy-report-only") {
+                const stripped = stripFrameAncestorsFromCsp(v);
+                if (stripped) resHeaders.set(k, stripped);
+                continue;
+              }
+              resHeaders.set(k, v);
+            }
+            return new Response(upstreamRes.body, {
+              status: upstreamRes.status,
+              statusText: upstreamRes.statusText,
+              headers: resHeaders,
+            });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 502 },
+            );
+          }
+        }
+
         if (url.pathname.startsWith("/api/")) {
           return Response.json({ ok: false, error: "not_found" }, { status: 404 });
         }
@@ -813,11 +1084,37 @@ export class DaemonServer {
       },
       websocket: {
         maxPayloadLength: MAX_WS_PAYLOAD_BYTES,
-        open: () => {},
+        open: (ws) => {
+          if (ws.data.mode === "preview" && ws.data.previewProjectId) {
+            const projectId = ws.data.previewProjectId;
+            const previewSvc = this.engine.getPreviewService();
+            const unsub = previewSvc.cdpBridge.subscribeFrames(projectId, (frame) => {
+              try {
+                ws.send(JSON.stringify({ kind: "frame", type: "frame", frameId: frame.sessionId, ...frame }));
+              } catch {
+                // Ignore broken preview socket
+              }
+            });
+            this.previewWsSubscriptions.set(ws, unsub);
+            const activeUrl = previewSvc.devServerManager.getActiveUrl(projectId);
+            if (activeUrl) {
+              void previewSvc.cdpBridge.startScreencast(projectId, activeUrl).catch(() => {});
+            }
+          }
+        },
         message: (ws, raw) => {
+          if (ws.data.mode === "preview" && ws.data.previewProjectId) {
+            void this.handlePreviewWsMessage(ws, ws.data.previewProjectId, String(raw));
+            return;
+          }
           this.handleWsMessage(ws, String(raw));
         },
         close: (ws) => {
+          if (ws.data.mode === "preview") {
+            const unsub = this.previewWsSubscriptions.get(ws);
+            this.previewWsSubscriptions.delete(ws);
+            unsub?.();
+          }
           for (const topic of ws.data.topics) {
             const set = this.topicSubscribers.get(topic);
             set?.delete(ws);
@@ -1047,6 +1344,181 @@ export class DaemonServer {
     });
   }
 
+  private async handlePreviewWsMessage(
+    ws: ServerWebSocket<WsClientData>,
+    projectId: string,
+    raw: string,
+  ): Promise<void> {
+    let msg: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      msg = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const previewSvc = this.engine.getPreviewService();
+    const kind = typeof msg.kind === "string" ? msg.kind : typeof msg.type === "string" ? msg.type : "";
+
+    const sendJson = (payload: Record<string, unknown>) => {
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // Ignore broken preview socket
+      }
+    };
+
+    try {
+      if (kind === "ping") {
+        if (typeof msg.ts === "number" && Number.isFinite(msg.ts)) {
+          sendJson({ kind: "pong", type: "pong", ts: msg.ts });
+        }
+        return;
+      }
+
+      if (kind === "ack") {
+        const rawSid = msg.sessionId ?? msg.frameId;
+        const sessionId = typeof rawSid === "number" && Number.isFinite(rawSid) ? rawSid : 0;
+        if (sessionId > 0) {
+          await previewSvc.cdpBridge.ackFrame(projectId, sessionId);
+        }
+        return;
+      }
+
+      if (kind === "start") {
+        const rawUrl =
+          typeof msg.url === "string" && msg.url.trim()
+            ? msg.url
+            : previewSvc.devServerManager.getActiveUrl(projectId);
+        if (!rawUrl) {
+          sendJson({ kind: "error", type: "error", error: "preview_not_active" });
+          return;
+        }
+        const vp = this.resolvePreviewViewport(msg.viewport ?? msg);
+        const started = await previewSvc.cdpBridge.startScreencast(projectId, rawUrl, vp);
+        sendJson({ kind: "started", type: "started", ...started });
+        return;
+      }
+
+      if (kind === "viewport") {
+        const vp = this.resolvePreviewViewport(msg.viewport ?? msg);
+        const rawUrl =
+          typeof msg.url === "string" && msg.url.trim()
+            ? msg.url
+            : previewSvc.devServerManager.getActiveUrl(projectId);
+        if (rawUrl) {
+          await previewSvc.cdpBridge.startScreencast(projectId, rawUrl, vp);
+        } else {
+          await previewSvc.cdpBridge.setViewport(projectId, vp);
+        }
+        sendJson({ kind: "viewport.updated", type: "viewport.updated", viewport: vp });
+        return;
+      }
+
+      if (kind === "input") {
+        const ev = msg.event;
+        if (!ev || typeof ev !== "object" || Array.isArray(ev)) return;
+        await previewSvc.cdpBridge.dispatchInput(projectId, ev as StreamInputEvent);
+        return;
+      }
+
+      if (kind === "mouse") {
+        const action = typeof msg.action === "string" ? msg.action : "move";
+        const x = typeof msg.x === "number" && Number.isFinite(msg.x) ? msg.x : 0;
+        const y = typeof msg.y === "number" && Number.isFinite(msg.y) ? msg.y : 0;
+        const button =
+          msg.button === "right" || msg.button === "middle" || msg.button === "none" ? msg.button : "left";
+        if (action === "click") {
+          await previewSvc.cdpBridge.dispatchInput(projectId, { type: "mousePressed", x, y, button, clickCount: 1 });
+          await previewSvc.cdpBridge.dispatchInput(projectId, { type: "mouseReleased", x, y, button, clickCount: 1 });
+        } else if (action === "down") {
+          await previewSvc.cdpBridge.dispatchInput(projectId, { type: "mousePressed", x, y, button, clickCount: 1 });
+        } else if (action === "up") {
+          await previewSvc.cdpBridge.dispatchInput(projectId, { type: "mouseReleased", x, y, button, clickCount: 1 });
+        } else {
+          await previewSvc.cdpBridge.dispatchInput(projectId, { type: "mouseMove", x, y, button: "none" });
+        }
+        return;
+      }
+
+      if (kind === "wheel") {
+        const x = typeof msg.x === "number" && Number.isFinite(msg.x) ? msg.x : 0;
+        const y = typeof msg.y === "number" && Number.isFinite(msg.y) ? msg.y : 0;
+        const deltaX = typeof msg.deltaX === "number" && Number.isFinite(msg.deltaX) ? msg.deltaX : 0;
+        const deltaY = typeof msg.deltaY === "number" && Number.isFinite(msg.deltaY) ? msg.deltaY : 0;
+        await previewSvc.cdpBridge.dispatchInput(projectId, { type: "mouseWheel", x, y, deltaX, deltaY });
+        return;
+      }
+
+      if (kind === "key") {
+        const action = msg.action === "up" ? "keyUp" : msg.action === "char" ? "char" : "keyDown";
+        await previewSvc.cdpBridge.dispatchInput(projectId, {
+          type: action,
+          key: typeof msg.key === "string" ? msg.key : undefined,
+          code: typeof msg.code === "string" ? msg.code : undefined,
+          text: typeof msg.text === "string" ? msg.text : undefined,
+        });
+        return;
+      }
+
+      if (kind === "whatif") {
+        const selector = typeof msg.selector === "string" ? msg.selector.trim() : "";
+        const rawOverrides =
+          msg.overrides && typeof msg.overrides === "object" && !Array.isArray(msg.overrides)
+            ? (msg.overrides as Record<string, unknown>)
+            : {};
+        if (!selector) return;
+        const overrides: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawOverrides)) {
+          if (typeof v === "string") overrides[k] = v;
+        }
+        const res = await previewSvc.applyLiveWhatIf(projectId, { selector, overrides });
+        sendJson({ kind: "whatif.ack", type: "whatif_ack", ...res });
+        return;
+      }
+
+      if (kind === "whatif.clear") {
+        const selector = typeof msg.selector === "string" ? msg.selector : undefined;
+        await previewSvc.clearLiveWhatIf(projectId, selector);
+        sendJson({ kind: "whatif.cleared", type: "whatif.cleared", selector: selector ?? null });
+        return;
+      }
+
+      if (kind === "inspect") {
+        const x = typeof msg.x === "number" && Number.isFinite(msg.x) ? msg.x : 0;
+        const y = typeof msg.y === "number" && Number.isFinite(msg.y) ? msg.y : 0;
+        const vp = msg.viewport ? this.resolvePreviewViewport(msg.viewport) : undefined;
+        const edit = await previewSvc.inspectAt(projectId, {
+          url: typeof msg.url === "string" ? msg.url : undefined,
+          x,
+          y,
+          viewport: vp,
+          selector: typeof msg.selector === "string" ? msg.selector : undefined,
+        });
+        sendJson({ kind: "inspect.result", type: "inspect_result", edit });
+      }
+    } catch (err) {
+      sendJson({
+        kind: "error",
+        type: "error",
+        error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+      });
+    }
+  }
+
+  private resolvePreviewViewport(raw: unknown): { width: number; height: number } {
+    if (raw === "mobile") return { ...MOBILE_VIEWPORT };
+    if (raw === "desktop") return { ...DESKTOP_VIEWPORT };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const obj = raw as { width?: unknown; height?: unknown };
+      const w = typeof obj.width === "number" && Number.isFinite(obj.width) ? Math.max(200, Math.min(2560, Math.trunc(obj.width))) : DESKTOP_VIEWPORT.width;
+      const h = typeof obj.height === "number" && Number.isFinite(obj.height) ? Math.max(200, Math.min(2560, Math.trunc(obj.height))) : DESKTOP_VIEWPORT.height;
+      return { width: w, height: h };
+    }
+    return { ...DESKTOP_VIEWPORT };
+  }
+
   private handleWsMessage(ws: ServerWebSocket<WsClientData>, raw: string): void {
     let msg: WsClientMessage;
     try {
@@ -1162,6 +1634,10 @@ export class DaemonServer {
 
   public stop(): void {
     this.unsubscribeCore?.();
+    for (const unsub of this.previewWsSubscriptions.values()) {
+      unsub();
+    }
+    this.previewWsSubscriptions.clear();
     this.server?.stop(true);
     this.server = null;
   }

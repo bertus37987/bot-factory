@@ -6,6 +6,8 @@
   "main": "./src/index.ts",
   "dependencies": {
     "@bot-factory/shared": "workspace:*",
+    "agent-browser": "0.45.0",
+    "playwright": "1.65.1",
     "zod": "^4.6.6"
   }
 }

@@ -17,6 +17,7 @@ import type { DaemonKernel } from "../kernel";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { SelfModManager } from "../phase3/selfMod";
 import type { IndependentVerifier } from "../phase3/verifier";
+import type { PreviewService } from "../preview/previewService";
 import type { AcpSubprocessRuntime, PendingAcpPermissionRecord } from "../runtimes/acpSubprocessRuntime";
 import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
@@ -89,6 +90,7 @@ export interface EngineOperations {
   scrubber: SecretScrubber;
   verifier: IndependentVerifier;
   selfMod: SelfModManager;
+  previewService: PreviewService;
   subagentManager: SubagentManager;
   autonomyLoop: AutonomyLoop;
   metaAgentId: string;

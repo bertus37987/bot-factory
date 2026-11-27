@@ -1,3 +1,4 @@
+import { isAbsolute, join } from "node:path";
 import {
   newId,
   type AgentRecord,
@@ -6,15 +7,45 @@ import {
   type SubscriptionTopic,
   type TaskRecord,
 } from "@bot-factory/shared";
+import { validateLoopbackUrl } from "../preview/devServerManager";
 import { resolveSafeProjectFile } from "../rpc/server";
+import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { EngineOperations } from "./engineContext";
+
+function stripLineColSuffix(rawPath: string): string {
+  return rawPath.trim().replace(/:\d+(?::\d+)?$/, "");
+}
+
+function assertSafeWebSourcePath(projectRoot: string, repoPath: string, rawPath: string): void {
+  const cleaned = stripLineColSuffix(rawPath);
+  if (!cleaned || isAbsolute(cleaned) || cleaned.startsWith("\\\\") || cleaned.startsWith("//") || cleaned.includes("\0")) {
+    throw new Error("path_traversal_blocked");
+  }
+  const inRoot = isPathStrictlyWithinRoot(projectRoot, cleaned);
+  if (inRoot.ok) return;
+  if (repoPath && repoPath !== join(projectRoot, "repo")) {
+    const inRepo = isPathStrictlyWithinRoot(repoPath, cleaned);
+    if (inRepo.ok) return;
+  }
+  throw new Error("path_traversal_blocked");
+}
 
 
 export function handleAnnotationCreate(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "annotation.create" }>) {
     const project = ctx.db.getProject(cmd.projectId);
     if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
     // Strictly validate annotation target path against project artifact boundary before persisting or spawning fix bots
-    resolveSafeProjectFile(project.rootPath, cmd.anchor.filePath);
+    if (cmd.anchor.kind === "web") {
+      validateLoopbackUrl(cmd.anchor.url);
+      if (cmd.anchor.filePath && !cmd.anchor.filePath.startsWith("web://")) {
+        assertSafeWebSourcePath(project.rootPath, project.repoPath, cmd.anchor.filePath);
+      }
+      if (cmd.anchor.sourceLocation) {
+        assertSafeWebSourcePath(project.rootPath, project.repoPath, cmd.anchor.sourceLocation);
+      }
+    } else {
+      resolveSafeProjectFile(project.rootPath, cmd.anchor.filePath);
+    }
 
     const now = Date.now();
     const annotationId = newId("ann");
@@ -46,7 +77,14 @@ export function handleAnnotationCreate(ctx: EngineOperations, cmd: Extract<RpcCo
           commandId: newId("cmd"),
           type: "bot.spawn",
           projectId: project.id,
-          name: cmd.anchor.kind === "model_3d" ? "3D-Fix-Bot" : cmd.anchor.kind === "image" ? "Visual-Fix-Bot" : "Plan-Fix-Bot",
+          name:
+            cmd.anchor.kind === "web"
+              ? "Web-Visual-Fix-Bot"
+              : cmd.anchor.kind === "model_3d"
+                ? "3D-Fix-Bot"
+                : cmd.anchor.kind === "image"
+                  ? "Visual-Fix-Bot"
+                  : "Plan-Fix-Bot",
           scope: "peer",
           provider: route.provider,
           model: route.model,

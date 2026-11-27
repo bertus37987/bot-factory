@@ -1,15 +1,30 @@
 import { ShieldAlert } from "lucide-react";
-import type { JSX } from "react";
-import { validateLoopbackWebUrl } from "./types";
+import type { CSSProperties, JSX } from "react";
+import { validateLoopbackWebUrl, validateWebViewerSource } from "./types";
 
 export interface WebViewerProps {
   url: string;
+  proxyUrl?: string | null;
+  viewportWidth?: number;
+  viewportHeight?: number;
 }
 
-export function WebViewer({ url }: WebViewerProps): JSX.Element {
-  const validation = validateLoopbackWebUrl(url);
+export function WebViewer({
+  url,
+  proxyUrl,
+  viewportWidth,
+  viewportHeight,
+}: WebViewerProps): JSX.Element {
+  const targetValidation = validateWebViewerSource(url);
+  const proxyValidation = proxyUrl ? validateWebViewerSource(proxyUrl) : null;
 
-  if (!validation.allowed) {
+  // When a non-proxy target URL is supplied, still require strict loopback validation on it
+  // even if a proxyUrl is also provided.
+  const urlGuard = url.trim().startsWith("/api/projects/")
+    ? targetValidation
+    : validateLoopbackWebUrl(url);
+
+  if (!urlGuard.allowed) {
     return (
       <div
         className="iab-web-blocked"
@@ -39,29 +54,46 @@ export function WebViewer({ url }: WebViewerProps): JSX.Element {
             lineHeight: "var(--leading-normal)",
           }}
         >
-          <div>{validation.message}</div>
+          <div>{urlGuard.message}</div>
           <div style={{ marginTop: 6, fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-            Allowed examples: <code>http://127.0.0.1:3000</code> or <code>http://localhost:8080</code>.
+            Allowed examples: <code>http://127.0.0.1:3000</code>, <code>http://localhost:8080</code>, or a daemon
+            preview proxy path.
           </div>
         </div>
       </div>
     );
   }
 
+  const activeSrc = proxyValidation?.allowed ? proxyValidation.normalizedUrl : urlGuard.normalizedUrl;
+
+  const frameStyle: CSSProperties =
+    viewportWidth && viewportHeight
+      ? {
+          width: viewportWidth,
+          maxWidth: "100%",
+          height: viewportHeight,
+          minHeight: Math.min(480, viewportHeight),
+          border: "var(--nous-hairline)",
+          display: "block",
+          background: "#ffffff",
+          margin: "0 auto",
+        }
+      : {
+          width: "100%",
+          height: "100%",
+          border: "none",
+          display: "block",
+          background: "var(--bg-canvas)",
+        };
+
   return (
     <iframe
       className="iab-web-frame"
-      title={validation.normalizedUrl}
-      src={validation.normalizedUrl}
-      sandbox="allow-scripts allow-forms"
+      title={urlGuard.normalizedUrl}
+      src={activeSrc}
+      sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
       referrerPolicy="no-referrer"
-      style={{
-        width: "100%",
-        height: "100%",
-        border: "none",
-        display: "block",
-        background: "var(--bg-canvas)",
-      }}
+      style={frameStyle}
     />
   );
 }

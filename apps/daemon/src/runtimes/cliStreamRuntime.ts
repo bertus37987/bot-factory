@@ -5,14 +5,16 @@ import type { HubConfig } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 import { buildSafeSpawnCommand } from "./winSpawn";
 import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "./processTree";
-import type {
-  AgentRuntime,
-  AutonomyLevel,
-  NormalizedAgentEvent,
-  ReasoningEffort,
-  RuntimeSessionHandle,
-  RuntimeSessionSpec,
-  TurnInput,
+import {
+  type AgentRuntime,
+  type AutonomyLevel,
+  type NormalizedAgentEvent,
+  type ReasoningEffort,
+  type RuntimeSessionHandle,
+  type RuntimeSessionSpec,
+  type TurnInput,
+  normalizeTurnImages,
+  parseImageDataUrl,
 } from "./types";
 import { expectDefined } from "../utils/assertions";
 
@@ -458,7 +460,7 @@ export class CliStreamRuntime implements AgentRuntime {
     state: ActiveCliSession,
     reasoningEffort?: ReasoningEffort,
     autonomyLevel?: AutonomyLevel,
-    imagePath?: string | null,
+    imagePaths?: string[] | string | null,
   ): string[] {
     const args = [...state.baseArgs];
     const isResume = Boolean(state.externalSessionId);
@@ -509,8 +511,11 @@ export class CliStreamRuntime implements AgentRuntime {
       }
     }
 
-    if (imagePath) {
-      args.push("-i", imagePath);
+    const normalizedImgPaths = Array.isArray(imagePaths) ? imagePaths : imagePaths ? [imagePaths] : [];
+    for (const imgPath of normalizedImgPaths) {
+      if (imgPath) {
+        args.push("-i", imgPath);
+      }
     }
 
     args.push("-");
@@ -586,7 +591,7 @@ export class CliStreamRuntime implements AgentRuntime {
     state.turnMutex = prevTurn.catch(() => {}).then(() => currentTurnDone);
     await prevTurn.catch(() => {});
 
-    let tempImagePath: string | null = null;
+    const tempImagePaths: string[] = [];
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     const clearIdleTimer = () => {
       if (idleTimer) {
@@ -646,13 +651,23 @@ export class CliStreamRuntime implements AgentRuntime {
         promptParts.push(input.userText);
         const fullPromptText = promptParts.join("\n\n");
 
-        const imgMatch = input.imageDataUrl ? /^data:([^;]+);base64,(.+)$/.exec(input.imageDataUrl) : null;
-        const messageContent = imgMatch
-          ? [
-              { type: "image", source: { type: "base64", media_type: imgMatch[1], data: imgMatch[2] } },
-              { type: "text", text: fullPromptText },
-            ]
-          : fullPromptText;
+        const normalizedImages = normalizeTurnImages(input);
+        const imageBlocks: Array<Record<string, unknown>> = [];
+        for (const att of normalizedImages) {
+          const parsed = parseImageDataUrl(att.dataUrl, att.mimeType);
+          if (!parsed) continue;
+          if (att.label) {
+            imageBlocks.push({ type: "text", text: `[Image: ${att.label}]` });
+          }
+          imageBlocks.push({
+            type: "image",
+            source: { type: "base64", media_type: parsed.mimeType, data: parsed.data },
+          });
+        }
+        const messageContent =
+          imageBlocks.length > 0
+            ? [...imageBlocks, { type: "text", text: fullPromptText }]
+            : fullPromptText;
 
         const payload = JSON.stringify({
           type: "user",
@@ -665,20 +680,31 @@ export class CliStreamRuntime implements AgentRuntime {
         }
       } else {
         // Codex per-turn exec invocation
-        const imgMatch = input.imageDataUrl ? /^data:([^;]+);base64,(.+)$/.exec(input.imageDataUrl) : null;
-        if (imgMatch?.[1] && imgMatch[2]) {
-          const ext = imgMatch[1].includes("png") ? "png" : imgMatch[1].includes("webp") ? "webp" : "jpg";
+        const normalizedImages = normalizeTurnImages(input);
+        const attachedImageNotes: string[] = [];
+        if (normalizedImages.length > 0) {
           const imgDir = join(this.logsDir, "tmp-images");
           mkdirSync(imgDir, { recursive: true });
-          tempImagePath = join(imgDir, `${state.spec.sessionId}-${Date.now()}.${ext}`);
-          writeFileSync(tempImagePath, Buffer.from(imgMatch[2], "base64"));
+          const stamp = Date.now();
+          for (let i = 0; i < normalizedImages.length; i++) {
+            const att = expectDefined(normalizedImages[i]);
+            const parsed = parseImageDataUrl(att.dataUrl, att.mimeType);
+            if (!parsed) continue;
+            const ext = parsed.mimeType.includes("png") ? "png" : parsed.mimeType.includes("webp") ? "webp" : "jpg";
+            const imgPath = join(imgDir, `${state.spec.sessionId}-${stamp}-${i}.${ext}`);
+            writeFileSync(imgPath, Buffer.from(parsed.data, "base64"));
+            tempImagePaths.push(imgPath);
+            if (att.label) {
+              attachedImageNotes.push(`${i + 1}. ${att.label}`);
+            }
+          }
         }
 
         const cliArgs = this.buildCodexArgs(
           state,
           input.reasoningEffort ?? state.spec.reasoningEffort,
           input.autonomyLevel ?? state.spec.autonomyLevel,
-          tempImagePath,
+          tempImagePaths,
         );
         const spawnCmd = buildSafeSpawnCommand(state.command, cliArgs);
         const logFile = join(this.logsDir, `${state.spec.agentId}-cli-stderr.log`);
@@ -722,6 +748,9 @@ export class CliStreamRuntime implements AgentRuntime {
         }
         if (input.ephemeralContext?.trim()) {
           promptParts.push(`<ephemeral_context>\n${input.ephemeralContext.trim()}\n</ephemeral_context>`);
+        }
+        if (attachedImageNotes.length > 0) {
+          promptParts.push(`<attached_images>\n${attachedImageNotes.join("\n")}\n</attached_images>`);
         }
         promptParts.push(input.userText);
 
@@ -787,9 +816,9 @@ export class CliStreamRuntime implements AgentRuntime {
     } finally {
       clearIdleTimer();
       state.eventWaiter = null;
-      if (tempImagePath) {
+      for (const tempPath of tempImagePaths) {
         try {
-          rmSync(tempImagePath, { force: true });
+          rmSync(tempPath, { force: true });
         } catch {
           // ignore temp cleanup failure
         }

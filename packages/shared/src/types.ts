@@ -178,7 +178,74 @@ export interface Model3DAnchor {
   };
 }
 
-export type AnnotationAnchor = DocAnchor | ImageAnchor | Model3DAnchor;
+export interface WebAnchor {
+  kind: "web";
+  filePath: string;
+  url: string;
+  route?: string;
+  viewport?: { width: number; height: number };
+  rect?: { x: number; y: number; w: number; h: number };
+  selector?: string;
+  sourceLocation?: string;
+}
+
+export type AnnotationAnchor = DocAnchor | ImageAnchor | Model3DAnchor | WebAnchor;
+
+export interface ImageAttachment {
+  dataUrl: string;
+  label?: string;
+  mimeType?: string;
+}
+
+export interface VisualQaAssertion {
+  id: string;
+  timestampMs: number;
+  label: string;
+  viewport: "desktop" | "mobile";
+  passed: boolean;
+  detail: string;
+  screenshotPath?: string;
+  domSnapshotPath?: string;
+}
+
+export interface VisualQaReport {
+  taskId: string;
+  url: string;
+  passed: boolean;
+  assertions: VisualQaAssertion[];
+  screenshots: Array<{ viewport: "desktop" | "mobile"; path: string; dataUrl?: string }>;
+  consoleErrors: string[];
+  failedRequests: string[];
+  overflowIssues: string[];
+  brokenImages: string[];
+  createdAt: number;
+}
+
+export interface ElementGroundedEdit {
+  sourceLocation?: string;
+  selector: string;
+  tagName: string;
+  computedStyles: Record<string, string>;
+  cropDataUrl?: string;
+  rect: { x: number; y: number; w: number; h: number };
+  whatIfOverrides?: Record<string, string>;
+}
+
+export interface PreviewVerificationGateResult {
+  gate: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface PreviewSessionStatus {
+  sessionId: string;
+  projectId: string;
+  url: string;
+  mode: "embed" | "stream";
+  running: boolean;
+  pid: number | null;
+  logsCursor: number;
+}
 
 export interface VerifyCheck {
   name: string;
@@ -280,7 +347,7 @@ export interface TaskRecord {
 export interface AnnotationRecord {
   id: string;
   projectId: string;
-  targetType: "doc" | "image" | "model_3d";
+  targetType: "doc" | "image" | "model_3d" | "web";
   filePath: string;
   anchor: AnnotationAnchor;
   comment: string;
@@ -1174,6 +1241,56 @@ export type RpcCommand =
       failurePolicy?: FailurePolicy;
       autonomyLevel?: AutonomyLevel;
       reasoningEffort?: ReasoningEffort;
+    }
+  | {
+      commandId: string;
+      type: "preview.start";
+      projectId: string;
+      command?: string;
+      url?: string;
+      port?: number;
+      cwd?: string;
+      mode?: "embed" | "stream";
+    }
+  | {
+      commandId: string;
+      type: "preview.stop";
+      projectId: string;
+      sessionId?: string;
+    }
+  | {
+      commandId: string;
+      type: "preview.status";
+      projectId: string;
+      logsCursor?: number;
+    }
+  | {
+      commandId: string;
+      type: "preview.visual_qa";
+      projectId: string;
+      taskId?: string;
+      url?: string;
+      route?: string;
+      viewports?: Array<"desktop" | "mobile">;
+      label?: string;
+    }
+  | {
+      commandId: string;
+      type: "preview.inspect_at";
+      projectId: string;
+      url?: string;
+      x: number;
+      y: number;
+      viewport?: { width: number; height: number };
+      selector?: string;
+    }
+  | {
+      commandId: string;
+      type: "preview.whatif_apply";
+      projectId: string;
+      edit: ElementGroundedEdit;
+      instruction?: string;
+      agentId?: string;
     };
 
 export type WsClientMessage =

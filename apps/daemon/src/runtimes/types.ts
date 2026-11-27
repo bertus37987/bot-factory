@@ -1,4 +1,4 @@
-import type { HubConfig, RouteTarget, RuntimeKind as SharedRuntimeKind } from "@bot-factory/shared";
+import type { HubConfig, ImageAttachment, RouteTarget, RuntimeKind as SharedRuntimeKind } from "@bot-factory/shared";
 
 export type RuntimeKind = "native_http" | "acp_stdio" | "cli_stream";
 export type AutonomyLevel = "spec" | "low" | "medium" | "high";
@@ -44,11 +44,45 @@ export interface TurnInput {
   ephemeralContext?: string;
   history: Array<{ role: "user" | "assistant" | "system"; content: string }>;
   imageDataUrl?: string | null;
+  images?: ImageAttachment[];
   reasoningEffort?: ReasoningEffort;
   autonomyLevel?: AutonomyLevel;
   tools?: ToolDefinition[];
   onToolCall?: ToolCallExecutor;
   maxToolSteps?: number;
+}
+
+/** Merge legacy `imageDataUrl` and `images[]` into a deduplicated attachment list. */
+export function normalizeTurnImages(
+  input: Pick<TurnInput, "imageDataUrl" | "images">,
+): ImageAttachment[] {
+  const out: ImageAttachment[] = [];
+  const seenDataUrls = new Set<string>();
+  const pushIfValid = (att: ImageAttachment | null | undefined) => {
+    if (!att?.dataUrl || seenDataUrls.has(att.dataUrl)) return;
+    seenDataUrls.add(att.dataUrl);
+    out.push(att);
+  };
+  if (input.imageDataUrl) {
+    pushIfValid({ dataUrl: input.imageDataUrl });
+  }
+  if (Array.isArray(input.images)) {
+    for (const att of input.images) {
+      pushIfValid(att);
+    }
+  }
+  return out;
+}
+
+/** Parse a `data:<mime>;base64,<payload>` URL into mimeType + base64 payload. */
+export function parseImageDataUrl(
+  dataUrl: string | null | undefined,
+  explicitMimeType?: string,
+): { mimeType: string; data: string } | null {
+  if (!dataUrl?.startsWith("data:")) return null;
+  const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+  if (!match?.[1] || !match[2]) return null;
+  return { mimeType: explicitMimeType?.trim() || match[1], data: match[2] };
 }
 
 export type NormalizedAgentEvent =

@@ -5,12 +5,14 @@ import {
   newId,
   type GitDiffFileSummary,
   type GitDiffResponse,
+  type ImageAttachment,
   type ProjectRecord,
   type SelfModProposalRecord,
   type TaskRecord,
   type VerificationCheckResult,
   type VerificationReportRecord,
   type VerificationVerdict,
+  type VisualQaReport,
 } from "@bot-factory/shared";
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import type { StateDatabase } from "../db/database";
@@ -49,6 +51,17 @@ const VERIFY_OUTPUT_MAX_BUFFER_CHARS = 16_384;
 const VERIFY_OUTPUT_TAIL_CHARS = 800;
 
 export type ProjectVerifyCheck = NonNullable<ProjectRecord["verifyChecks"]>[number];
+
+export interface VisualQaEvidence {
+  report: VisualQaReport;
+  images: ImageAttachment[];
+}
+
+export type VisualQaRunnerHook = (params: {
+  project: ProjectRecord;
+  task: TaskRecord;
+  worktreePath: string;
+}) => Promise<VisualQaEvidence | null> | VisualQaEvidence | null;
 
 const VERDICT_INSTRUCTIONS =
   'Judge strictly from the evidence provided in this message. End your reply with exactly one verdict line: "VERDICT: PASS", "VERDICT: FAIL", or "VERDICT: NEEDS_HUMAN". Before that line, list every concrete issue you found as a bullet starting with "- FINDING:". If you cannot confidently confirm correctness from the evidence alone, use NEEDS_HUMAN.';
@@ -553,6 +566,8 @@ export class IndependentVerifier {
     project: ProjectRecord;
     task: TaskRecord;
     customChecks?: string[];
+    visualQa?: VisualQaEvidence | null;
+    visualQaRunner?: VisualQaRunnerHook;
   }): Promise<VerificationReportRecord> {
     const { project, task, customChecks } = params;
 
@@ -586,6 +601,60 @@ export class IndependentVerifier {
       checks.push(cmdCheck);
     }
 
+    let resolvedVisualQa: VisualQaEvidence | null = params.visualQa ?? null;
+    if (!resolvedVisualQa && params.visualQaRunner) {
+      try {
+        resolvedVisualQa = await params.visualQaRunner({ project, task, worktreePath: worktreeBase });
+      } catch (err) {
+        checks.push({
+          name: "visual_qa:runner",
+          passed: false,
+          detail: this.scrubber.scrub(
+            `visual_qa_runner_error: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        });
+      }
+    }
+
+    const visualQaImages: ImageAttachment[] = [];
+    let visualQaSection = "";
+    if (resolvedVisualQa) {
+      const { report } = resolvedVisualQa;
+      for (const assertion of report.assertions) {
+        checks.push({
+          name: `visual_qa:${assertion.viewport}:${assertion.id}`,
+          passed: assertion.passed,
+          detail: this.scrubber.scrub(`[${assertion.label}] ${assertion.detail}`),
+        });
+      }
+      if (!report.passed && (report.assertions.length === 0 || report.assertions.every((a) => a.passed))) {
+        checks.push({
+          name: "visual_qa:overall",
+          passed: false,
+          detail: this.scrubber.scrub(
+            `Visual QA failed for ${report.url} (consoleErrors=${report.consoleErrors.length}, failedRequests=${report.failedRequests.length}, overflowIssues=${report.overflowIssues.length}, brokenImages=${report.brokenImages.length})`,
+          ),
+        });
+      }
+
+      const seenImgUrls = new Set<string>();
+      for (const img of resolvedVisualQa.images) {
+        if (!img.dataUrl || seenImgUrls.has(img.dataUrl)) continue;
+        seenImgUrls.add(img.dataUrl);
+        visualQaImages.push(img);
+      }
+      for (const shot of report.screenshots) {
+        if (!shot.dataUrl || seenImgUrls.has(shot.dataUrl)) continue;
+        seenImgUrls.add(shot.dataUrl);
+        visualQaImages.push({
+          dataUrl: shot.dataUrl,
+          label: `${shot.viewport} screenshot (${shot.path})`,
+        });
+      }
+
+      visualQaSection = this.formatVisualQaSection(report, visualQaImages);
+    }
+
     const objectiveChecksPassed = checks.every((c) => c.passed);
 
     // --- Fresh ephemeral verifier session (strictly zero global/project L1 memory & empty history) ---
@@ -604,6 +673,7 @@ export class IndependentVerifier {
       `## Handoff Excerpt\n${this.scrubber.scrub(truncate(handoff.content, HANDOFF_EXCERPT_MAX_CHARS)) || "(handoff missing or empty)"}\n\n` +
       `## Worktree Change Evidence\n${this.scrubber.scrub(worktree.diffStat || "(git status unavailable)")}\n\n` +
       `## Worktree Git Diff\n${this.scrubber.scrub(worktree.diffExcerpt || "(no worktree diff)")}\n\n` +
+      (visualQaSection ? `${visualQaSection}\n\n` : "") +
       `## Objective Check Results\n${checks
         .map((c) => `- ${c.name}: ${c.passed ? "PASS" : "FAIL"} — ${truncateTail(c.detail, CHECK_DETAIL_MAX_CHARS)}`)
         .join("\n")}\n\n` +
@@ -618,6 +688,7 @@ export class IndependentVerifier {
       verifierSessionId,
       systemPrompt,
       userText,
+      images: visualQaImages.length > 0 ? visualQaImages : undefined,
     });
 
     const parsed = parseVerifierVerdict(turn.finalText, objectiveChecksPassed);
@@ -976,6 +1047,49 @@ export class IndependentVerifier {
     });
   }
 
+  private formatVisualQaSection(report: VisualQaReport, images: ImageAttachment[]): string {
+    const formatList = (items: string[], limit = 15): string => {
+      if (items.length === 0) return "none";
+      const slice = items.slice(0, limit).map((item) => this.scrubber.scrub(truncateTail(item, 240)));
+      const suffix = items.length > limit ? ` (+${items.length - limit} more)` : "";
+      return `${slice.join(" | ")}${suffix}`;
+    };
+
+    const assertionsBlock =
+      report.assertions.length > 0
+        ? report.assertions
+            .map(
+              (a) =>
+                `- [${a.viewport}] ${a.label} (${a.id}): ${a.passed ? "PASS" : "FAIL"} — ${this.scrubber.scrub(truncateTail(a.detail, 240))}`,
+            )
+            .join("\n")
+        : "(no visual assertions recorded)";
+
+    const screenshotsList =
+      report.screenshots.length > 0
+        ? report.screenshots.map((s) => `${s.viewport}:${s.path}`).join(", ")
+        : "(none)";
+
+    const attachedLabels =
+      images.length > 0
+        ? images.map((img, i) => img.label || `screenshot_${i + 1}`).join(", ")
+        : "(none)";
+
+    return [
+      "## Visual QA Evidence",
+      `- URL: ${this.scrubber.scrub(report.url)}`,
+      `- Overall Report Passed: ${report.passed ? "PASS" : "FAIL"}`,
+      `- Screenshots Captured: ${this.scrubber.scrub(screenshotsList)}`,
+      `- Attached Images (${images.length}): ${this.scrubber.scrub(attachedLabels)}`,
+      `- Console Errors (${report.consoleErrors.length}): ${formatList(report.consoleErrors)}`,
+      `- Failed Network Requests (${report.failedRequests.length}): ${formatList(report.failedRequests)}`,
+      `- Horizontal Overflow Issues (${report.overflowIssues.length}): ${formatList(report.overflowIssues)}`,
+      `- Broken Images (${report.brokenImages.length}): ${formatList(report.brokenImages)}`,
+      "### Visual Assertions",
+      assertionsBlock,
+    ].join("\n");
+  }
+
   // --- Isolated single-turn execution ---
 
   private async runIsolatedTurn(params: {
@@ -985,6 +1099,7 @@ export class IndependentVerifier {
     verifierSessionId: string;
     systemPrompt: string;
     userText: string;
+    images?: ImageAttachment[];
   }): Promise<{ finalText: string; ok: boolean }> {
     const runtime: AgentRuntime =
       params.route.runtimeKind === "acp_stdio"
@@ -1007,7 +1122,11 @@ export class IndependentVerifier {
       handle = await runtime.startSession(spec);
       let finalText = "";
       let ok = false;
-      for await (const evt of runtime.sendTurn(handle, { history: [], userText: params.userText })) {
+      for await (const evt of runtime.sendTurn(handle, {
+        history: [],
+        userText: params.userText,
+        ...(params.images && params.images.length > 0 ? { images: params.images } : {}),
+      })) {
         if (evt.type === "done") {
           finalText = evt.finalText;
           ok = true;

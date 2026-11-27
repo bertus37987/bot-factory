@@ -628,7 +628,10 @@ export function App() {
 
   const handleImportAttachment = useCallback(
     (att: ComposerAttachment, destinationKey?: string): boolean => {
-      const destination = attachmentDestinationsRef.current.find((item) => item.key === destinationKey);
+      const destination =
+        destinationKey !== undefined
+          ? attachmentDestinationsRef.current.find((item) => item.key === destinationKey)
+          : attachmentDestinationsRef.current[0];
       if (!destination) {
         pushToast("That conversation is no longer open. Choose a destination again.", "error");
         return false;
@@ -1612,9 +1615,22 @@ export function App() {
                       snapshotDataUrl: params.snapshotDataUrl,
                       requestFixNow: params.requestFixNow,
                     });
+                    pushToast(
+                      params.requestFixNow
+                        ? "Fix Now annotation dispatched to team"
+                        : "Annotation saved",
+                      "success",
+                    );
                   }}
                   onResolveAnnotation={async (annotationId, status) => {
                     await bf.sendCommand({ type: "annotation.resolve", annotationId, status });
+                  }}
+                  onSendCommand={bf.sendCommand}
+                  onApproveAndMerge={(projectId) => {
+                    setSelectedProjectId(projectId);
+                    setWorld("bots");
+                    exitBrowserFullscreen();
+                    setBotsSubView("checkpoints");
                   }}
                 />
               </BrowserWorkspaceShell>

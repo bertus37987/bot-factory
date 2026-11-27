@@ -420,7 +420,7 @@ export class StateDatabase {
       CREATE TABLE IF NOT EXISTS annotations (
         id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-        target_type TEXT NOT NULL CHECK(target_type IN ('doc','image','model_3d')),
+        target_type TEXT NOT NULL CHECK(target_type IN ('doc','image','model_3d','web')),
         file_path TEXT NOT NULL,
         anchor_json TEXT NOT NULL,
         comment TEXT NOT NULL,
@@ -974,6 +974,43 @@ export class StateDatabase {
           this.db.exec("DROP TABLE tasks_pre_v6_legacy;");
         });
         rebuildTasksTx();
+      } finally {
+        this.db.exec("PRAGMA foreign_keys = ON;");
+      }
+    }
+
+    // Round 3B migration: ensure annotations.target_type CHECK constraint includes 'web'
+    const annMaster = this.db
+      .query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'annotations'")
+      .get() as { sql?: string } | null;
+    const annDdl = String(annMaster?.sql ?? "");
+    if (annDdl && !annDdl.includes("'web'")) {
+      this.db.exec("PRAGMA foreign_keys = OFF;");
+      try {
+        const rebuildAnnTx = this.db.transaction(() => {
+          this.db.exec(`
+            ALTER TABLE annotations RENAME TO annotations_pre_web_legacy;
+            CREATE TABLE annotations (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+              target_type TEXT NOT NULL CHECK(target_type IN ('doc','image','model_3d','web')),
+              file_path TEXT NOT NULL,
+              anchor_json TEXT NOT NULL,
+              comment TEXT NOT NULL,
+              snapshot_data_url TEXT,
+              status TEXT NOT NULL DEFAULT 'open',
+              linked_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+            INSERT INTO annotations (id, project_id, target_type, file_path, anchor_json, comment, snapshot_data_url, status, linked_task_id, created_at, updated_at)
+            SELECT id, project_id, target_type, file_path, anchor_json, comment, snapshot_data_url, status, linked_task_id, created_at, updated_at
+            FROM annotations_pre_web_legacy;
+            DROP TABLE annotations_pre_web_legacy;
+            CREATE INDEX IF NOT EXISTS idx_annotations_project ON annotations(project_id, status);
+          `);
+        });
+        rebuildAnnTx();
       } finally {
         this.db.exec("PRAGMA foreign_keys = ON;");
       }

@@ -6,8 +6,12 @@ import type {
   GitDiffResponse,
   ProjectRecord,
   RepoFileEntry,
+  RpcCommand,
 } from "@bot-factory/shared";
 import type { PointerEvent as ReactPointerEvent } from "react";
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+export type BrowserRpcCommandInput = DistributiveOmit<RpcCommand, "commandId"> & { commandId?: string };
 
 export type BrowserTabKind = "doc" | "image" | "model_3d" | "code" | "diff" | "web";
 
@@ -15,13 +19,17 @@ export type BrowserDockMode = "right" | "bottom" | "float" | "fullscreen";
 
 export interface ComposerAttachment {
   id: string;
-  kind: "doc_comment" | "image_comment" | "model3d_comment";
+  kind: "doc_comment" | "image_comment" | "model3d_comment" | "web_comment";
   filePath: string;
   label: string;
   quote?: string;
   comment: string;
   thumbnailDataUrl?: string;
   region?: { x: number; y: number; w: number; h: number };
+  url?: string;
+  selector?: string;
+  sourceLocation?: string;
+  whatIfOverrides?: Record<string, string>;
 }
 
 export interface AttachmentDestination {
@@ -66,6 +74,8 @@ export interface InAppBrowserProps {
     requestFixNow: boolean;
   }) => Promise<void>;
   onResolveAnnotation?: (annotationId: string, status: AnnotationStatus) => Promise<void>;
+  onSendCommand?: <T = unknown>(payload: BrowserRpcCommandInput) => Promise<T>;
+  onApproveAndMerge?: (projectId: string) => void;
 }
 
 export type ImageZoomMode = "fit" | "75%" | "100%";
@@ -162,6 +172,20 @@ export function validateLoopbackWebUrl(raw: string): WebUrlValidationResult {
   }
 
   return { allowed: true, normalizedUrl: parsed.href };
+}
+
+const PREVIEW_PROXY_PATH_RE = /^\/api\/projects\/[A-Za-z0-9_-]{1,80}\/preview\/proxy(?:\/[^\s?#]*)?(?:\?[^\s#]*)?$/;
+
+/**
+ * Validates either a loopback URL or a daemon loopback preview proxy path
+ * (`/api/projects/:id/preview/proxy/...`) for embedded WebViewer iframes.
+ */
+export function validateWebViewerSource(raw: string): WebUrlValidationResult {
+  const trimmed = raw.trim();
+  if (trimmed && PREVIEW_PROXY_PATH_RE.test(trimmed) && !trimmed.includes("..")) {
+    return { allowed: true, normalizedUrl: trimmed };
+  }
+  return validateLoopbackWebUrl(raw);
 }
 
 export function quickHash(text: string): string {

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig } from "vite";
+import { bfPreviewInspectorPlugin } from "../../packages/preview-inspector/vite";
 
 function expandHome(inputPath: string): string {
   if (inputPath === "~") return homedir();
@@ -57,7 +58,7 @@ function maybeInjectDevToken(proxyReq: { setHeader(name: string, value: string):
 }
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [bfPreviewInspectorPlugin(), react()],
   resolve: {
     alias: {
       "@bot-factory/shared": resolve(__dirname, "../../packages/shared/src/index.ts"),

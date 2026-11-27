@@ -30,6 +30,7 @@ import { DaemonKernel } from "../kernel";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { loadActivePluginBlocks, SelfModManager } from "../phase3/selfMod";
 import { IndependentVerifier } from "../phase3/verifier";
+import { PreviewService, resolveSafePreviewCwd, validateLoopbackUrl } from "../preview";
 import type { AcpSubprocessRuntime, PendingAcpPermissionRecord } from "../runtimes/acpSubprocessRuntime";
 import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
@@ -138,6 +139,7 @@ export class OrchestrationEngine {
   private readonly taskLeaseManager: TaskLeaseManager;
   private readonly verifier: IndependentVerifier;
   private readonly selfMod: SelfModManager;
+  private readonly previewService: PreviewService;
   private readonly subagentManager: SubagentManager;
   private readonly autonomyLoop: AutonomyLoop;
   private readonly ops: EngineOperations;
@@ -277,6 +279,17 @@ export class OrchestrationEngine {
 
     this.verifier = new IndependentVerifier(runtimeCfg, db, router, nativeRuntime, acpRuntime, scrubber, cliRuntime);
     this.selfMod = new SelfModManager(runtimeCfg, scrubber);
+    this.previewService = new PreviewService(db, scrubber, this.kernel.ctx.fork("previewService"));
+    this.kernel.register({
+      name: "previewService",
+      start: () => {},
+      stop: async () => {
+        await this.previewService.dispose();
+      },
+      stopSync: () => {
+        this.previewService.disposeSync();
+      },
+    });
     this.subagentManager = new SubagentManager(runtimeCfg, db, core, memory, router, scrubber, {
       getQuietStatusProjection: () => this.getQuietStatusProjection(),
       getProjectBoardSnapshot: (projectId) => this.getProjectBoardSnapshot(projectId),
@@ -362,6 +375,7 @@ export class OrchestrationEngine {
       scrubber: this.scrubber,
       verifier: this.verifier,
       selfMod: this.selfMod,
+      previewService: this.previewService,
       subagentManager: this.subagentManager,
       autonomyLoop: this.autonomyLoop,
       metaAgentId: this.metaAgentId,
@@ -451,6 +465,10 @@ export class OrchestrationEngine {
 
   public getSubagentManager(): SubagentManager {
     return this.subagentManager;
+  }
+
+  public getPreviewService(): PreviewService {
+    return this.previewService;
   }
 
   private bumpActiveAgentTurns(agentId: string, delta: number): void {
@@ -922,6 +940,18 @@ export class OrchestrationEngine {
         return handleMissionQuickRunImpl(this.ops, cmd);
       case "mission.blueprint_spawn":
         return handleMissionBlueprintSpawnImpl(this.ops, cmd);
+      case "preview.start":
+        return this.handlePreviewStart(cmd);
+      case "preview.stop":
+        return this.handlePreviewStop(cmd);
+      case "preview.status":
+        return this.handlePreviewStatus(cmd);
+      case "preview.visual_qa":
+        return this.handlePreviewVisualQa(cmd);
+      case "preview.inspect_at":
+        return this.handlePreviewInspectAt(cmd);
+      case "preview.whatif_apply":
+        return this.handlePreviewWhatIfApply(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -1347,7 +1377,152 @@ export class OrchestrationEngine {
   }
 
   private async executeTaskVerification(projectId: string, taskId: string, checks?: string[]): Promise<void> {
-    return executeTaskVerificationImpl(this.ops, projectId, taskId, checks);
+    const project = this.db.getProject(projectId);
+    const hasActivePreview = Boolean(
+      this.previewService.getRegisteredPort(projectId) !== null || this.previewService.devServerManager.getActiveUrl(projectId),
+    );
+    const options =
+      hasActivePreview || (project?.verifyChecks?.length ?? 0) > 0
+        ? { visualQaRunner: this.previewService.buildVisualQaRunner() }
+        : undefined;
+    return executeTaskVerificationImpl(this.ops, projectId, taskId, checks, options);
+  }
+
+  private handlePreviewStart(cmd: Extract<RpcCommand, { type: "preview.start" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    if (cmd.url) {
+      validateLoopbackUrl(cmd.url);
+    }
+    if (cmd.cwd) {
+      resolveSafePreviewCwd(project, cmd.cwd);
+    }
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { queued: true, projectId: project.id, mode: cmd.mode ?? "stream" },
+      applyProjections: () => {},
+      events: [],
+      effects: [
+        {
+          effectType: "preview.start.run",
+          payload: {
+            projectId: project.id,
+            ...(cmd.command ? { command: cmd.command } : {}),
+            ...(cmd.url ? { url: cmd.url } : {}),
+            ...(cmd.port !== undefined ? { port: cmd.port } : {}),
+            ...(cmd.cwd ? { cwd: cmd.cwd } : {}),
+            ...(cmd.mode ? { mode: cmd.mode } : {}),
+          },
+        },
+      ],
+    }));
+  }
+
+  private handlePreviewStop(cmd: Extract<RpcCommand, { type: "preview.stop" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const status = this.previewService.stopPreviewSync(project.id, cmd.sessionId);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { stopped: true, status },
+      applyProjections: () => {},
+      events: status
+        ? [{ topic: `project:${project.id}:previews`, eventType: "preview.status", payload: status }]
+        : [],
+      effects: [
+        {
+          effectType: "preview.stop.run",
+          payload: {
+            projectId: project.id,
+            ...(cmd.sessionId ? { sessionId: cmd.sessionId } : {}),
+          },
+        },
+      ],
+    }));
+  }
+
+  private handlePreviewStatus(cmd: Extract<RpcCommand, { type: "preview.status" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const status = this.previewService.getStatus(project.id);
+    const logs = this.previewService.getLogsSince(project.id, cmd.logsCursor ?? 0);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { status, logs },
+      applyProjections: () => {},
+      events: [],
+      effects: [],
+    }));
+  }
+
+  private handlePreviewVisualQa(cmd: Extract<RpcCommand, { type: "preview.visual_qa" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    if (cmd.url) {
+      validateLoopbackUrl(cmd.url);
+    }
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { queued: true, projectId: project.id, taskId: cmd.taskId ?? null },
+      applyProjections: () => {},
+      events: [],
+      effects: [
+        {
+          effectType: "preview.visual_qa.run",
+          payload: {
+            projectId: project.id,
+            ...(cmd.taskId ? { taskId: cmd.taskId } : {}),
+            ...(cmd.url ? { url: cmd.url } : {}),
+            ...(cmd.route ? { route: cmd.route } : {}),
+            ...(cmd.viewports ? { viewports: cmd.viewports } : {}),
+            ...(cmd.label ? { label: cmd.label } : {}),
+          },
+        },
+      ],
+    }));
+  }
+
+  private handlePreviewInspectAt(cmd: Extract<RpcCommand, { type: "preview.inspect_at" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    if (cmd.url) {
+      validateLoopbackUrl(cmd.url);
+    }
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { queued: true, projectId: project.id },
+      applyProjections: () => {},
+      events: [],
+      effects: [
+        {
+          effectType: "preview.inspect_at.run",
+          payload: {
+            projectId: project.id,
+            x: cmd.x,
+            y: cmd.y,
+            ...(cmd.url ? { url: cmd.url } : {}),
+            ...(cmd.viewport ? { viewport: cmd.viewport } : {}),
+            ...(cmd.selector ? { selector: cmd.selector } : {}),
+          },
+        },
+      ],
+    }));
+  }
+
+  private handlePreviewWhatIfApply(cmd: Extract<RpcCommand, { type: "preview.whatif_apply" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { queued: true, projectId: project.id },
+      applyProjections: () => {},
+      events: [],
+      effects: [
+        {
+          effectType: "preview.whatif_apply.run",
+          payload: {
+            projectId: project.id,
+            edit: cmd.edit,
+            ...(cmd.instruction ? { instruction: cmd.instruction } : {}),
+            ...(cmd.agentId ? { agentId: cmd.agentId } : {}),
+          },
+        },
+      ],
+    }));
   }
 
   private handleDebateOpen(cmd: Extract<RpcCommand, { type: "debate.open" }>) {

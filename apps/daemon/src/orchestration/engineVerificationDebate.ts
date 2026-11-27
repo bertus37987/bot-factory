@@ -5,6 +5,7 @@ import {
   type RpcCommand,
   type TaskRecord,
 } from "@bot-factory/shared";
+import type { VisualQaEvidence, VisualQaRunnerHook } from "../phase3/verifier";
 import type { EngineOperations } from "./engineContext";
 
 
@@ -35,12 +36,27 @@ export function handleTaskVerify(ctx: EngineOperations, cmd: Extract<RpcCommand,
     }));
   }
 
-export async function executeTaskVerification(ctx: EngineOperations, projectId: string, taskId: string, checks?: string[]): Promise<void> {
+export async function executeTaskVerification(
+  ctx: EngineOperations,
+  projectId: string,
+  taskId: string,
+  checks?: string[],
+  options?: {
+    visualQa?: VisualQaEvidence | null;
+    visualQaRunner?: VisualQaRunnerHook;
+  },
+): Promise<void> {
     const project = ctx.db.getProject(projectId);
     const task = ctx.db.getTask(taskId);
     if (!project || !task) return;
 
-    const report = await ctx.verifier.verifyTask({ project, task, customChecks: checks });
+    const report = await ctx.verifier.verifyTask({
+      project,
+      task,
+      customChecks: checks,
+      visualQa: options?.visualQa,
+      visualQaRunner: options?.visualQaRunner,
+    });
 
     const updatedTask = ctx.db.runAtomicWrite(() => {
       ctx.db.upsertVerification(report);

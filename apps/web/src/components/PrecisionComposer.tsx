@@ -1,5 +1,5 @@
 import type { GitDiffResponse, ProjectRecord } from "@bot-factory/shared";
-import { AlertTriangle, Box, Clock, FileText, Image as ImageIcon } from "lucide-react";
+import { AlertTriangle, Box, Clock, FileText, Globe, Image as ImageIcon } from "lucide-react";
 import { type JSX, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ComposerAttachment } from "../browser/types";
 import type { ProviderSummary } from "../client/useBotFactory";
@@ -247,8 +247,22 @@ function formatComposerSubmission(text: string, attachments?: ComposerAttachment
         ? `**Doc Comment** (\`${att.filePath}\`)`
         : att.kind === "image_comment"
           ? `**Image Review** (\`${att.filePath}\`)`
-          : `**3D Model Review** (\`${att.filePath}\`)`;
+          : att.kind === "web_comment"
+            ? `**Web Preview Pin** (\`${att.sourceLocation || att.url || att.filePath}\`)`
+            : `**3D Model Review** (\`${att.filePath}\`)`;
     const parts = [heading];
+    if (att.url) {
+      parts.push(`URL: ${att.url}`);
+    }
+    if (att.selector) {
+      parts.push(`Selector: \`${att.selector}\``);
+    }
+    if (att.sourceLocation) {
+      parts.push(`Source: \`${att.sourceLocation}\``);
+    }
+    if (att.whatIfOverrides && Object.keys(att.whatIfOverrides).length > 0) {
+      parts.push(`What-If Overrides: \`${JSON.stringify(att.whatIfOverrides)}\``);
+    }
     if (att.region) {
       parts.push(
         `Region: (${(att.region.x * 100).toFixed(0)}%, ${(att.region.y * 100).toFixed(0)}%, ${(att.region.w * 100).toFixed(0)}% x ${(att.region.h * 100).toFixed(0)}%)`,
@@ -786,17 +800,25 @@ export function PrecisionComposer({
                       <FileText size={13} strokeWidth={1.7} />
                     ) : att.kind === "image_comment" ? (
                       <ImageIcon size={13} strokeWidth={1.7} />
+                    ) : att.kind === "web_comment" ? (
+                      <Globe size={13} strokeWidth={1.7} />
                     ) : (
                       <Box size={13} strokeWidth={1.7} />
                     )}
                   </span>
                 )}
                 <div className="pc-att-copy">
-                  <span className="pc-att-title" title={att.filePath}>
+                  <span
+                    className="pc-att-title"
+                    title={att.sourceLocation || att.url || att.filePath}
+                  >
                     {att.label}
                   </span>
-                  <span className="pc-att-sub" title={att.comment || att.quote || ""}>
-                    {att.comment || att.quote || att.filePath}
+                  <span
+                    className="pc-att-sub"
+                    title={att.comment || att.selector || att.quote || att.url || ""}
+                  >
+                    {att.comment || att.selector || att.quote || att.sourceLocation || att.filePath}
                   </span>
                 </div>
                 <button

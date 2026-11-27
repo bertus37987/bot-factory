@@ -1,15 +1,17 @@
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import type { HubConfig } from "@bot-factory/shared";
+import type { HubConfig, ImageAttachment } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
-import type {
-  AgentRuntime,
-  NormalizedAgentEvent,
-  ReasoningEffort,
-  RuntimeSessionHandle,
-  RuntimeSessionSpec,
-  ToolDefinition,
-  TurnInput,
+import {
+  type AgentRuntime,
+  type NormalizedAgentEvent,
+  type ReasoningEffort,
+  type RuntimeSessionHandle,
+  type RuntimeSessionSpec,
+  type ToolDefinition,
+  type TurnInput,
+  normalizeTurnImages,
+  parseImageDataUrl,
 } from "./types";
 import { expectDefined } from "../utils/assertions";
 
@@ -411,13 +413,6 @@ export function resolveSafeWorktreePath(cwd: string, relPath: string): string {
   return check.absTarget;
 }
 
-function parseDataUrl(dataUrl: string | null | undefined): { mimeType: string; data: string } | null {
-  if (!dataUrl?.startsWith("data:")) return null;
-  const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-  if (!match?.[1] || !match[2]) return null;
-  return { mimeType: match[1], data: match[2] };
-}
-
 function normalizeVector(raw: number[]): number[] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   let normSq = 0;
@@ -576,6 +571,7 @@ export function buildOpenAiMessages(
   history: TurnInput["history"],
   apiUserText: string,
   imageDataUrl?: string | null,
+  images?: ImageAttachment[],
 ): Array<Record<string, unknown>> {
   const messages: Array<Record<string, unknown>> = [{ role: "system", content: frozenSystemPrompt }];
   for (const m of history) {
@@ -587,12 +583,18 @@ export function buildOpenAiMessages(
       messages.push({ role: m.role, content: m.content });
     }
   }
-  const userContent = imageDataUrl
-    ? [
-        { type: "text", text: apiUserText },
-        { type: "image_url", image_url: { url: imageDataUrl } },
-      ]
-    : apiUserText;
+  const normalizedImages = normalizeTurnImages({ imageDataUrl, images });
+  let userContent: string | Array<Record<string, unknown>> = apiUserText;
+  if (normalizedImages.length > 0) {
+    const contentParts: Array<Record<string, unknown>> = [{ type: "text", text: apiUserText }];
+    for (const img of normalizedImages) {
+      if (img.label) {
+        contentParts.push({ type: "text", text: `[Image: ${img.label}]` });
+      }
+      contentParts.push({ type: "image_url", image_url: { url: img.dataUrl } });
+    }
+    userContent = contentParts;
+  }
   messages.push({ role: "user", content: userContent });
   return messages;
 }
@@ -601,6 +603,7 @@ export function buildGeminiContents(
   history: TurnInput["history"],
   apiUserText: string,
   imageDataUrl?: string | null,
+  images?: ImageAttachment[],
 ): Array<{ role: string; parts: Array<Record<string, unknown>> }> {
   const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [];
   const pushTextTurn = (role: "user" | "model", text: string) => {
@@ -630,9 +633,14 @@ export function buildGeminiContents(
   }
 
   const userParts: Array<Record<string, unknown>> = [{ text: apiUserText }];
-  const img = parseDataUrl(imageDataUrl);
-  if (img) {
-    userParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+  for (const att of normalizeTurnImages({ imageDataUrl, images })) {
+    const img = parseImageDataUrl(att.dataUrl, att.mimeType);
+    if (img) {
+      if (att.label) {
+        userParts.push({ text: `[Image: ${att.label}]` });
+      }
+      userParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+    }
   }
   const prev = contents[contents.length - 1];
   if (prev && prev.role === "user") {
@@ -647,6 +655,7 @@ export function buildAnthropicMessages(
   history: TurnInput["history"],
   apiUserText: string,
   imageDataUrl?: string | null,
+  images?: ImageAttachment[],
 ): Array<Record<string, unknown>> {
   const normalized: Array<{ role: "user" | "assistant"; content: string }> = [];
   const pushTextMsg = (role: "user" | "assistant", text: string) => {
@@ -680,26 +689,33 @@ export function buildAnthropicMessages(
     content: m.content,
   }));
 
-  const img = parseDataUrl(imageDataUrl);
+  const imageBlocks: Array<Record<string, unknown>> = [];
+  for (const att of normalizeTurnImages({ imageDataUrl, images })) {
+    const img = parseImageDataUrl(att.dataUrl, att.mimeType);
+    if (img) {
+      if (att.label) {
+        imageBlocks.push({ type: "text", text: `[Image: ${att.label}]` });
+      }
+      imageBlocks.push({ type: "image", source: { type: "base64", media_type: img.mimeType, data: img.data } });
+    }
+  }
   const prev = messages[messages.length - 1];
   if (prev && prev.role === "user") {
     const prevText = typeof prev.content === "string" ? prev.content : "";
-    if (img) {
+    if (imageBlocks.length > 0) {
       prev.content = [
         ...(prevText ? [{ type: "text", text: prevText }] : []),
-        { type: "image", source: { type: "base64", media_type: img.mimeType, data: img.data } },
+        ...imageBlocks,
         { type: "text", text: apiUserText },
       ];
     } else {
       prev.content = prevText ? `${prevText}\n\n${apiUserText}` : apiUserText;
     }
   } else {
-    const currentUserContent = img
-      ? [
-          { type: "image", source: { type: "base64", media_type: img.mimeType, data: img.data } },
-          { type: "text", text: apiUserText },
-        ]
-      : apiUserText;
+    const currentUserContent =
+      imageBlocks.length > 0
+        ? [...imageBlocks, { type: "text", text: apiUserText }]
+        : apiUserText;
     messages.push({ role: "user", content: currentUserContent });
   }
   return messages;
@@ -970,6 +986,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           input.history,
           apiUserText,
           input.imageDataUrl,
+          input.images,
           reasoningEffort,
           input.tools,
           input.onToolCall,
@@ -985,6 +1002,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           input.history,
           apiUserText,
           input.imageDataUrl,
+          input.images,
           reasoningEffort,
           input.tools,
           input.onToolCall,
@@ -1000,6 +1018,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           input.history,
           apiUserText,
           input.imageDataUrl,
+          input.images,
           reasoningEffort,
           input.tools,
           input.onToolCall,
@@ -1144,13 +1163,14 @@ export class NativeHttpRuntime implements AgentRuntime {
     history: TurnInput["history"],
     apiUserText: string,
     imageDataUrl: string | null | undefined,
+    images: ImageAttachment[] | undefined,
     reasoningEffort: ReasoningEffort | undefined,
     tools: ToolDefinition[] | undefined,
     onToolCall: TurnInput["onToolCall"],
     maxToolSteps: number,
     signal: AbortSignal,
   ): AsyncIterable<NormalizedAgentEvent> {
-    const messages = buildOpenAiMessages(frozenSystemPrompt, history, apiUserText, imageDataUrl);
+    const messages = buildOpenAiMessages(frozenSystemPrompt, history, apiUserText, imageDataUrl, images);
 
     const openAiTools =
       tools && tools.length > 0
@@ -1534,13 +1554,14 @@ export class NativeHttpRuntime implements AgentRuntime {
     history: TurnInput["history"],
     apiUserText: string,
     imageDataUrl: string | null | undefined,
+    images: ImageAttachment[] | undefined,
     reasoningEffort: ReasoningEffort | undefined,
     tools: ToolDefinition[] | undefined,
     onToolCall: TurnInput["onToolCall"],
     maxToolSteps: number,
     signal: AbortSignal,
   ): AsyncIterable<NormalizedAgentEvent> {
-    const contents = buildGeminiContents(history, apiUserText, imageDataUrl);
+    const contents = buildGeminiContents(history, apiUserText, imageDataUrl, images);
 
     const geminiTools =
       tools && tools.length > 0
@@ -1809,13 +1830,14 @@ export class NativeHttpRuntime implements AgentRuntime {
     history: TurnInput["history"],
     apiUserText: string,
     imageDataUrl: string | null | undefined,
+    images: ImageAttachment[] | undefined,
     reasoningEffort: ReasoningEffort | undefined,
     tools: ToolDefinition[] | undefined,
     onToolCall: TurnInput["onToolCall"],
     maxToolSteps: number,
     signal: AbortSignal,
   ): AsyncIterable<NormalizedAgentEvent> {
-    const messages = buildAnthropicMessages(history, apiUserText, imageDataUrl);
+    const messages = buildAnthropicMessages(history, apiUserText, imageDataUrl, images);
 
     const anthropicTools =
       tools && tools.length > 0

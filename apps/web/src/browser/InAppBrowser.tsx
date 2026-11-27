@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import type { AnnotationAnchor } from "@bot-factory/shared";
+import { VisualEditDrawer } from "../preview/VisualEditDrawer";
 import { AttachmentDestinations } from "./AttachmentActions";
 import { BrowserChrome } from "./BrowserChrome";
 import { useBrowserShellContext } from "./BrowserWorkspaceShell";
@@ -29,7 +30,6 @@ import type {
   InAppBrowserProps,
   Model3DPreset,
 } from "./types";
-import { WebViewer } from "./WebViewer";
 
 export type { BrowserDockMode, BrowserTab, BrowserTabKind, ComposerAttachment, InAppBrowserProps };
 
@@ -98,6 +98,8 @@ export function InAppBrowser({
   onCloseSidebar,
   onRefreshContext,
   onCreateAnnotation,
+  onSendCommand,
+  onApproveAndMerge,
 }: InAppBrowserProps): JSX.Element {
   const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) ?? null, [tabs, activeTabId]);
   const effectiveProjectId = activeTab?.projectId || project?.id || null;
@@ -188,37 +190,51 @@ export function InAppBrowser({
     );
   }, [annotations, activeTab]);
 
+  const toAnnotationAnchor = useCallback((attachment: ComposerAttachment): AnnotationAnchor => {
+    if (attachment.kind === "doc_comment") {
+      return {
+        kind: "doc",
+        filePath: attachment.filePath,
+        blockId: attachment.id,
+        contentHash: attachment.id,
+        quote: attachment.quote ?? "",
+      };
+    }
+    if (attachment.kind === "image_comment") {
+      return {
+        kind: "image",
+        filePath: attachment.filePath,
+        ...(attachment.region ? { rect: attachment.region } : { pin: { x: 0.5, y: 0.5 } }),
+      };
+    }
+    if (attachment.kind === "web_comment") {
+      return {
+        kind: "web",
+        filePath: attachment.filePath,
+        url: attachment.url ?? attachment.filePath,
+        ...(attachment.region ? { rect: attachment.region } : {}),
+        ...(attachment.selector ? { selector: attachment.selector } : {}),
+        ...(attachment.sourceLocation ? { sourceLocation: attachment.sourceLocation } : {}),
+      };
+    }
+    return {
+      kind: "model_3d",
+      filePath: attachment.filePath,
+      meshName: attachment.label || "Mesh",
+      point: [0, 0, 0],
+      normal: [0, 1, 0],
+      camera: { pos: [0, 2, 5], target: [0, 0, 0], fov: 45 },
+    };
+  }, []);
+
   const handleImportToChat = useCallback(
     (attachment: ComposerAttachment, destinationKey?: string): boolean => {
       if (onImportToChat) {
         return onImportToChat(attachment, destinationKey);
       }
       if (onCreateAnnotation) {
-        const anchor: AnnotationAnchor =
-          attachment.kind === "doc_comment"
-            ? {
-                kind: "doc",
-                filePath: attachment.filePath,
-                blockId: attachment.id,
-                contentHash: attachment.id,
-                quote: attachment.quote ?? "",
-              }
-            : attachment.kind === "image_comment"
-              ? {
-                  kind: "image",
-                  filePath: attachment.filePath,
-                  ...(attachment.region ? { rect: attachment.region } : { pin: { x: 0.5, y: 0.5 } }),
-                }
-              : {
-                  kind: "model_3d",
-                  filePath: attachment.filePath,
-                  meshName: attachment.label || "Mesh",
-                  point: [0, 0, 0],
-                  normal: [0, 1, 0],
-                  camera: { pos: [0, 2, 5], target: [0, 0, 0], fov: 45 },
-                };
         void onCreateAnnotation({
-          anchor,
+          anchor: toAnnotationAnchor(attachment),
           comment: attachment.comment,
           snapshotDataUrl: attachment.thumbnailDataUrl,
           requestFixNow: true,
@@ -227,7 +243,7 @@ export function InAppBrowser({
       }
       return false;
     },
-    [onImportToChat, onCreateAnnotation],
+    [onImportToChat, onCreateAnnotation, toAnnotationAnchor],
   );
 
   const handleArtifactSaved = useCallback(
@@ -409,7 +425,20 @@ export function InAppBrowser({
 
         {activeTab?.kind === "diff" && <DiffViewer gitDiff={gitDiff} onRefreshDiff={onRefreshContext} />}
 
-        {activeTab?.kind === "web" && <WebViewer key={`${activeTab.id}:${reloadNonce}`} url={activeTab.target} />}
+        {activeTab?.kind === "web" && (
+          <VisualEditDrawer
+            key={`${activeTab.id}:${reloadNonce}`}
+            projectId={effectiveProjectId}
+            project={project}
+            url={activeTab.target}
+            annotations={annotations}
+            activeAgentId={activeAgentId}
+            onImportToChat={handleImportToChat}
+            onCreateAnnotation={onCreateAnnotation}
+            onSendCommand={onSendCommand}
+            onApproveAndMerge={onApproveAndMerge}
+          />
+        )}
 
         {activeTab && !effectiveProjectId && activeTab.kind !== "diff" && activeTab.kind !== "web" && (
           <div
