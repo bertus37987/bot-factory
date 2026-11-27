@@ -6,14 +6,15 @@ import {
   type AutonomyLevel,
   type DebateMessageRecord,
   type DebateRecord,
+  type DecisionSecondOpinion,
   type HubConfig,
   type PermissionRequestRecord,
   type ProjectRecord,
   type QuietStatusProjection,
   type ReasoningEffort,
   type RpcCommand,
-  type SelfModProposalRecord,
   type SubscriptionTopic,
+  type SelfModProposalRecord,
   type TaskRecord,
   type TeamGoalRecord,
   type TimelineItem,
@@ -21,7 +22,11 @@ import {
 } from "@bot-factory/shared";
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
+import { CostLedgerService } from "../cost/costLedgerService";
 import type { StateDatabase } from "../db/database";
+import { EscalationService } from "../escalations/escalationService";
+import { captureCheckpoint } from "../git/worktrees";
+import { DaemonKernel } from "../kernel";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { loadActivePluginBlocks, SelfModManager } from "../phase3/selfMod";
 import { IndependentVerifier } from "../phase3/verifier";
@@ -30,82 +35,93 @@ import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, RuntimeSessionHandle } from "../runtimes/types";
+import { SchedulerService } from "../scheduler/schedulerService";
 import { AutonomyLoop } from "./autonomyLoop";
-import type { EngineOperations } from "./engineContext";
-import {
-  executePeerTask as executePeerTaskImpl,
-  runAgentTurn as runAgentTurnImpl,
-} from "./engineTurnExecution";
-import { registerOutboxHandlers as registerOutboxHandlersImpl } from "./engineOutbox";
-import {
-  handleChatSend as handleChatSendImpl,
-  handleProjectCreate as handleProjectCreateImpl,
-  findIdlePeerForRoute as findIdlePeerForRouteImpl,
-  handleBotSpawn as handleBotSpawnImpl,
-  handleBotControl as handleBotControlImpl,
-} from "./engineProjectBotCommands";
-import {
-  handleSteerSubmit as handleSteerSubmitImpl,
-  handleTaskCreate as handleTaskCreateImpl,
-  handleTaskDispatch as handleTaskDispatchImpl,
-  handleResolveUnknownAdmission as handleResolveUnknownAdmissionImpl,
-} from "./engineTaskSteerCommands";
 import {
   handleAnnotationCreate as handleAnnotationCreateImpl,
   handleAnnotationResolve as handleAnnotationResolveImpl,
 } from "./engineAnnotationCommands";
-import { handleMcpToolCall as handleMcpToolCallImpl } from "./engineMcpTools";
 import {
-  handleTaskVerify as handleTaskVerifyImpl,
-  executeTaskVerification as executeTaskVerificationImpl,
-  handleDebateOpen as handleDebateOpenImpl,
-  handleDebatePost as handleDebatePostImpl,
-  executeDebatePmEscalation as executeDebatePmEscalationImpl,
-  handleDebateResolve as handleDebateResolveImpl,
-} from "./engineVerificationDebate";
-import {
-  handleSelfModPropose as handleSelfModProposeImpl,
-  handleSelfModVerify as handleSelfModVerifyImpl,
-  executeSelfModVerification as executeSelfModVerificationImpl,
-  reloadLiveConfigFromDisk as reloadLiveConfigFromDiskImpl,
-  handleSelfModPromote as handleSelfModPromoteImpl,
-  handleSelfModRollback as handleSelfModRollbackImpl,
-} from "./engineSelfModCommands";
-import {
-  handlePermissionRespond as handlePermissionRespondImpl,
+  handleBotMessage as handleBotMessageImpl,
   handleBotResume as handleBotResumeImpl,
   handleBotUpdateModel as handleBotUpdateModelImpl,
-  handleBotMessage as handleBotMessageImpl,
+  handlePermissionRespond as handlePermissionRespondImpl,
 } from "./engineBotRuntimeCommands";
 import {
   handleConfigUpdate as handleConfigUpdateImpl,
-  handleRoutingSetOverride as handleRoutingSetOverrideImpl,
   handleMemoryL1Get as handleMemoryL1GetImpl,
   handleMemoryL1Update as handleMemoryL1UpdateImpl,
+  handleRoutingSetOverride as handleRoutingSetOverrideImpl,
 } from "./engineConfigMemoryCommands";
+import type { EngineOperations } from "./engineContext";
 import {
   cleanupUnusedWorktreeOnHardStop as cleanupUnusedWorktreeOnHardStopImpl,
+  executeCheckpointRollback as executeCheckpointRollbackImpl,
+  executeTaskMerge as executeTaskMergeImpl,
   handleCheckpointList as handleCheckpointListImpl,
   handleCheckpointRollback as handleCheckpointRollbackImpl,
-  executeCheckpointRollback as executeCheckpointRollbackImpl,
-  handleTaskMerge as handleTaskMergeImpl,
-  executeTaskMerge as executeTaskMergeImpl,
-  handleProjectArchive as handleProjectArchiveImpl,
   handleInboxDismiss as handleInboxDismissImpl,
+  handleProjectArchive as handleProjectArchiveImpl,
+  handleTaskMerge as handleTaskMergeImpl,
 } from "./engineGitOperations";
+import { handleMcpToolCall as handleMcpToolCallImpl } from "./engineMcpTools";
+import { registerOutboxHandlers as registerOutboxHandlersImpl } from "./engineOutbox";
+import {
+  findIdlePeerForRoute as findIdlePeerForRouteImpl,
+  handleBotControl as handleBotControlImpl,
+  handleBotSpawn as handleBotSpawnImpl,
+  handleChatSend as handleChatSendImpl,
+  handleProjectCreate as handleProjectCreateImpl,
+} from "./engineProjectBotCommands";
 import {
   buildConciseProjectSummary as buildConciseProjectSummaryImpl,
-  getScrubbedConfigSnapshot as getScrubbedConfigSnapshotImpl,
-  getQuietStatusProjection as getQuietStatusProjectionImpl,
+  getBotTimelineSnapshot as getBotTimelineSnapshotImpl,
   getGlobalSnapshot as getGlobalSnapshotImpl,
   getMetaChatSnapshot as getMetaChatSnapshotImpl,
   getProjectBoardSnapshot as getProjectBoardSnapshotImpl,
-  getProjectPreviewsSnapshot as getProjectPreviewsSnapshotImpl,
   getProjectDebatesSnapshot as getProjectDebatesSnapshotImpl,
+  getProjectPreviewsSnapshot as getProjectPreviewsSnapshotImpl,
+  getQuietStatusProjection as getQuietStatusProjectionImpl,
+  getScrubbedConfigSnapshot as getScrubbedConfigSnapshotImpl,
   getSelfModSnapshot as getSelfModSnapshotImpl,
-  getBotTimelineSnapshot as getBotTimelineSnapshotImpl,
 } from "./engineProjections";
+import {
+  handleSelfModPromote as handleSelfModPromoteImpl,
+  handleSelfModPropose as handleSelfModProposeImpl,
+  handleSelfModRollback as handleSelfModRollbackImpl,
+  handleSelfModVerify as handleSelfModVerifyImpl,
+  executeSelfModVerification as executeSelfModVerificationImpl,
+  reloadLiveConfigFromDisk as reloadLiveConfigFromDiskImpl,
+} from "./engineSelfModCommands";
+import {
+  handleResolveUnknownAdmission as handleResolveUnknownAdmissionImpl,
+  handleSteerSubmit as handleSteerSubmitImpl,
+  handleTaskCreate as handleTaskCreateImpl,
+  handleTaskDispatch as handleTaskDispatchImpl,
+} from "./engineTaskSteerCommands";
+import {
+  executeQuickRun as executeQuickRunImpl,
+  handleCrewCreate as handleCrewCreateImpl,
+  handleCrewList as handleCrewListImpl,
+  handleMissionBlueprintSpawn as handleMissionBlueprintSpawnImpl,
+  handleMissionQuickRun as handleMissionQuickRunImpl,
+  handleProfileCreate as handleProfileCreateImpl,
+  handleProfileList as handleProfileListImpl,
+} from "./engineTeamBlueprintCommands";
+import {
+  executePeerTask as executePeerTaskImpl,
+  runAgentTurn as runAgentTurnImpl,
+} from "./engineTurnExecution";
+import {
+  executeDebatePmEscalation as executeDebatePmEscalationImpl,
+  executeTaskVerification as executeTaskVerificationImpl,
+  handleDebateOpen as handleDebateOpenImpl,
+  handleDebatePost as handleDebatePostImpl,
+  handleDebateResolve as handleDebateResolveImpl,
+  handleTaskVerify as handleTaskVerifyImpl,
+} from "./engineVerificationDebate";
 import { SubagentManager } from "./subagentManager";
+import { TaskLeaseManager } from "./taskLeaseManager";
 
 export class OrchestrationEngine {
   public readonly metaAgentId = "agent_meta_orchestrator";
@@ -114,12 +130,19 @@ export class OrchestrationEngine {
   private readonly agentTurnPrefs = new Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>();
   private readonly agentControlGen = new Map<string, number>();
   private readonly activeAgentTurns = new Map<string, number>();
+  private readonly activeAgentEffectIds = new Map<string, string>();
+  private readonly kernel: DaemonKernel<EngineOperations>;
+  private readonly costLedgerService: CostLedgerService;
+  private readonly escalationService: EscalationService;
+  private readonly schedulerService: SchedulerService;
+  private readonly taskLeaseManager: TaskLeaseManager;
   private readonly verifier: IndependentVerifier;
   private readonly selfMod: SelfModManager;
   private readonly subagentManager: SubagentManager;
   private readonly autonomyLoop: AutonomyLoop;
   private readonly ops: EngineOperations;
   private boundPort: number | null = null;
+  private shuttingDown = false;
 
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
@@ -132,6 +155,126 @@ export class OrchestrationEngine {
     private readonly scrubber: SecretScrubber,
     private readonly cliRuntime?: CliStreamRuntime,
   ) {
+    this.kernel = new DaemonKernel<EngineOperations>("bot-factory-engine");
+    this.kernel.provide("db", db);
+    this.kernel.provide("core", core);
+    this.kernel.provide("runtimeCfg", runtimeCfg);
+
+    this.costLedgerService = new CostLedgerService(this.kernel.ctx.fork("costLedger", "pending"), {
+      db,
+      core,
+      getConfig: () => this.runtimeCfg.config,
+      onBudgetBreach: ({ entry, scope }) => {
+        if (!entry.agentId) return;
+        const ag = this.db.getAgent(entry.agentId);
+        if (!ag || ag.status === "stopped" || ag.status === "paused") return;
+        this.agentControlGen.set(ag.id, (this.agentControlGen.get(ag.id) ?? 0) + 1);
+        this.core.commitCommand(newId("cmd"), "budget.auto_abort", () => ({
+          result: { agentId: ag.id, aborted: true, scope },
+          applyProjections: () => {
+            this.db.updateAgentStatus(ag.id, "paused", {
+              lastSummary: `Paused: budget breach (${scope.scopeType}:${scope.scopeId})`,
+            });
+            this.db.addInboxNotice(
+              "action",
+              `${ag.name} paused due to budget breach (${scope.scopeType}:${scope.scopeId})`,
+              { projectId: entry.projectId ?? undefined, agentId: ag.id },
+            );
+          },
+          events: [
+            { topic: `bot:${ag.id}:timeline`, eventType: "agent.status", payload: { agentId: ag.id, status: "paused" } },
+            { topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() },
+          ],
+          effects: [{ effectType: "bot.abort", payload: { agentId: ag.id, mode: "pause" } }],
+        }));
+      },
+    });
+
+    this.escalationService = new EscalationService(this.kernel.ctx.fork("escalations", "pending"), {
+      db,
+      core,
+      acpRuntime,
+      channels: this.kernel.escalations,
+      captureCheckpoint: async ({ agentId, cwd }) => {
+        const nextTurn = this.db.incrementAgentTurnCounter(agentId);
+        return await captureCheckpoint(this.db, { agentId, cwd, turnNum: nextTurn });
+      },
+      closeSubprocessForAgent: async (agentId) => {
+        const ag = this.db.getAgent(agentId);
+        if (ag) {
+          await this.abortAndCloseAgentSession(ag, "pause");
+        }
+      },
+      onCheckpointPark: () => {
+        this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+      },
+    });
+
+    this.schedulerService = new SchedulerService(this.kernel.ctx.fork("scheduler", "pending"), {
+      db,
+      core,
+      onTriggerRun: async (schedule, run) => {
+        this.core.commitCommand(newId("cmd"), "schedule.enqueue_dispatch", () => ({
+          result: { queued: true, scheduleId: schedule.id, runId: run.id },
+          applyProjections: () => {},
+          events: [],
+          effects: [
+            {
+              effectType: "schedule.dispatch",
+              payload: {
+                scheduleId: schedule.id,
+                runId: run.id,
+                projectId: schedule.projectId,
+                ...(schedule.crewId ? { crewId: schedule.crewId } : {}),
+                ...(schedule.blueprintId ? { blueprintId: schedule.blueprintId } : {}),
+                promptTemplate: schedule.promptTemplate,
+                ...(schedule.budgetUsd !== null && schedule.budgetUsd !== undefined ? { budgetUsd: schedule.budgetUsd } : {}),
+              },
+            },
+          ],
+        }));
+        return { missionId: null };
+      },
+      onCancelPreviousRun: async (schedule, activeRuns) => {
+        for (const activeRun of activeRuns) {
+          if (!activeRun.missionId) continue;
+          const agents = this.db
+            .listAgents(schedule.projectId)
+            .filter((a) => a.missionId === activeRun.missionId && a.status === "working");
+          for (const ag of agents) {
+            await this.abortAndCloseAgentSession(ag, "pause");
+          }
+        }
+      },
+    });
+
+    this.taskLeaseManager = new TaskLeaseManager(this.kernel.ctx.fork("taskLeaseManager", "pending"), {
+      db,
+      core,
+      getConfig: () => this.runtimeCfg.config,
+      onLeaseExpiredAbort: async (task) => {
+        if (!task.assignedAgentId) return;
+        const ag = this.db.getAgent(task.assignedAgentId);
+        if (ag) {
+          await this.abortAndCloseAgentSession(ag, "pause");
+        }
+      },
+      onTaskRequeued: (task) => {
+        this.autonomyLoop.dispatchUnblockedTasks(task.projectId);
+      },
+      onMissionFailed: (missionId, _task, reason) => {
+        this.db.runAtomicWrite(() => {
+          this.db.addInboxNotice("action", `Mission ${missionId} failed: ${reason}`);
+        });
+      },
+    });
+
+    this.kernel
+      .register(this.costLedgerService)
+      .register(this.escalationService)
+      .register(this.schedulerService)
+      .register(this.taskLeaseManager);
+
     this.verifier = new IndependentVerifier(runtimeCfg, db, router, nativeRuntime, acpRuntime, scrubber, cliRuntime);
     this.selfMod = new SelfModManager(runtimeCfg, scrubber);
     this.subagentManager = new SubagentManager(runtimeCfg, db, core, memory, router, scrubber, {
@@ -206,6 +349,11 @@ export class OrchestrationEngine {
       runtimeCfg: this.runtimeCfg,
       db: this.db,
       core: this.core,
+      kernel: this.kernel,
+      costLedgerService: this.costLedgerService,
+      escalationService: this.escalationService,
+      schedulerService: this.schedulerService,
+      taskLeaseManager: this.taskLeaseManager,
       memory: this.memory,
       router: this.router,
       nativeRuntime: this.nativeRuntime,
@@ -220,6 +368,7 @@ export class OrchestrationEngine {
       sessionHandles: this.sessionHandles,
       agentTurnPrefs: this.agentTurnPrefs,
       agentControlGen: this.agentControlGen,
+      activeAgentEffectIds: this.activeAgentEffectIds,
       getBoundPort: () => this.boundPort,
       getDaemonUrl: () => this.getDaemonUrl(),
       mintMcpToken: (projectId, agentId, sessionId) => this.mintMcpToken(projectId, agentId, sessionId),
@@ -246,12 +395,16 @@ export class OrchestrationEngine {
       executeCheckpointRollback: (projectId, agentId, currentCwd, checkpointId) =>
         this.executeCheckpointRollback(projectId, agentId, currentCwd, checkpointId),
       executeTaskMerge: (params) => this.executeTaskMerge(params),
+      executeQuickRun: (params) => executeQuickRunImpl(this.ops, params),
+      executeScheduleDispatch: (params) => this.executeScheduleDispatch(params),
+      executeEscalationSecondOpinion: (params) => this.executeEscalationSecondOpinion(params),
       handleBotSpawn: (cmd) => this.handleBotSpawn(cmd),
       handleDebatePost: (cmd) => this.handleDebatePost(cmd),
       findIdlePeerForRoute: (projectId, intent, route) => this.findIdlePeerForRoute(projectId, intent, route),
       reloadConfig: (newConfig) => this.reloadConfig(newConfig),
       reloadLiveConfigFromDisk: () => this.reloadLiveConfigFromDisk(),
     };
+    this.acpRuntime.setPermissionGrantChecker?.(this.escalationService.createPermissionGrantChecker());
     this.acpRuntime.setOnSessionExit?.((sessionId) => {
       this.handleAcpSessionExit(sessionId);
     });
@@ -260,6 +413,36 @@ export class OrchestrationEngine {
     });
     this.ensureMetaOrchestrator();
     this.registerOutboxHandlers();
+  }
+
+  public getKernel(): DaemonKernel<EngineOperations> {
+    return this.kernel;
+  }
+
+  public getCostLedgerService(): CostLedgerService {
+    return this.costLedgerService;
+  }
+
+  public getEscalationService(): EscalationService {
+    return this.escalationService;
+  }
+
+  public getSchedulerService(): SchedulerService {
+    return this.schedulerService;
+  }
+
+  public getTaskLeaseManager(): TaskLeaseManager {
+    return this.taskLeaseManager;
+  }
+
+  public async startKernel(): Promise<void> {
+    if (this.shuttingDown) return;
+    try {
+      await this.kernel.startAll();
+    } catch (err) {
+      if (this.shuttingDown) return;
+      throw err;
+    }
   }
 
   public getAutonomyLoop(): AutonomyLoop {
@@ -377,14 +560,19 @@ export class OrchestrationEngine {
   }
 
   public shutdownSync(): void {
+    this.shuttingDown = true;
+    this.kernel.shutdownSync();
     this.acpRuntime.shutdownAllSync();
     this.nativeRuntime.shutdownAllSync();
     this.cliRuntime?.shutdownAllSync();
     this.sessionHandles.clear();
     this.mcpTokens.clear();
+    this.activeAgentEffectIds.clear();
   }
 
   public async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    await this.kernel.stopAll();
     await Promise.all([
       this.acpRuntime.shutdownAll(),
       this.nativeRuntime.shutdownAll(),
@@ -392,18 +580,21 @@ export class OrchestrationEngine {
     ]);
     this.sessionHandles.clear();
     this.mcpTokens.clear();
+    this.activeAgentEffectIds.clear();
   }
 
   private getMetaPromptSpec(): { identity: string; toolsBrief: string } {
     return {
       identity:
-        "You are the Bot-Factory Meta-Orchestrator (Main Managing Agent). You keep the human's main Chat-Tab calm, concise, and strategic while directly managing projects, runtime configuration, bots, task boards, and Team Lead delegations.",
+        "You are the Bot-Factory Meta-Orchestrator (Main Managing Agent). You keep the human's main Chat-Tab calm, concise, and strategic while directly managing projects, runtime configuration, bots, task boards, schedules, quick runs, crew blueprints, and Team Lead delegations.",
       toolsBrief: [
         "Direct management tools available to you:",
         "- Projects: `bf_projects_list`, `bf_project_create` (provision projects under ~/bot-factory/projects/<slug>/ with optional externalRepoPath & verifyChecks).",
+        "- Read-Only Repo & Artifacts: `bf_repo_tree`, `bf_repo_read`, `bf_repo_diff` (strictly read-only), `bf_artifact_write` (strictly confined to `plans/`, `artifacts/`, `handoffs/`).",
         "- Config & Routing: `bf_config_get` (inspect scrubbed providers, models, routing defaults, hub host/port, memory & guardrails), `bf_config_update` (hot-reload config patches and per-project routing overrides).",
         "- Bots: `bf_bot_spawn` (spawn project, peer, sidekick, or verifier bots), `bf_bot_update_model` (switch a bot's provider & model), `bf_bot_message` (send a direct orchestrator message to any project bot).",
-        "- Tasks & Teams: `bf_task_list` (inspect project tasks, assignees & DAG dependencies), `bf_task_create`, `bf_task_update` (status/spec/priority/assignee), `bf_task_dispatch` (dispatch ready tasks), `bf_team_delegate` (delegate high-level goals to the Team Lead), `bf_team_status` (inspect teams, tasks, goals, verifications, and open debates).",
+        "- Tasks, Crews & Missions: `bf_task_list`, `bf_task_create`, `bf_task_update`, `bf_task_dispatch`, `bf_team_delegate`, `bf_team_status`, `bf_quick_run` (single-bot isolated quick run + blind verification), `bf_blueprint_spawn` (4-tier crew DAG mission).",
+        "- Schedules: `bf_schedule_create`, `bf_schedule_list`, `bf_schedule_pause`, `bf_schedule_delete`.",
         "- Memory: `bf_memory_search`, `bf_memory_remember`, `bf_memory_update_l1`, `bf_memory_forget`.",
         "Use these tools directly when asked rather than claiming you cannot inspect or update config, bots, or tasks.",
       ].join("\n"),
@@ -460,7 +651,7 @@ export class OrchestrationEngine {
     if (existing) {
       if (existing.activeSessionId) {
         const sess = this.db.getSession(existing.activeSessionId);
-        if (sess && !sess.systemPrompt.includes("bf_config_get")) {
+        if (sess && (!sess.systemPrompt.includes("bf_config_get") || !sess.systemPrompt.includes("bf_quick_run"))) {
           const metaSpec = this.getMetaPromptSpec();
           const rebuilt = this.memory.buildFrozenSystemPrompt({
             identity: metaSpec.identity,
@@ -558,8 +749,8 @@ export class OrchestrationEngine {
 
   private handleAcpPermissionRequested(req: PendingAcpPermissionRecord): void {
     const record = this.toPermissionRequestRecord(req);
+    const agent = this.db.getAgent(req.agentId);
     this.db.runAtomicWrite(() => {
-      const agent = this.db.getAgent(req.agentId);
       if (agent && agent.status !== "paused" && agent.status !== "stopped") {
         this.db.updateAgentStatus(agent.id, "requires_action", {
           lastSummary: `Awaiting permission: ${record.title.slice(0, 60)}`,
@@ -573,6 +764,12 @@ export class OrchestrationEngine {
     });
     this.core.emitDirectEvent(`bot:${req.agentId}:timeline`, "permission.requested", record);
     this.core.emitDirectEvent("global:status", "permission.requested", record);
+    void this.escalationService.requestPermissionEscalation(req, {
+      projectId: agent?.projectId ?? null,
+      missionId: agent?.missionId ?? null,
+      cwd: agent?.worktreePath ?? null,
+      effectId: this.activeAgentEffectIds.get(req.agentId),
+    });
     this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
   }
 
@@ -693,10 +890,371 @@ export class OrchestrationEngine {
         return this.handleCheckpointRollback(cmd);
       case "inbox.dismiss":
         return this.handleInboxDismiss(cmd);
+      case "budget.set":
+        return this.costLedgerService.handleBudgetSet(cmd);
+      case "budget.kill_switch":
+        return this.costLedgerService.handleBudgetKillSwitch(cmd);
+      case "budget.summary":
+        return this.costLedgerService.handleBudgetSummary(cmd);
+      case "escalation.respond":
+        return this.handleEscalationRespond(cmd);
+      case "escalation.second_opinion":
+        return this.handleEscalationSecondOpinion(cmd);
+      case "schedule.create":
+        return this.schedulerService.handleScheduleCreate(cmd);
+      case "schedule.update":
+        return this.schedulerService.handleScheduleUpdate(cmd);
+      case "schedule.pause":
+        return this.schedulerService.handleSchedulePause(cmd);
+      case "schedule.delete":
+        return this.schedulerService.handleScheduleDelete(cmd);
+      case "schedule.trigger_now":
+        return this.handleScheduleTriggerNow(cmd);
+      case "profile.create":
+        return handleProfileCreateImpl(this.ops, cmd);
+      case "profile.list":
+        return handleProfileListImpl(this.ops, cmd);
+      case "crew.create":
+        return handleCrewCreateImpl(this.ops, cmd);
+      case "crew.list":
+        return handleCrewListImpl(this.ops, cmd);
+      case "mission.quick_run":
+        return handleMissionQuickRunImpl(this.ops, cmd);
+      case "mission.blueprint_spawn":
+        return handleMissionBlueprintSpawnImpl(this.ops, cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
       }
+    }
+  }
+
+  private handleEscalationRespond(cmd: Extract<RpcCommand, { type: "escalation.respond" }>) {
+    const res = this.escalationService.handleEscalationRespond(cmd);
+
+    if (res.escalation.kind === "permission" && res.resumedMode === "live_wait" && res.escalation.agentId) {
+      const ag = this.db.getAgent(res.escalation.agentId);
+      if (ag && ag.status === "requires_action") {
+        this.db.runAtomicWrite(() => {
+          this.db.updateAgentStatus(ag.id, "working", {
+            lastSummary: `Permission ${cmd.decision}: ${res.escalation.title.slice(0, 50)}`,
+          });
+        });
+      }
+      const resolvedEvent = {
+        permissionId: res.escalation.id,
+        id: res.escalation.id,
+        agentId: res.escalation.agentId,
+        sessionId: res.escalation.sessionId ?? null,
+        decision: cmd.decision,
+        status: cmd.decision === "deny" ? ("denied" as const) : ("allowed" as const),
+        resolvedAt: Date.now(),
+      };
+      this.core.emitDirectEvent("global:status", "permission.resolved", resolvedEvent);
+      this.core.emitDirectEvent(`bot:${res.escalation.agentId}:timeline`, "permission.resolved", resolvedEvent);
+      this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+    }
+
+    if (res.resumedMode === "checkpoint_park" && res.resumeInfo) {
+      const info = res.resumeInfo;
+      if (info.agentId) {
+        const ag = this.db.getAgent(info.agentId);
+        if (ag && ag.status === "requires_action") {
+          this.db.runAtomicWrite(() => {
+            this.db.updateAgentStatus(ag.id, "idle", { lastSummary: "Resuming from Checkpoint-Park" });
+          });
+        }
+      }
+      try {
+        this.handleTaskDispatch({
+          commandId: newId("cmd"),
+          type: "task.dispatch",
+          projectId: info.projectId,
+          taskId: info.taskId,
+          agentId: info.agentId ?? undefined,
+          autonomous: Boolean(info.missionId),
+        });
+      } catch {
+        this.autonomyLoop.dispatchUnblockedTasks(info.projectId, info.missionId ?? undefined);
+      }
+    }
+
+    if (res.escalation.kind === "merge_approval" && res.escalation.taskId && res.escalation.projectId) {
+      const norm = cmd.decision.trim().toLowerCase();
+      if (norm === "approve_merge" || norm === "approve" || norm === "merge") {
+        const task = this.db.getTask(res.escalation.taskId);
+        if (task && task.status === "verified") {
+          try {
+            this.handleTaskMerge({
+              commandId: newId("cmd"),
+              type: "task.merge",
+              projectId: res.escalation.projectId,
+              taskId: res.escalation.taskId,
+              strategy: "squash",
+            });
+          } catch {
+            // Merge preconditions may require manual action if branch missing
+          }
+        }
+      } else if (norm === "reject_merge" || norm === "reject" || norm === "deny") {
+        const task = this.db.getTask(res.escalation.taskId);
+        if (task && task.status !== "merged") {
+          this.db.runAtomicWrite(() => {
+            this.db.upsertTask({ ...task, status: "blocked", updatedAt: Date.now() });
+            this.db.addInboxNotice("warn", `Merge rejected for '${task.title}'`, {
+              projectId: task.projectId,
+              agentId: res.escalation.agentId ?? undefined,
+            });
+          });
+          this.core.emitDirectEvent(`project:${task.projectId}:board`, "task.updated", this.db.getTask(task.id));
+          this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+        }
+      }
+    }
+
+    return res;
+  }
+
+  private handleEscalationSecondOpinion(cmd: Extract<RpcCommand, { type: "escalation.second_opinion" }>) {
+    const esc = this.db.getEscalation(cmd.escalationId);
+    if (!esc) {
+      throw new Error(`escalation_not_found:${cmd.escalationId}`);
+    }
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { escalationId: esc.id, queued: true },
+      applyProjections: () => {},
+      events: [],
+      effects: [
+        {
+          effectType: "escalation.second_opinion.run",
+          payload: {
+            escalationId: esc.id,
+            ...(cmd.provider ? { provider: cmd.provider } : {}),
+            ...(cmd.model ? { model: cmd.model } : {}),
+          },
+        },
+      ],
+    }));
+  }
+
+  private async executeEscalationSecondOpinion(params: {
+    escalationId: string;
+    provider?: string;
+    model?: string;
+  }): Promise<void> {
+    const esc = this.db.getEscalation(params.escalationId);
+    if (!esc) return;
+
+    const origAgent = esc.agentId ? this.db.getAgent(esc.agentId) : null;
+    const project = esc.projectId ? this.db.getProject(esc.projectId) : null;
+    const route =
+      params.provider && params.model
+        ? this.router.resolveTarget({ provider: params.provider, model: params.model })
+        : this.router.resolveIntent("verifier_default", {
+            projectOverrides: project?.routingOverrides,
+            excludeProvider: origAgent?.provider,
+          });
+
+    await this.escalationService.requestSecondOpinion(params.escalationId, async ({ escalation, blindReport }) => {
+      const fallbackOption = blindReport.options[0]?.id ?? "deny";
+      if (process.env.BOT_FACTORY_OFFLINE_MOCK === "1") {
+        const lowestRisk =
+          blindReport.options.find((o) => o.riskTier === "low") ?? blindReport.options[0];
+        return {
+          provider: route.provider,
+          model: route.model,
+          preferredOptionId: lowestRisk?.id ?? fallbackOption,
+          critique: `Cross-family blind review (${route.provider}/${route.model}) evaluated ${blindReport.options.length} option(s) over ${blindReport.evidence.length} evidence item(s).`,
+          blindSpots: blindReport.assumptions.filter((a) => !a.verified).map((a) => `Unverified assumption: ${a.statement}`),
+          createdAt: Date.now(),
+        };
+      }
+
+      const runtime = this.getRuntime(route.runtimeKind);
+      const verAgentId = newId("ver");
+      const verSessionId = newId("ses");
+      const systemPrompt = [
+        "You are an independent blind second-opinion evaluator. You receive only evidence, options, steelman arguments, and assumptions — never the prior recommendation.",
+        'Reply with raw JSON: {"preferredOptionId":"<option_id>","critique":"<concise critique>","blindSpots":["<blind spot>"]}',
+      ].join("\n\n");
+      const userText = JSON.stringify(
+        {
+          title: escalation.title,
+          summary: escalation.summary,
+          kind: escalation.kind,
+          riskTier: escalation.riskTier,
+          evidence: blindReport.evidence,
+          options: blindReport.options,
+          steelman: blindReport.steelman,
+          assumptions: blindReport.assumptions,
+        },
+        null,
+        2,
+      );
+
+      let handle: RuntimeSessionHandle | null = null;
+      let finalText = "";
+      try {
+        handle = await runtime.startSession({
+          agentId: verAgentId,
+          sessionId: verSessionId,
+          provider: route.provider,
+          model: route.model,
+          cwd: project?.rootPath ?? this.runtimeCfg.rootDir,
+          systemPrompt,
+          autonomyLevel: "spec",
+        });
+        for await (const evt of runtime.sendTurn(handle, { history: [], userText, maxToolSteps: 0 })) {
+          if (evt.type === "done") {
+            finalText = evt.finalText;
+          } else if (evt.type === "usage") {
+            this.costLedgerService.recordTurnUsage({
+              provider: route.provider,
+              model: route.model,
+              runtimeKind: route.runtimeKind,
+              projectId: escalation.projectId ?? null,
+              missionId: escalation.missionId ?? null,
+              taskId: escalation.taskId ?? null,
+              agentId: verAgentId,
+              sessionId: verSessionId,
+              tokenIn: evt.tokenIn,
+              tokenOut: evt.tokenOut,
+              cacheReadTokens: evt.cacheReadTokens,
+              cacheWriteTokens: evt.cacheWriteTokens,
+              reportedCostUsd: evt.reportedCostUsd,
+            });
+          }
+        }
+      } catch {
+        // Fall through to structured fallback
+      } finally {
+        if (handle) {
+          await runtime.closeSession(handle).catch(() => {});
+        }
+      }
+
+      const validOptionIds = new Set(blindReport.options.map((o) => o.id));
+      let preferredOptionId = fallbackOption;
+      let critique = this.scrubber.scrub(finalText.trim()) || "Independent second-opinion evaluation completed.";
+      let blindSpots: string[] = [];
+
+      const jsonMatch = /\{[\s\S]*\}/.exec(finalText);
+      if (jsonMatch) {
+        try {
+          const parsed = JSON.parse(jsonMatch[0]) as {
+            preferredOptionId?: unknown;
+            critique?: unknown;
+            blindSpots?: unknown;
+          };
+          if (typeof parsed.preferredOptionId === "string" && validOptionIds.has(parsed.preferredOptionId)) {
+            preferredOptionId = parsed.preferredOptionId;
+          }
+          if (typeof parsed.critique === "string" && parsed.critique.trim()) {
+            critique = this.scrubber.scrub(parsed.critique.trim());
+          }
+          if (Array.isArray(parsed.blindSpots)) {
+            blindSpots = parsed.blindSpots.map((b) => this.scrubber.scrub(String(b))).filter(Boolean);
+          }
+        } catch {
+          // Use prose fallback
+        }
+      }
+
+      const out: DecisionSecondOpinion = {
+        provider: route.provider,
+        model: route.model,
+        preferredOptionId,
+        critique,
+        blindSpots,
+        createdAt: Date.now(),
+      };
+      return out;
+    });
+  }
+
+  private handleScheduleTriggerNow(cmd: Extract<RpcCommand, { type: "schedule.trigger_now" }>) {
+    const sched = this.db.getSchedule(cmd.scheduleId);
+    if (!sched) throw new Error(`schedule_not_found:${cmd.scheduleId}`);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { schedule: sched, queued: true },
+      applyProjections: () => {},
+      events: [],
+      effects: [
+        {
+          effectType: "schedule.trigger_now.run",
+          payload: { scheduleId: sched.id, commandId: cmd.commandId },
+        },
+      ],
+    }));
+  }
+
+  private async executeScheduleDispatch(params: {
+    scheduleId: string;
+    runId: string;
+    projectId: string;
+    crewId?: string | null;
+    blueprintId?: string | null;
+    promptTemplate: string;
+    budgetUsd?: number | null;
+  }): Promise<void> {
+    const now = Date.now();
+    try {
+      let missionId: string | null = null;
+      const blueprint = params.blueprintId ? this.db.getTeamBlueprint(params.blueprintId) : null;
+
+      if (blueprint && blueprint.tasks.length > 0) {
+        const res = handleMissionBlueprintSpawnImpl(this.ops, {
+          commandId: newId("cmd"),
+          type: "mission.blueprint_spawn",
+          projectId: params.projectId,
+          blueprintId: blueprint.id,
+          crewId: params.crewId ?? blueprint.crewId ?? undefined,
+          goal: params.promptTemplate,
+          budgetUsd: params.budgetUsd ?? undefined,
+        }) as { goalId: string };
+        missionId = res.goalId;
+      } else {
+        const res = handleMissionQuickRunImpl(this.ops, {
+          commandId: newId("cmd"),
+          type: "mission.quick_run",
+          projectId: params.projectId,
+          goal: params.promptTemplate,
+          budgetUsd: params.budgetUsd ?? undefined,
+        }) as { goalId: string };
+        missionId = res.goalId;
+      }
+
+      if (missionId) {
+        const goalRow = this.db.listTeamGoals(params.projectId).find((g) => g.goalId === missionId);
+        if (goalRow) {
+          this.db.upsertTeamGoal({ ...goalRow, scheduleId: params.scheduleId, updatedAt: now });
+        }
+        this.db.runAtomicWrite(() => {
+          this.db.updateScheduleRunStatus(params.runId, {
+            status: "running",
+            missionId,
+            startedAt: now,
+          });
+        });
+      }
+    } catch (err) {
+      const msg = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+      this.db.runAtomicWrite(() => {
+        this.db.updateScheduleRunStatus(params.runId, {
+          status: "failed",
+          finishedAt: Date.now(),
+          error: msg,
+        });
+        const sched = this.db.getSchedule(params.scheduleId);
+        if (sched) {
+          this.db.upsertSchedule({
+            ...sched,
+            lastRunStatus: "failed",
+            lastError: msg,
+            updatedAt: Date.now(),
+          });
+        }
+      });
     }
   }
 
@@ -764,6 +1322,8 @@ export class OrchestrationEngine {
       namespace: string;
       imageDataUrl?: string | null;
       projectId?: string;
+      taskId?: string;
+      missionId?: string;
       reasoningEffort?: ReasoningEffort;
       autonomyLevel?: AutonomyLevel;
     },

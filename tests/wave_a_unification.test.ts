@@ -42,8 +42,8 @@ afterEach(() => {
   }
 });
 
-describe("Wave A — Unified Security, Schema v5 Migration, Worktree Guard & Boot Resume", () => {
-  it("migrates legacy v4 team_goals (goal_id + task_ids_json) to normalized v5 and backfills tasks.goal_id", () => {
+describe("Wave A — Unified Security, Schema v6 Migration, Worktree Guard & Boot Resume", () => {
+  it("migrates legacy v4 team_goals (goal_id + task_ids_json) to normalized v6 and backfills tasks.goal_id", () => {
     const dir = makeTempDir("bf-v4-mig-");
     const dbPath = join(dir, "state.db");
     const raw = new Database(dbPath, { create: true });
@@ -117,7 +117,7 @@ describe("Wave A — Unified Security, Schema v5 Migration, Worktree Guard & Boo
         schema_version: number;
       };
       expect(meta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
-      expect(CURRENT_SCHEMA_VERSION).toBe(5);
+      expect(CURRENT_SCHEMA_VERSION).toBe(6);
       const fkViolations = db.db.query("PRAGMA foreign_key_check").all();
       expect(fkViolations).toHaveLength(0);
       const goals = db.listTeamGoals("proj_mig");
@@ -131,6 +131,75 @@ describe("Wave A — Unified Security, Schema v5 Migration, Worktree Guard & Boo
         .get() as { goal_id: string | null; is_autonomous: number } | null;
       expect(taskRow?.goal_id).toBe("goal_v4_1");
       expect(taskRow?.is_autonomous).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("migrates legacy v5 tasks table lacking 'awaiting_human' CHECK option cleanly to v6", () => {
+    const dir = makeTempDir("bf-v5-mig-");
+    const dbPath = join(dir, "state.db");
+    const raw = new Database(dbPath, { create: true });
+    raw.exec(`
+      CREATE TABLE runtime_meta (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        epoch INTEGER NOT NULL DEFAULT 0,
+        schema_version INTEGER NOT NULL DEFAULT 5,
+        instance_id TEXT NOT NULL,
+        daemon_pid INTEGER NOT NULL,
+        fts_stale INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL
+      );
+      INSERT INTO runtime_meta (id, epoch, schema_version, instance_id, daemon_pid, fts_stale, started_at)
+      VALUES (1, 1, 5, 'inst_v5', 1234, 0, 1700000000000);
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        repo_path TEXT NOT NULL,
+        routing_overrides_json TEXT NOT NULL DEFAULT '{}',
+        verify_checks_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO projects (id, slug, name, root_path, repo_path, created_at)
+      VALUES ('proj_v5', 'v5', 'V5', '${dir.replace(/\\/g, "/")}', '${dir.replace(/\\/g, "/")}', 1700000000000);
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        spec_md TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL CHECK(status IN ('backlog','ready','claimed','in_review','verified','merged','blocked')) DEFAULT 'ready',
+        priority INTEGER NOT NULL DEFAULT 3,
+        assigned_agent_id TEXT,
+        source_annotation_id TEXT,
+        worktree_branch TEXT,
+        handoff_path TEXT,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        auto_retry_count INTEGER NOT NULL DEFAULT 0,
+        goal_id TEXT,
+        is_autonomous INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO tasks (id, project_id, title, spec_md, status, priority, created_at, updated_at)
+      VALUES ('task_v5_1', 'proj_v5', 'Legacy v5 Task', 'Spec', 'ready', 2, 1700000000000, 1700000000000);
+    `);
+    raw.close();
+
+    const db = new StateDatabase(dbPath);
+    try {
+      const meta = db.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
+        schema_version: number;
+      };
+      expect(meta.schema_version).toBe(6);
+      expect(db.db.query("PRAGMA foreign_key_check").all()).toHaveLength(0);
+      db.db.query("UPDATE tasks SET status = 'awaiting_human' WHERE id = 'task_v5_1'").run();
+      const row = db.db.query("SELECT status FROM tasks WHERE id = 'task_v5_1'").get() as { status: string };
+      expect(row.status).toBe("awaiting_human");
     } finally {
       db.close();
     }

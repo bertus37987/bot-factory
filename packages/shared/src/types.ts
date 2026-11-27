@@ -12,16 +12,27 @@ export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 export type SubagentMode = "readonly" | "code";
 
+export type BillingMode = "byok_metered" | "byos_subscription" | "local_free";
+
+export interface ModelPricing {
+  inputPer1M: number;
+  outputPer1M: number;
+  cacheReadPer1M?: number;
+  cacheWritePer1M?: number;
+}
+
 export interface ModelEntry {
   id: string;
   capabilities: string[];
   tier: "flagship" | "balanced" | "fast";
+  pricing?: ModelPricing;
 }
 
 export interface ProviderConfig {
   runtime: RuntimeKind;
   protocol?: ProviderProtocol;
   adapter?: CliStreamAdapter;
+  billingMode?: BillingMode;
   baseUrl?: string;
   apiKeyEnv?: string;
   command?: string;
@@ -111,7 +122,19 @@ export type AgentStatus =
   | "stopped"
   | "error";
 
-export type TaskStatus = "backlog" | "ready" | "claimed" | "in_review" | "verified" | "merged" | "blocked";
+export type TaskStatus =
+  | "backlog"
+  | "ready"
+  | "claimed"
+  | "in_review"
+  | "awaiting_human"
+  | "verified"
+  | "merged"
+  | "blocked";
+
+export type SealOrder = "nous" | "octal" | "round" | "draft";
+
+export type FailurePolicy = "retry_then_escalate" | "degrade_partial" | "fail_mission";
 
 export type AnnotationStatus = "open" | "in_progress" | "resolved_pending_review" | "approved";
 
@@ -218,6 +241,10 @@ export interface AgentRecord {
   subagentMode?: SubagentMode | null;
   autonomyLevel?: AutonomyLevel;
   reasoningEffort?: ReasoningEffort;
+  profileId?: string | null;
+  missionId?: string | null;
+  sealSvgPath?: string | null;
+  sealOrder?: SealOrder;
   updatedAt: number;
 }
 
@@ -236,6 +263,16 @@ export interface TaskRecord {
   retryCount: number;
   dependsOn?: string[];
   autoRetryCount?: number;
+  missionId?: string | null;
+  leaseOwnerAgentId?: string | null;
+  leaseToken?: string | null;
+  leaseExpiresAt?: number | null;
+  lastHeartbeatAt?: number | null;
+  baseCommitSha?: string | null;
+  checkpointSha?: string | null;
+  ownedPaths?: string[];
+  doneConditions?: string[];
+  failurePolicy?: FailurePolicy;
   createdAt: number;
   updatedAt: number;
 }
@@ -413,6 +450,292 @@ export interface MemoryL1Snapshot {
   gaugeHeader: string;
 }
 
+export type UsageCostStatus =
+  | "priced"
+  | "reported"
+  | "estimated"
+  | "byos_included"
+  | "local_free"
+  | "unpriced";
+
+export interface UsageLedgerRecord {
+  id: string;
+  ts: number;
+  provider: string;
+  model: string;
+  runtimeKind: RuntimeKind;
+  billingMode?: BillingMode | null;
+  projectId?: string | null;
+  missionId?: string | null;
+  scheduleId?: string | null;
+  taskId?: string | null;
+  agentId?: string | null;
+  sessionId?: string | null;
+  tokenIn: number;
+  tokenOut: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number;
+  costStatus: UsageCostStatus;
+  meta?: Record<string, unknown>;
+}
+
+export type BudgetScopeType = "global_daily" | "project" | "schedule" | "mission" | "task";
+
+export interface BudgetPolicyRecord {
+  scopeType: BudgetScopeType;
+  scopeId: string;
+  softUsd?: number | null;
+  hardUsd?: number | null;
+  maxTurns?: number | null;
+  maxByosCallsPerHour?: number | null;
+  killSwitch: boolean;
+  updatedAt: number;
+}
+
+export interface BudgetBreachNotice {
+  scopeType: BudgetScopeType;
+  scopeId: string;
+  kind: "soft" | "hard" | "byos_rate" | "kill_switch";
+  currentValue: number;
+  limitValue: number;
+}
+
+export interface BudgetSummaryProjection {
+  killSwitchActive: boolean;
+  globalDailyUsd: number;
+  globalDailySoftUsd?: number | null;
+  globalDailyHardUsd?: number | null;
+  byProjectUsd?: Record<string, number>;
+  byProviderUsd?: Record<string, number>;
+  byosCallsLastHour?: number;
+  totalTokensIn?: number;
+  totalTokensOut?: number;
+  totalCacheReadTokens?: number;
+  totalCacheWriteTokens?: number;
+  policies?: BudgetPolicyRecord[];
+  breachedScopes?: BudgetBreachNotice[];
+  updatedAt: number;
+}
+
+export type EscalationKind =
+  | "permission"
+  | "merge_approval"
+  | "verifier_needs_human"
+  | "unknown_admission"
+  | "budget_breach"
+  | "mission_blocked";
+
+export type RiskTier = "low" | "medium" | "high" | "critical";
+
+export type EscalationState = "pending" | "decided" | "expired" | "cancelled";
+
+export type EscalationResumePolicy = "resume_turn" | "checkpoint_park" | "manual" | "none";
+
+export interface DecisionOption {
+  id: string;
+  label: string;
+  summary: string;
+  riskTier: RiskTier;
+  pros: string[];
+  cons: string[];
+  reversibility: "reversible" | "partial" | "irreversible";
+  estimatedCostUsd?: number;
+}
+
+export interface DecisionAssumption {
+  id: string;
+  statement: string;
+  confidence: "high" | "medium" | "low";
+  verified: boolean;
+  evidenceRef?: string;
+}
+
+export interface DecisionRecommendation {
+  optionId: string;
+  rationale: string;
+  confidence: number;
+}
+
+export interface DecisionSecondOpinion {
+  provider: string;
+  model: string;
+  preferredOptionId: string;
+  critique: string;
+  blindSpots: string[];
+  createdAt: number;
+}
+
+export interface DecisionReport {
+  evidence: string[];
+  options: DecisionOption[];
+  steelman: Record<string, string>;
+  assumptions: DecisionAssumption[];
+  recommendation?: DecisionRecommendation | null;
+  secondOpinion?: DecisionSecondOpinion | null;
+}
+
+export interface EscalationRecord {
+  id: string;
+  kind: EscalationKind;
+  projectId?: string | null;
+  missionId?: string | null;
+  taskId?: string | null;
+  agentId?: string | null;
+  sessionId?: string | null;
+  riskTier: RiskTier;
+  title: string;
+  summary: string;
+  report: DecisionReport;
+  state: EscalationState;
+  decision?: string | null;
+  decidedBy?: string | null;
+  channel?: string | null;
+  nonceHash?: string | null;
+  resumePolicy: EscalationResumePolicy;
+  createdAt: number;
+  expiresAt?: number | null;
+  decidedAt?: number | null;
+}
+
+export type PermissionGrantScope = "once" | "session" | "mission" | "project";
+
+export interface PermissionGrantRecord {
+  id: string;
+  projectId?: string | null;
+  missionId?: string | null;
+  agentId?: string | null;
+  permClassKey: string;
+  commandHash?: string | null;
+  scope: PermissionGrantScope;
+  grantedBy?: string | null;
+  escalationId?: string | null;
+  expiresAt?: number | null;
+  createdAt: number;
+}
+
+export type ScheduleKind = "cron" | "once";
+
+export type ScheduleMisfirePolicy = "skip" | "run_once_latest" | "catch_up_bounded";
+
+export type ScheduleOverlapPolicy = "skip_if_running" | "queue" | "cancel_prev";
+
+export type ScheduleStatus = "active" | "paused" | "completed" | "error";
+
+export type ScheduleRunStatus = "queued" | "running" | "completed" | "failed" | "skipped" | "cancelled";
+
+export interface ScheduleRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: ScheduleKind;
+  cronExpr?: string | null;
+  runAt?: number | null;
+  timezone: string;
+  misfirePolicy: ScheduleMisfirePolicy;
+  overlapPolicy: ScheduleOverlapPolicy;
+  maxCatchUpRuns: number;
+  status: ScheduleStatus;
+  crewId?: string | null;
+  blueprintId?: string | null;
+  promptTemplate: string;
+  budgetUsd?: number | null;
+  nextRunAt?: number | null;
+  lastRunAt?: number | null;
+  lastRunStatus?: ScheduleRunStatus | null;
+  lastError?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ScheduleRunRecord {
+  id: string;
+  scheduleId: string;
+  projectId: string;
+  missionId?: string | null;
+  idempotencyKey: string;
+  scheduledFor: number;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  status: ScheduleRunStatus;
+  error?: string | null;
+  createdAt: number;
+}
+
+export interface BotProfileRecord {
+  id: string;
+  name: string;
+  role: string;
+  description: string;
+  scope: AgentScope;
+  defaultProvider?: string | null;
+  defaultModel?: string | null;
+  autonomyLevel?: AutonomyLevel;
+  reasoningEffort?: ReasoningEffort;
+  systemPromptSuffix?: string | null;
+  allowedTools?: string[];
+  sealOrder: SealOrder;
+  sealSvgPath?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CrewMemberSpec {
+  profileId: string;
+  roleLabel?: string;
+  count?: number;
+}
+
+export interface CrewRecord {
+  id: string;
+  projectId?: string | null;
+  name: string;
+  description: string;
+  leadProfileId?: string | null;
+  members: CrewMemberSpec[];
+  defaultFailurePolicy: FailurePolicy;
+  defaultBudgetUsd?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TaskSpecNode {
+  key: string;
+  title: string;
+  specMd: string;
+  priority?: number;
+  dependsOnKeys?: string[];
+  profileId?: string;
+  ownedPaths?: string[];
+  doneConditions?: string[];
+  verificationPlan?: string;
+  failurePolicy?: FailurePolicy;
+}
+
+export interface TeamBlueprintRecord {
+  id: string;
+  projectId?: string | null;
+  name: string;
+  description: string;
+  crewId?: string | null;
+  tasks: TaskSpecNode[];
+  defaultFailurePolicy: FailurePolicy;
+  defaultBudgetUsd?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ArtifactLeaseRecord {
+  resourceKey: string;
+  projectId: string;
+  taskId: string;
+  agentId: string;
+  leaseToken: string;
+  acquiredAt: number;
+  heartbeatAt: number;
+  expiresAt: number;
+}
+
 export type TeamGoalStatus = "active" | "completed" | "blocked";
 
 export interface TeamGoalRecord {
@@ -421,6 +744,12 @@ export interface TeamGoalRecord {
   goal: string;
   status: TeamGoalStatus;
   taskIds: string[];
+  crewId?: string | null;
+  lane?: "quick" | "crew";
+  scheduleId?: string | null;
+  budgetUsd?: number | null;
+  failurePolicy?: FailurePolicy;
+  completedAt?: number | null;
   updatedAt: number;
 }
 
@@ -440,6 +769,9 @@ export interface QuietStatusProjection {
   }>;
   pendingPermissionsCount?: number;
   pendingPermissions?: PermissionRequestRecord[];
+  pendingEscalations?: EscalationRecord[];
+  costSummary?: BudgetSummaryProjection;
+  activeSchedulesCount?: number;
   activeGoals?: TeamGoalRecord[];
   inboxNotices: Array<{
     id: string;
@@ -691,6 +1023,157 @@ export type RpcCommand =
       commandId: string;
       type: "inbox.dismiss";
       noticeId: string;
+    }
+  | {
+      commandId: string;
+      type: "budget.set";
+      scopeType: BudgetScopeType;
+      scopeId: string;
+      softUsd?: number | null;
+      hardUsd?: number | null;
+      maxTurns?: number | null;
+      maxByosCallsPerHour?: number | null;
+      killSwitch?: boolean;
+    }
+  | {
+      commandId: string;
+      type: "budget.kill_switch";
+      enabled: boolean;
+      scopeType?: BudgetScopeType;
+      scopeId?: string;
+      reason?: string;
+    }
+  | {
+      commandId: string;
+      type: "budget.summary";
+      projectId?: string;
+      missionId?: string;
+    }
+  | {
+      commandId: string;
+      type: "escalation.respond";
+      escalationId: string;
+      decision: string;
+      decidedBy?: string;
+      channel?: string;
+    }
+  | {
+      commandId: string;
+      type: "escalation.second_opinion";
+      escalationId: string;
+      provider?: string;
+      model?: string;
+    }
+  | {
+      commandId: string;
+      type: "schedule.create";
+      projectId: string;
+      name: string;
+      kind: ScheduleKind;
+      cronExpr?: string;
+      runAt?: number;
+      timezone?: string;
+      misfirePolicy?: ScheduleMisfirePolicy;
+      overlapPolicy?: ScheduleOverlapPolicy;
+      maxCatchUpRuns?: number;
+      crewId?: string;
+      blueprintId?: string;
+      promptTemplate: string;
+      budgetUsd?: number;
+    }
+  | {
+      commandId: string;
+      type: "schedule.update";
+      scheduleId: string;
+      name?: string;
+      cronExpr?: string | null;
+      runAt?: number | null;
+      timezone?: string;
+      misfirePolicy?: ScheduleMisfirePolicy;
+      overlapPolicy?: ScheduleOverlapPolicy;
+      maxCatchUpRuns?: number;
+      status?: ScheduleStatus;
+      crewId?: string | null;
+      blueprintId?: string | null;
+      promptTemplate?: string;
+      budgetUsd?: number | null;
+    }
+  | {
+      commandId: string;
+      type: "schedule.pause";
+      scheduleId: string;
+      paused?: boolean;
+    }
+  | {
+      commandId: string;
+      type: "schedule.delete";
+      scheduleId: string;
+    }
+  | {
+      commandId: string;
+      type: "schedule.trigger_now";
+      scheduleId: string;
+    }
+  | {
+      commandId: string;
+      type: "profile.create";
+      name: string;
+      role: string;
+      description?: string;
+      scope?: AgentScope;
+      defaultProvider?: string;
+      defaultModel?: string;
+      autonomyLevel?: AutonomyLevel;
+      reasoningEffort?: ReasoningEffort;
+      systemPromptSuffix?: string;
+      allowedTools?: string[];
+      sealOrder?: SealOrder;
+      sealSvgPath?: string;
+    }
+  | {
+      commandId: string;
+      type: "profile.list";
+    }
+  | {
+      commandId: string;
+      type: "crew.create";
+      projectId?: string;
+      name: string;
+      description?: string;
+      leadProfileId?: string;
+      members: CrewMemberSpec[];
+      defaultFailurePolicy?: FailurePolicy;
+      defaultBudgetUsd?: number;
+    }
+  | {
+      commandId: string;
+      type: "crew.list";
+      projectId?: string;
+    }
+  | {
+      commandId: string;
+      type: "mission.quick_run";
+      projectId: string;
+      goal: string;
+      profileId?: string;
+      provider?: string;
+      model?: string;
+      autonomyLevel?: AutonomyLevel;
+      reasoningEffort?: ReasoningEffort;
+      budgetUsd?: number;
+    }
+  | {
+      commandId: string;
+      type: "mission.blueprint_spawn";
+      projectId: string;
+      blueprintId?: string;
+      crewId?: string;
+      goal: string;
+      tasks?: TaskSpecNode[];
+      budgetUsd?: number;
+      failurePolicy?: FailurePolicy;
+      autonomyLevel?: AutonomyLevel;
+      reasoningEffort?: ReasoningEffort;
     };
 
 export type WsClientMessage =

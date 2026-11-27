@@ -72,7 +72,13 @@ export type NormalizedAgentEvent =
       output: string;
       isError?: boolean;
     }
-  | { type: "permission_escalated"; requestId: string; reason: string }
+  | {
+      type: "permission_escalated";
+      requestId: string;
+      reason: string;
+      outcome?: "permission_park_timeout" | "permission_denied" | "permission_cancelled";
+      permClassKey?: string;
+    }
   | {
       type: "permission_requested";
       permissionId: string;
@@ -82,8 +88,17 @@ export type NormalizedAgentEvent =
       commandOrPath: string;
       reason: string;
       timeoutMs: number;
+      permClassKey?: string;
     }
-  | { type: "usage"; tokenIn: number; tokenOut: number }
+  | {
+      type: "usage";
+      tokenIn: number;
+      tokenOut: number;
+      cacheReadTokens?: number;
+      cacheWriteTokens?: number;
+      reportedCostUsd?: number;
+    }
+  | { type: "rate_limited"; retryAfterMs?: number; raw?: string }
   | { type: "done"; finalText: string }
   | { type: "error"; message: string };
 

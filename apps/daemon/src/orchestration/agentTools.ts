@@ -1,12 +1,17 @@
-import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import {
   AgentScopeSchema,
   AutonomyLevelSchema,
+  FailurePolicySchema,
   MemoryKindSchema,
   MemoryL1TargetSchema,
   newId,
   ReasoningEffortSchema,
+  ScheduleKindSchema,
+  ScheduleMisfirePolicySchema,
+  ScheduleOverlapPolicySchema,
+  TaskSpecNodeSchema,
   TaskStatusSchema,
   type AgentRecord,
   type MemoryKind,
@@ -22,6 +27,7 @@ import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
 import { computeWorkspaceGitDiff, readSafeRepoFile } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
+import { resolveSafeProjectFile } from "../rpc/server";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { ToolCallExecutor, ToolDefinition } from "../runtimes/types";
 import type { AutonomyLoop } from "./autonomyLoop";
@@ -428,6 +434,171 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
       required: ["factId", "reason"],
     },
   },
+  {
+    name: "bf_repo_tree",
+    description:
+      "List a project repository file tree (strictly read-only, sensitive files redacted/excluded). Omit projectId only if there is a single project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
+        maxDepth: { type: "number", description: "Maximum directory depth (1-10, default 4)." },
+      },
+    },
+  },
+  {
+    name: "bf_repo_read",
+    description:
+      "Read a file inside a project repository (strictly read-only with optional 1-based line range). Sensitive files are blocked.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
+        path: { type: "string", description: "Relative POSIX path inside the repository." },
+        startLine: { type: "number", description: "Optional 1-indexed start line." },
+        endLine: { type: "number", description: "Optional 1-indexed end line (inclusive)." },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "bf_repo_diff",
+    description: "Inspect git diff for a project repository or a specific bot worktree (strictly read-only).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
+        agentId: { type: "string", description: "Optional peer bot ID to inspect its isolated worktree diff." },
+      },
+    },
+  },
+  {
+    name: "bf_artifact_write",
+    description:
+      "Write a UTF-8 artifact (.md, .txt, .json, .svg) strictly inside plans/, artifacts/, or handoffs/ of a project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
+        path: { type: "string", description: "Relative path under plans/, artifacts/, or handoffs/ (e.g. plans/spec.md)." },
+        content: { type: "string", description: "UTF-8 file content (max 2 MiB)." },
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "bf_schedule_create",
+    description: "Create a scheduled recurring cron or one-shot mission trigger for a project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        name: { type: "string" },
+        kind: { type: "string", enum: ["cron", "once"] },
+        cronExpr: { type: "string", description: "5-field cron expression (required when kind is cron)." },
+        runAt: { type: "number", description: "Epoch milliseconds for once schedules." },
+        timezone: { type: "string", description: "IANA timezone, e.g. UTC." },
+        misfirePolicy: { type: "string", enum: ["skip", "run_once_latest", "catch_up_bounded"] },
+        overlapPolicy: { type: "string", enum: ["skip_if_running", "queue", "cancel_prev"] },
+        maxCatchUpRuns: { type: "number" },
+        crewId: { type: "string" },
+        blueprintId: { type: "string" },
+        promptTemplate: { type: "string", description: "Prompt template dispatched on schedule fire." },
+        budgetUsd: { type: "number" },
+      },
+      required: ["projectId", "name", "kind", "promptTemplate"],
+    },
+  },
+  {
+    name: "bf_schedule_list",
+    description: "List scheduled missions (optionally filtered by projectId).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "bf_schedule_pause",
+    description: "Pause or resume a schedule.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        scheduleId: { type: "string" },
+        paused: { type: "boolean", description: "True to pause (default), false to resume." },
+      },
+      required: ["scheduleId"],
+    },
+  },
+  {
+    name: "bf_schedule_delete",
+    description: "Delete a schedule.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        scheduleId: { type: "string" },
+      },
+      required: ["scheduleId"],
+    },
+  },
+  {
+    name: "bf_quick_run",
+    description:
+      "Dispatch a single-bot Quick Lane mission in an isolated worktree with budget cap, blast-radius guard, and blind verification.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        goal: { type: "string" },
+        profileId: { type: "string" },
+        provider: { type: "string" },
+        model: { type: "string" },
+        autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
+        reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
+        budgetUsd: { type: "number" },
+      },
+      required: ["projectId", "goal"],
+    },
+  },
+  {
+    name: "bf_blueprint_spawn",
+    description:
+      "Spawn a 4-tier Crew/Blueprint mission with DAG validation, Team PM authority, worktree isolation, budget cap, and failure policy.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        goal: { type: "string" },
+        blueprintId: { type: "string" },
+        crewId: { type: "string" },
+        budgetUsd: { type: "number" },
+        failurePolicy: { type: "string", enum: ["fail_mission", "degrade_partial", "retry_then_escalate"] },
+        autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
+        reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
+        tasks: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              key: { type: "string" },
+              title: { type: "string" },
+              specMd: { type: "string" },
+              priority: { type: "number" },
+              dependsOnKeys: { type: "array", items: { type: "string" } },
+              profileId: { type: "string" },
+              ownedPaths: { type: "array", items: { type: "string" } },
+              doneConditions: { type: "array", items: { type: "string" } },
+              verificationPlan: { type: "string" },
+              failurePolicy: { type: "string", enum: ["fail_mission", "degrade_partial", "retry_then_escalate"] },
+            },
+            required: ["key", "title", "specMd", "doneConditions"],
+          },
+        },
+      },
+      required: ["projectId", "goal"],
+    },
+  },
 ];
 
 export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
@@ -606,12 +777,109 @@ function resolveMemoryNamespace(
   return defaultNs;
 }
 
+const UTF8_ARTIFACT_EXTS = new Set([".md", ".txt", ".json", ".svg"]);
+const MAX_UTF8_ARTIFACT_BYTES = 2 * 1024 * 1024;
+
 function resolveProjectOrThrow(db: StateDatabase, rawProjectId: unknown): ProjectRecord {
   const pid = typeof rawProjectId === "string" ? rawProjectId.trim() : "";
   if (!pid) throw new Error("projectId_required");
   const project = db.getProject(pid);
   if (!project) throw new Error(`Project not found: ${pid}`);
   return project;
+}
+
+function resolveProjectOrSingleOrThrow(db: StateDatabase, rawProjectId: unknown): ProjectRecord {
+  const pid = typeof rawProjectId === "string" ? rawProjectId.trim() : "";
+  if (pid) return resolveProjectOrThrow(db, pid);
+  const all = db.listProjects();
+  if (all.length === 1 && all[0]) return all[0];
+  throw new Error("projectId_required");
+}
+
+function executeRepoTreeTool(repoRoot: string, scrubber: SecretScrubber, args: Record<string, unknown>) {
+  const rawDepth = typeof args.maxDepth === "number" ? args.maxDepth : 4;
+  const tree = listRepoTreeSafe(repoRoot, rawDepth, 400);
+  return {
+    root: scrubber.scrub(tree.root),
+    entries: tree.entries.map((e) => ({
+      ...e,
+      path: scrubber.scrub(e.path),
+    })),
+    truncated: tree.truncated,
+  };
+}
+
+function executeRepoReadTool(repoRoot: string, scrubber: SecretScrubber, args: Record<string, unknown>) {
+  const relPath = typeof args.path === "string" ? args.path.trim() : "";
+  if (!relPath) throw new Error("path_required");
+  const read = readSafeRepoFile(repoRoot, relPath, (s) => scrubber.scrub(s));
+  const lines = read.content.split(/\r?\n/);
+  const totalLines = lines.length;
+  const startLine =
+    typeof args.startLine === "number" && Number.isFinite(args.startLine)
+      ? Math.max(1, Math.trunc(args.startLine))
+      : 1;
+  const endLine =
+    typeof args.endLine === "number" && Number.isFinite(args.endLine)
+      ? Math.min(totalLines, Math.max(startLine, Math.trunc(args.endLine)))
+      : totalLines;
+  const sliced = scrubber.scrub(lines.slice(startLine - 1, endLine).join("\n")).slice(0, 24_000);
+  return {
+    path: read.relativePath,
+    startLine,
+    endLine,
+    totalLines,
+    sizeBytes: read.sizeBytes,
+    content: sliced,
+  };
+}
+
+async function executeRepoDiffTool(
+  db: StateDatabase,
+  projectId: string,
+  repoRoot: string,
+  scrubber: SecretScrubber,
+  args: Record<string, unknown>,
+) {
+  const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+  let diffRoot = repoRoot;
+  if (agentId) {
+    const bot = db.getAgent(agentId);
+    if (!bot) throw new Error(`Agent not found: ${agentId}`);
+    if (bot.projectId !== projectId) throw new Error("agent_project_mismatch");
+    diffRoot = bot.worktreePath && existsSync(bot.worktreePath) ? bot.worktreePath : repoRoot;
+  }
+  return await computeWorkspaceGitDiff(diffRoot, (t) => scrubber.scrub(t));
+}
+
+function executeArtifactWriteTool(
+  ctx: Pick<MainManagerToolContext, "db" | "core" | "metaAgentId">,
+  args: Record<string, unknown>,
+) {
+  const project = resolveProjectOrSingleOrThrow(ctx.db, args.projectId);
+  const relPath = typeof args.path === "string" ? args.path.trim() : "";
+  if (!relPath) throw new Error("path_required");
+  if (typeof args.content !== "string") throw new Error("content_required");
+  const absTarget = resolveSafeProjectFile(project.rootPath, relPath);
+  const ext = extname(absTarget).toLowerCase();
+  if (!UTF8_ARTIFACT_EXTS.has(ext)) {
+    throw new Error(`artifact_extension_unsupported:${ext || "none"}`);
+  }
+  const sizeBytes = Buffer.byteLength(args.content, "utf8");
+  if (sizeBytes > MAX_UTF8_ARTIFACT_BYTES) {
+    throw new Error("artifact_too_large");
+  }
+  mkdirSync(dirname(absTarget), { recursive: true });
+  writeFileSync(absTarget, args.content, "utf8");
+  const normalizedPath = relPath.replace(/\\/g, "/");
+  ctx.core.emitDirectEvent(`project:${project.id}:previews`, "artifact.updated", {
+    projectId: project.id,
+    path: normalizedPath,
+    sizeBytes,
+    updatedBy: ctx.metaAgentId,
+    updatedAt: Date.now(),
+  });
+  return { ok: true, projectId: project.id, path: normalizedPath, sizeBytes };
 }
 
 function resolveAgentRef(db: StateDatabase, rawAgentRef: unknown, projectId?: string): AgentRecord {
@@ -1134,6 +1402,133 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         const forgotten = ctx.memory.forgetFact(factId, reason);
         return { factId, forgotten };
       }
+      case "bf_repo_tree": {
+        const project = resolveProjectOrSingleOrThrow(ctx.db, args.projectId);
+        return executeRepoTreeTool(project.repoPath, ctx.scrubber, args);
+      }
+      case "bf_repo_read": {
+        const project = resolveProjectOrSingleOrThrow(ctx.db, args.projectId);
+        return executeRepoReadTool(project.repoPath, ctx.scrubber, args);
+      }
+      case "bf_repo_diff": {
+        const project = resolveProjectOrSingleOrThrow(ctx.db, args.projectId);
+        return await executeRepoDiffTool(ctx.db, project.id, project.repoPath, ctx.scrubber, args);
+      }
+      case "bf_artifact_write": {
+        return executeArtifactWriteTool(ctx, args);
+      }
+      case "bf_schedule_create": {
+        const project = resolveProjectOrThrow(ctx.db, args.projectId);
+        const name = typeof args.name === "string" ? args.name.trim() : "";
+        const promptTemplate = typeof args.promptTemplate === "string" ? ctx.scrubber.scrub(args.promptTemplate) : "";
+        if (!name) throw new Error("schedule_name_required");
+        if (!promptTemplate.trim()) throw new Error("promptTemplate_required");
+        const kind = ScheduleKindSchema.parse(args.kind);
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "schedule.create",
+          projectId: project.id,
+          name,
+          kind,
+          ...(typeof args.cronExpr === "string" && args.cronExpr.trim() ? { cronExpr: args.cronExpr.trim() } : {}),
+          ...(typeof args.runAt === "number" && Number.isFinite(args.runAt) ? { runAt: args.runAt } : {}),
+          ...(typeof args.timezone === "string" && args.timezone.trim() ? { timezone: args.timezone.trim() } : {}),
+          ...(args.misfirePolicy !== undefined
+            ? { misfirePolicy: ScheduleMisfirePolicySchema.parse(args.misfirePolicy) }
+            : {}),
+          ...(args.overlapPolicy !== undefined
+            ? { overlapPolicy: ScheduleOverlapPolicySchema.parse(args.overlapPolicy) }
+            : {}),
+          ...(typeof args.maxCatchUpRuns === "number" && Number.isFinite(args.maxCatchUpRuns)
+            ? { maxCatchUpRuns: Math.max(1, Math.trunc(args.maxCatchUpRuns)) }
+            : {}),
+          ...(typeof args.crewId === "string" && args.crewId.trim() ? { crewId: args.crewId.trim() } : {}),
+          ...(typeof args.blueprintId === "string" && args.blueprintId.trim()
+            ? { blueprintId: args.blueprintId.trim() }
+            : {}),
+          promptTemplate,
+          ...(typeof args.budgetUsd === "number" && Number.isFinite(args.budgetUsd)
+            ? { budgetUsd: args.budgetUsd }
+            : {}),
+        });
+      }
+      case "bf_schedule_list": {
+        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        return { schedules: ctx.db.listSchedules(projectId) };
+      }
+      case "bf_schedule_pause": {
+        const scheduleId = typeof args.scheduleId === "string" ? args.scheduleId.trim() : "";
+        if (!scheduleId) throw new Error("scheduleId_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "schedule.pause",
+          scheduleId,
+          paused: typeof args.paused === "boolean" ? args.paused : true,
+        });
+      }
+      case "bf_schedule_delete": {
+        const scheduleId = typeof args.scheduleId === "string" ? args.scheduleId.trim() : "";
+        if (!scheduleId) throw new Error("scheduleId_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "schedule.delete",
+          scheduleId,
+        });
+      }
+      case "bf_quick_run": {
+        const project = resolveProjectOrThrow(ctx.db, args.projectId);
+        const goal = typeof args.goal === "string" ? ctx.scrubber.scrub(args.goal.trim()) : "";
+        if (!goal) throw new Error("goal_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "mission.quick_run",
+          projectId: project.id,
+          goal,
+          ...(typeof args.profileId === "string" && args.profileId.trim()
+            ? { profileId: args.profileId.trim() }
+            : {}),
+          ...(typeof args.provider === "string" && args.provider.trim() ? { provider: args.provider.trim() } : {}),
+          ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
+          ...(args.autonomyLevel !== undefined
+            ? { autonomyLevel: AutonomyLevelSchema.parse(args.autonomyLevel) }
+            : {}),
+          ...(args.reasoningEffort !== undefined
+            ? { reasoningEffort: ReasoningEffortSchema.parse(args.reasoningEffort) }
+            : {}),
+          ...(typeof args.budgetUsd === "number" && Number.isFinite(args.budgetUsd)
+            ? { budgetUsd: args.budgetUsd }
+            : {}),
+        });
+      }
+      case "bf_blueprint_spawn": {
+        const project = resolveProjectOrThrow(ctx.db, args.projectId);
+        const goal = typeof args.goal === "string" ? ctx.scrubber.scrub(args.goal.trim()) : "";
+        if (!goal) throw new Error("goal_required");
+        const tasks = Array.isArray(args.tasks) ? args.tasks.map((t) => TaskSpecNodeSchema.parse(t)) : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "mission.blueprint_spawn",
+          projectId: project.id,
+          goal,
+          ...(typeof args.blueprintId === "string" && args.blueprintId.trim()
+            ? { blueprintId: args.blueprintId.trim() }
+            : {}),
+          ...(typeof args.crewId === "string" && args.crewId.trim() ? { crewId: args.crewId.trim() } : {}),
+          ...(typeof args.budgetUsd === "number" && Number.isFinite(args.budgetUsd)
+            ? { budgetUsd: args.budgetUsd }
+            : {}),
+          ...(args.failurePolicy !== undefined
+            ? { failurePolicy: FailurePolicySchema.parse(args.failurePolicy) }
+            : {}),
+          ...(args.autonomyLevel !== undefined
+            ? { autonomyLevel: AutonomyLevelSchema.parse(args.autonomyLevel) }
+            : {}),
+          ...(args.reasoningEffort !== undefined
+            ? { reasoningEffort: ReasoningEffortSchema.parse(args.reasoningEffort) }
+            : {}),
+          ...(tasks ? { tasks } : {}),
+        });
+      }
       default:
         throw new Error(`unknown_main_manager_tool:${name}`);
     }
@@ -1147,51 +1542,13 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
   return async ({ name, args }) => {
     switch (name) {
       case "bf_repo_tree": {
-        const rawDepth = typeof args.maxDepth === "number" ? args.maxDepth : 4;
-        const tree = listRepoTreeSafe(repoRoot, rawDepth, 400);
-        return {
-          root: ctx.scrubber.scrub(tree.root),
-          entries: tree.entries.map((e) => ({
-            ...e,
-            path: ctx.scrubber.scrub(e.path),
-          })),
-          truncated: tree.truncated,
-        };
+        return executeRepoTreeTool(repoRoot, ctx.scrubber, args);
       }
       case "bf_repo_read": {
-        const relPath = typeof args.path === "string" ? args.path.trim() : "";
-        if (!relPath) throw new Error("path_required");
-        const read = readSafeRepoFile(repoRoot, relPath, (s) => ctx.scrubber.scrub(s));
-        const lines = read.content.split(/\r?\n/);
-        const totalLines = lines.length;
-        const startLine =
-          typeof args.startLine === "number" && Number.isFinite(args.startLine)
-            ? Math.max(1, Math.trunc(args.startLine))
-            : 1;
-        const endLine =
-          typeof args.endLine === "number" && Number.isFinite(args.endLine)
-            ? Math.min(totalLines, Math.max(startLine, Math.trunc(args.endLine)))
-            : totalLines;
-        const sliced = ctx.scrubber.scrub(lines.slice(startLine - 1, endLine).join("\n")).slice(0, 24_000);
-        return {
-          path: read.relativePath,
-          startLine,
-          endLine,
-          totalLines,
-          sizeBytes: read.sizeBytes,
-          content: sliced,
-        };
+        return executeRepoReadTool(repoRoot, ctx.scrubber, args);
       }
       case "bf_repo_diff": {
-        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
-        let diffRoot = repoRoot;
-        if (agentId) {
-          const bot = ctx.db.getAgent(agentId);
-          if (!bot) throw new Error(`Agent not found: ${agentId}`);
-          if (bot.projectId !== project.id) throw new Error("agent_project_mismatch");
-          diffRoot = bot.worktreePath && existsSync(bot.worktreePath) ? bot.worktreePath : repoRoot;
-        }
-        return await computeWorkspaceGitDiff(diffRoot, (t) => ctx.scrubber.scrub(t));
+        return await executeRepoDiffTool(ctx.db, project.id, repoRoot, ctx.scrubber, args);
       }
       case "bf_task_create_batch": {
         const rawTasks = Array.isArray(args.tasks) ? args.tasks : [];

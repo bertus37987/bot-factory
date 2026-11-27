@@ -10,7 +10,10 @@ import type {
 } from "@bot-factory/shared";
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
+import type { CostLedgerService } from "../cost/costLedgerService";
 import type { StateDatabase } from "../db/database";
+import type { EscalationService } from "../escalations/escalationService";
+import type { DaemonKernel } from "../kernel";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { SelfModManager } from "../phase3/selfMod";
 import type { IndependentVerifier } from "../phase3/verifier";
@@ -19,14 +22,18 @@ import type { CliStreamRuntime } from "../runtimes/cliStreamRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, RuntimeSessionHandle } from "../runtimes/types";
+import type { SchedulerService } from "../scheduler/schedulerService";
 import type { AutonomyLoop } from "./autonomyLoop";
 import type { SubagentManager } from "./subagentManager";
+import type { TaskLeaseManager } from "./taskLeaseManager";
 
 export interface RunAgentTurnOptions {
   emitTopic: SubscriptionTopic;
   namespace: string;
   imageDataUrl?: string | null;
   projectId?: string;
+  taskId?: string;
+  missionId?: string;
   reasoningEffort?: ReasoningEffort;
   autonomyLevel?: AutonomyLevel;
 }
@@ -69,6 +76,11 @@ export interface EngineOperations {
   runtimeCfg: LoadedRuntimeConfig;
   db: StateDatabase;
   core: CommandCore;
+  kernel: DaemonKernel<EngineOperations>;
+  costLedgerService: CostLedgerService;
+  escalationService: EscalationService;
+  schedulerService: SchedulerService;
+  taskLeaseManager: TaskLeaseManager;
   memory: LocalSuperHermesMemory;
   router: ModelRouter;
   nativeRuntime: NativeHttpRuntime;
@@ -83,6 +95,7 @@ export interface EngineOperations {
   sessionHandles: Map<string, RuntimeSessionHandle>;
   agentTurnPrefs: Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>;
   agentControlGen: Map<string, number>;
+  activeAgentEffectIds: Map<string, string>;
 
   getBoundPort(): number | null;
   getDaemonUrl(): string;
@@ -113,6 +126,21 @@ export interface EngineOperations {
   executeSelfModVerification(proposalId: string): Promise<void>;
   executeCheckpointRollback(projectId: string, agentId: string, currentCwd: string, checkpointId: string): Promise<void>;
   executeTaskMerge(params: ExecuteTaskMergeParams): Promise<void>;
+  executeQuickRun(params: { projectId: string; goalId: string; taskId: string; agentId: string }): Promise<void>;
+  executeScheduleDispatch(params: {
+    scheduleId: string;
+    runId: string;
+    projectId: string;
+    crewId?: string | null;
+    blueprintId?: string | null;
+    promptTemplate: string;
+    budgetUsd?: number | null;
+  }): Promise<void>;
+  executeEscalationSecondOpinion(params: {
+    escalationId: string;
+    provider?: string;
+    model?: string;
+  }): Promise<void>;
 
   handleBotSpawn(cmd: Extract<RpcCommand, { type: "bot.spawn" }>): unknown;
   handleDebatePost(cmd: Extract<RpcCommand, { type: "debate.post" }>): unknown;

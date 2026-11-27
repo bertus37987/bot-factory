@@ -22,6 +22,49 @@ interface ActiveNativeSession {
 const MAX_SSE_BUFFER_CHARS = 16 * 1024 * 1024;
 const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
 
+function parseRetryAfterMs(res: Response, errText?: string): number | undefined {
+  const retryAfterMsHeader = res.headers.get("retry-after-ms");
+  if (retryAfterMsHeader) {
+    const ms = Number(retryAfterMsHeader.trim());
+    if (Number.isFinite(ms) && ms >= 0) return Math.trunc(ms);
+  }
+  const retryAfterHeader = res.headers.get("retry-after");
+  if (retryAfterHeader) {
+    const trimmed = retryAfterHeader.trim();
+    const asSeconds = Number(trimmed);
+    if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+      return Math.trunc(asSeconds * 1000);
+    }
+    const asDate = Date.parse(trimmed);
+    if (Number.isFinite(asDate)) {
+      return Math.max(0, Math.trunc(asDate - Date.now()));
+    }
+  }
+  if (errText) {
+    const match = /(?:retry[-_\s]*(?:after|in)|try again in)\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)?/i.exec(
+      errText,
+    );
+    if (match?.[1]) {
+      const val = Number(match[1]);
+      if (Number.isFinite(val)) {
+        const unit = (match[2] ?? "s").toLowerCase();
+        if (unit === "ms") return Math.trunc(val);
+        if (unit.startsWith("m")) return Math.trunc(val * 60_000);
+        return Math.trunc(val * 1000);
+      }
+    }
+  }
+  return undefined;
+}
+
+function isRateLimitErrorPayload(errObj: unknown): boolean {
+  if (!errObj || typeof errObj !== "object") return false;
+  const obj = errObj as Record<string, unknown>;
+  if (obj.status === 429 || obj.code === 429 || obj.type === "rate_limit_error") return true;
+  const msg = typeof obj.message === "string" ? obj.message : JSON.stringify(obj);
+  return /\b429\b|rate[_\s-]*limit|too many requests|quota exceeded/i.test(msg);
+}
+
 async function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("HTTP request aborted");
   await new Promise<void>((resolveFn, rejectFn) => {
@@ -1180,7 +1223,20 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (res.ok) break;
 
           const errText = await res.text();
-          if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
+          if (res.status === 429) {
+            const retryAfterMs = parseRetryAfterMs(res, errText);
+            yield {
+              type: "rate_limited",
+              ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+              raw: this.scrubber.scrub(errText.slice(0, 400)),
+            };
+            if (attempt < 3) {
+              const delayMs =
+                retryAfterMs !== undefined ? Math.min(60_000, Math.max(250, retryAfterMs)) : 250 * 2 ** attempt;
+              await abortableSleep(delayMs, reqSig.signal);
+              continue;
+            }
+          } else if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
             await abortableSleep(250 * 2 ** attempt, reqSig.signal);
             continue;
           }
@@ -1209,7 +1265,7 @@ export class NativeHttpRuntime implements AgentRuntime {
 
         let stepText = "";
         let stepHasText = false;
-        let stepUsage: { tokenIn: number; tokenOut: number } | null = null;
+        let stepUsage: { tokenIn: number; tokenOut: number; cacheReadTokens?: number } | null = null;
         const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
         let orderedToolCalls: Array<{ id: string; name: string; arguments: string }> = [];
 
@@ -1231,7 +1287,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (item.kind === "sse") {
             if (item.data === "[DONE]") break;
             let chunk: {
-              error?: { message?: string };
+              error?: { message?: string; status?: number; code?: number; type?: string };
               choices?: Array<{
                 delta?: {
                   content?: string | null;
@@ -1251,7 +1307,11 @@ export class NativeHttpRuntime implements AgentRuntime {
                   tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
                 };
               }>;
-              usage?: { prompt_tokens?: number; completion_tokens?: number };
+              usage?: {
+                prompt_tokens?: number;
+                completion_tokens?: number;
+                prompt_tokens_details?: { cached_tokens?: number };
+              };
             };
             try {
               chunk = JSON.parse(item.data);
@@ -1260,12 +1320,20 @@ export class NativeHttpRuntime implements AgentRuntime {
             }
 
             if (chunk.error) {
+              if (isRateLimitErrorPayload(chunk.error)) {
+                yield {
+                  type: "rate_limited",
+                  raw: this.scrubber.scrub(chunk.error.message || JSON.stringify(chunk.error)),
+                };
+              }
               throw new Error(chunk.error.message || JSON.stringify(chunk.error));
             }
             if (chunk.usage) {
+              const cachedTokens = chunk.usage.prompt_tokens_details?.cached_tokens;
               stepUsage = {
                 tokenIn: chunk.usage.prompt_tokens ?? 0,
                 tokenOut: chunk.usage.completion_tokens ?? 0,
+                ...(typeof cachedTokens === "number" && cachedTokens > 0 ? { cacheReadTokens: cachedTokens } : {}),
               };
             }
             const choice = chunk.choices?.[0];
@@ -1326,7 +1394,11 @@ export class NativeHttpRuntime implements AgentRuntime {
                   tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
                 };
               }>;
-              usage?: { prompt_tokens?: number; completion_tokens?: number };
+              usage?: {
+                prompt_tokens?: number;
+                completion_tokens?: number;
+                prompt_tokens_details?: { cached_tokens?: number };
+              };
             };
             const msg = data.choices?.[0]?.message;
             const thoughtText = msg?.reasoning_content ?? msg?.reasoning;
@@ -1349,9 +1421,11 @@ export class NativeHttpRuntime implements AgentRuntime {
               });
             }
             if (data.usage) {
+              const cachedTokens = data.usage.prompt_tokens_details?.cached_tokens;
               stepUsage = {
                 tokenIn: data.usage.prompt_tokens ?? 0,
                 tokenOut: data.usage.completion_tokens ?? 0,
+                ...(typeof cachedTokens === "number" && cachedTokens > 0 ? { cacheReadTokens: cachedTokens } : {}),
               };
             }
           }
@@ -1363,7 +1437,12 @@ export class NativeHttpRuntime implements AgentRuntime {
           .filter((v) => v.name);
 
         if (stepUsage) {
-          yield { type: "usage", tokenIn: stepUsage.tokenIn, tokenOut: stepUsage.tokenOut };
+          yield {
+            type: "usage",
+            tokenIn: stepUsage.tokenIn,
+            tokenOut: stepUsage.tokenOut,
+            ...(stepUsage.cacheReadTokens !== undefined ? { cacheReadTokens: stepUsage.cacheReadTokens } : {}),
+          };
         }
 
         if (orderedToolCalls.length > 0 && onToolCall && !mustDisableTools) {
@@ -1534,7 +1613,20 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (res.ok) break;
 
           const errText = await res.text();
-          if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
+          if (res.status === 429) {
+            const retryAfterMs = parseRetryAfterMs(res, errText);
+            yield {
+              type: "rate_limited",
+              ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+              raw: this.scrubber.scrub(errText.slice(0, 400)),
+            };
+            if (attempt < 3) {
+              const delayMs =
+                retryAfterMs !== undefined ? Math.min(60_000, Math.max(250, retryAfterMs)) : 250 * 2 ** attempt;
+              await abortableSleep(delayMs, reqSig.signal);
+              continue;
+            }
+          } else if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
             await abortableSleep(250 * 2 ** attempt, reqSig.signal);
             continue;
           }
@@ -1551,8 +1643,12 @@ export class NativeHttpRuntime implements AgentRuntime {
 
         const modelParts: Array<Record<string, unknown>> = [];
         const functionCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
-        let latestUsage: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } | null =
-          null;
+        let latestUsage: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          thoughtsTokenCount?: number;
+          cachedContentTokenCount?: number;
+        } | null = null;
         let stepHasText = false;
 
         const processParts = (parts: Array<Record<string, unknown>>): NormalizedAgentEvent[] => {
@@ -1589,12 +1685,13 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (item.kind === "sse") {
             if (item.data === "[DONE]") break;
             let chunk: {
-              error?: { message?: string };
+              error?: { message?: string; status?: number; code?: number };
               candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }>;
               usageMetadata?: {
                 promptTokenCount?: number;
                 candidatesTokenCount?: number;
                 thoughtsTokenCount?: number;
+                cachedContentTokenCount?: number;
               };
             };
             try {
@@ -1603,6 +1700,12 @@ export class NativeHttpRuntime implements AgentRuntime {
               continue;
             }
             if (chunk.error) {
+              if (isRateLimitErrorPayload(chunk.error)) {
+                yield {
+                  type: "rate_limited",
+                  raw: this.scrubber.scrub(chunk.error.message || JSON.stringify(chunk.error)),
+                };
+              }
               throw new Error(chunk.error.message || JSON.stringify(chunk.error));
             }
             if (chunk.usageMetadata) {
@@ -1619,6 +1722,7 @@ export class NativeHttpRuntime implements AgentRuntime {
                 promptTokenCount?: number;
                 candidatesTokenCount?: number;
                 thoughtsTokenCount?: number;
+                cachedContentTokenCount?: number;
               };
             };
             if (data.usageMetadata) latestUsage = data.usageMetadata;
@@ -1630,10 +1734,12 @@ export class NativeHttpRuntime implements AgentRuntime {
         }
 
         if (latestUsage) {
+          const cacheReadTokens = latestUsage.cachedContentTokenCount;
           yield {
             type: "usage",
             tokenIn: latestUsage.promptTokenCount ?? 0,
             tokenOut: (latestUsage.candidatesTokenCount ?? 0) + (latestUsage.thoughtsTokenCount ?? 0),
+            ...(typeof cacheReadTokens === "number" && cacheReadTokens > 0 ? { cacheReadTokens } : {}),
           };
         }
 
@@ -1796,7 +1902,20 @@ export class NativeHttpRuntime implements AgentRuntime {
           if (res.ok) break;
 
           const errText = await res.text();
-          if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
+          if (res.status === 429) {
+            const retryAfterMs = parseRetryAfterMs(res, errText);
+            yield {
+              type: "rate_limited",
+              ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+              raw: this.scrubber.scrub(errText.slice(0, 400)),
+            };
+            if (attempt < 3) {
+              const delayMs =
+                retryAfterMs !== undefined ? Math.min(60_000, Math.max(250, retryAfterMs)) : 250 * 2 ** attempt;
+              await abortableSleep(delayMs, reqSig.signal);
+              continue;
+            }
+          } else if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < 3) {
             await abortableSleep(250 * 2 ** attempt, reqSig.signal);
             continue;
           }
@@ -1825,6 +1944,8 @@ export class NativeHttpRuntime implements AgentRuntime {
 
         let stepInTokens = 0;
         let stepOutTokens = 0;
+        let stepCacheReadTokens = 0;
+        let stepCacheWriteTokens = 0;
         let stepHasText = false;
         const blockBuilders = new Map<
           number,
@@ -1863,12 +1984,27 @@ export class NativeHttpRuntime implements AgentRuntime {
             }
             const evType = String(payload.type ?? item.event ?? "");
             if (evType === "error") {
-              const errObj = payload.error as { message?: string } | undefined;
+              const errObj = payload.error as { message?: string; type?: string; status?: number; code?: number } | undefined;
+              if (isRateLimitErrorPayload(errObj ?? payload)) {
+                yield {
+                  type: "rate_limited",
+                  raw: this.scrubber.scrub(errObj?.message || JSON.stringify(payload)),
+                };
+              }
               throw new Error(errObj?.message || JSON.stringify(payload));
             } else if (evType === "message_start") {
-              const msg = payload.message as { usage?: { input_tokens?: number; output_tokens?: number } } | undefined;
+              const msg = payload.message as {
+                usage?: {
+                  input_tokens?: number;
+                  output_tokens?: number;
+                  cache_read_input_tokens?: number;
+                  cache_creation_input_tokens?: number;
+                };
+              } | undefined;
               stepInTokens = msg?.usage?.input_tokens ?? stepInTokens;
               stepOutTokens = msg?.usage?.output_tokens ?? stepOutTokens;
+              stepCacheReadTokens = msg?.usage?.cache_read_input_tokens ?? stepCacheReadTokens;
+              stepCacheWriteTokens = msg?.usage?.cache_creation_input_tokens ?? stepCacheWriteTokens;
             } else if (evType === "content_block_start") {
               const idx = Number(payload.index ?? 0);
               const cb = (payload.content_block ?? {}) as { type?: string; id?: string; name?: string };
@@ -1907,9 +2043,23 @@ export class NativeHttpRuntime implements AgentRuntime {
                 builder.jsonChunks = (builder.jsonChunks ?? "") + delta.partial_json;
               }
             } else if (evType === "message_delta") {
-              const usage = payload.usage as { output_tokens?: number } | undefined;
+              const usage = payload.usage as {
+                output_tokens?: number;
+                input_tokens?: number;
+                cache_read_input_tokens?: number;
+                cache_creation_input_tokens?: number;
+              } | undefined;
               if (usage?.output_tokens !== undefined) {
                 stepOutTokens = usage.output_tokens;
+              }
+              if (usage?.input_tokens !== undefined) {
+                stepInTokens = usage.input_tokens;
+              }
+              if (usage?.cache_read_input_tokens !== undefined) {
+                stepCacheReadTokens = usage.cache_read_input_tokens;
+              }
+              if (usage?.cache_creation_input_tokens !== undefined) {
+                stepCacheWriteTokens = usage.cache_creation_input_tokens;
               }
             }
           } else {
@@ -1923,11 +2073,18 @@ export class NativeHttpRuntime implements AgentRuntime {
                 name?: string;
                 input?: Record<string, unknown>;
               }>;
-              usage?: { input_tokens?: number; output_tokens?: number };
+              usage?: {
+                input_tokens?: number;
+                output_tokens?: number;
+                cache_read_input_tokens?: number;
+                cache_creation_input_tokens?: number;
+              };
             };
             if (data.usage) {
               stepInTokens = data.usage.input_tokens ?? 0;
               stepOutTokens = data.usage.output_tokens ?? 0;
+              stepCacheReadTokens = data.usage.cache_read_input_tokens ?? 0;
+              stepCacheWriteTokens = data.usage.cache_creation_input_tokens ?? 0;
             }
             const contentBlocks = data.content ?? [];
             for (let idx = 0; idx < contentBlocks.length; idx++) {
@@ -1957,8 +2114,14 @@ export class NativeHttpRuntime implements AgentRuntime {
           }
         }
 
-        if (stepInTokens > 0 || stepOutTokens > 0) {
-          yield { type: "usage", tokenIn: stepInTokens, tokenOut: stepOutTokens };
+        if (stepInTokens > 0 || stepOutTokens > 0 || stepCacheReadTokens > 0 || stepCacheWriteTokens > 0) {
+          yield {
+            type: "usage",
+            tokenIn: stepInTokens,
+            tokenOut: stepOutTokens,
+            ...(stepCacheReadTokens > 0 ? { cacheReadTokens: stepCacheReadTokens } : {}),
+            ...(stepCacheWriteTokens > 0 ? { cacheWriteTokens: stepCacheWriteTokens } : {}),
+          };
         }
 
         const orderedBlocks = [...blockBuilders.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);

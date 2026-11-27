@@ -271,6 +271,9 @@ export function startBotFactoryDaemon(overrides?: {
   const { port, url } = server.start();
   engine.setBoundPort(port);
   nativeRuntime.setBlockedSelfPort(port);
+  void engine.startKernel().catch((err) => {
+    console.error("[bot-factory] DaemonKernel startup failed:", err);
+  });
   core.startOutboxWorker(200);
   engine.getAutonomyLoop().resumePersistedGoals();
   memory.startDecaySweeper();

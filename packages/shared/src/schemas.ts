@@ -15,16 +15,27 @@ export const ReasoningEffortSchema = z.enum(["low", "medium", "high", "max"]);
 
 export const SubagentModeSchema = z.enum(["readonly", "code"]);
 
+export const BillingModeSchema = z.enum(["byok_metered", "byos_subscription", "local_free"]);
+
+export const ModelPricingSchema = z.object({
+  inputPer1M: z.number().nonnegative(),
+  outputPer1M: z.number().nonnegative(),
+  cacheReadPer1M: z.number().nonnegative().optional(),
+  cacheWritePer1M: z.number().nonnegative().optional(),
+});
+
 export const ModelEntrySchema = z.object({
   id: z.string().min(1),
   capabilities: z.array(z.string()).default([]),
   tier: z.enum(["flagship", "balanced", "fast"]).default("balanced"),
+  pricing: ModelPricingSchema.optional(),
 });
 
 export const ProviderConfigSchema = z.object({
   runtime: RuntimeKindSchema,
   protocol: ProviderProtocolSchema.optional(),
   adapter: CliStreamAdapterSchema.optional(),
+  billingMode: BillingModeSchema.optional(),
   baseUrl: z
     .string()
     .url()
@@ -145,10 +156,15 @@ export const TaskStatusSchema = z.enum([
   "ready",
   "claimed",
   "in_review",
+  "awaiting_human",
   "verified",
   "merged",
   "blocked",
 ]);
+
+export const SealOrderSchema = z.enum(["nous", "octal", "round", "draft"]);
+
+export const FailurePolicySchema = z.enum(["retry_then_escalate", "degrade_partial", "fail_mission"]);
 
 export const AnnotationStatusSchema = z.enum([
   "open",
@@ -221,6 +237,296 @@ export const PermissionDecisionSchema = z.enum(["allow_once", "allow_session", "
 export const MemoryL1TargetSchema = z.enum(["user", "global", "project"]);
 
 export const TeamGoalStatusSchema = z.enum(["active", "completed", "blocked"]);
+
+// --- Wave 1 Domain Schemas ---
+
+export const UsageCostStatusSchema = z.enum([
+  "priced",
+  "reported",
+  "estimated",
+  "byos_included",
+  "local_free",
+  "unpriced",
+]);
+
+export const UsageLedgerRecordSchema = z.object({
+  id: z.string().min(1),
+  ts: z.number().int().nonnegative(),
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  runtimeKind: RuntimeKindSchema,
+  billingMode: BillingModeSchema.nullable().optional(),
+  projectId: z.string().nullable().optional(),
+  missionId: z.string().nullable().optional(),
+  scheduleId: z.string().nullable().optional(),
+  taskId: z.string().nullable().optional(),
+  agentId: z.string().nullable().optional(),
+  sessionId: z.string().nullable().optional(),
+  tokenIn: z.number().int().nonnegative(),
+  tokenOut: z.number().int().nonnegative(),
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative(),
+  costStatus: UsageCostStatusSchema,
+  meta: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const BudgetScopeTypeSchema = z.enum(["global_daily", "project", "schedule", "mission", "task"]);
+
+export const BudgetPolicyRecordSchema = z.object({
+  scopeType: BudgetScopeTypeSchema,
+  scopeId: z.string().min(1),
+  softUsd: z.number().nonnegative().nullable().optional(),
+  hardUsd: z.number().nonnegative().nullable().optional(),
+  maxTurns: z.number().int().positive().nullable().optional(),
+  maxByosCallsPerHour: z.number().int().positive().nullable().optional(),
+  killSwitch: z.boolean(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const BudgetBreachNoticeSchema = z.object({
+  scopeType: BudgetScopeTypeSchema,
+  scopeId: z.string().min(1),
+  kind: z.enum(["soft", "hard", "byos_rate", "kill_switch"]),
+  currentValue: z.number().nonnegative(),
+  limitValue: z.number().nonnegative(),
+});
+
+export const BudgetSummaryProjectionSchema = z.object({
+  killSwitchActive: z.boolean(),
+  globalDailyUsd: z.number().nonnegative(),
+  globalDailySoftUsd: z.number().nonnegative().nullable().optional(),
+  globalDailyHardUsd: z.number().nonnegative().nullable().optional(),
+  byProjectUsd: z.record(z.string(), z.number()).optional(),
+  byProviderUsd: z.record(z.string(), z.number()).optional(),
+  byosCallsLastHour: z.number().int().nonnegative().optional(),
+  totalTokensIn: z.number().int().nonnegative().optional(),
+  totalTokensOut: z.number().int().nonnegative().optional(),
+  totalCacheReadTokens: z.number().int().nonnegative().optional(),
+  totalCacheWriteTokens: z.number().int().nonnegative().optional(),
+  policies: z.array(BudgetPolicyRecordSchema).optional(),
+  breachedScopes: z.array(BudgetBreachNoticeSchema).optional(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const EscalationKindSchema = z.enum([
+  "permission",
+  "merge_approval",
+  "verifier_needs_human",
+  "unknown_admission",
+  "budget_breach",
+  "mission_blocked",
+]);
+
+export const RiskTierSchema = z.enum(["low", "medium", "high", "critical"]);
+
+export const EscalationStateSchema = z.enum(["pending", "decided", "expired", "cancelled"]);
+
+export const EscalationResumePolicySchema = z.enum(["resume_turn", "checkpoint_park", "manual", "none"]);
+
+export const DecisionOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  summary: z.string(),
+  riskTier: RiskTierSchema,
+  pros: z.array(z.string()),
+  cons: z.array(z.string()),
+  reversibility: z.enum(["reversible", "partial", "irreversible"]),
+  estimatedCostUsd: z.number().nonnegative().optional(),
+});
+
+export const DecisionAssumptionSchema = z.object({
+  id: z.string().min(1),
+  statement: z.string().min(1),
+  confidence: z.enum(["high", "medium", "low"]),
+  verified: z.boolean(),
+  evidenceRef: z.string().optional(),
+});
+
+export const DecisionRecommendationSchema = z.object({
+  optionId: z.string().min(1),
+  rationale: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+});
+
+export const DecisionSecondOpinionSchema = z.object({
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  preferredOptionId: z.string().min(1),
+  critique: z.string(),
+  blindSpots: z.array(z.string()),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const DecisionReportSchema = z.object({
+  evidence: z.array(z.string()),
+  options: z.array(DecisionOptionSchema),
+  steelman: z.record(z.string(), z.string()),
+  assumptions: z.array(DecisionAssumptionSchema),
+  recommendation: DecisionRecommendationSchema.nullable().optional(),
+  secondOpinion: DecisionSecondOpinionSchema.nullable().optional(),
+});
+
+export const EscalationRecordSchema = z.object({
+  id: z.string().min(1),
+  kind: EscalationKindSchema,
+  projectId: z.string().nullable().optional(),
+  missionId: z.string().nullable().optional(),
+  taskId: z.string().nullable().optional(),
+  agentId: z.string().nullable().optional(),
+  sessionId: z.string().nullable().optional(),
+  riskTier: RiskTierSchema,
+  title: z.string().min(1),
+  summary: z.string(),
+  report: DecisionReportSchema,
+  state: EscalationStateSchema,
+  decision: z.string().nullable().optional(),
+  decidedBy: z.string().nullable().optional(),
+  channel: z.string().nullable().optional(),
+  nonceHash: z.string().nullable().optional(),
+  resumePolicy: EscalationResumePolicySchema,
+  createdAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative().nullable().optional(),
+  decidedAt: z.number().int().nonnegative().nullable().optional(),
+});
+
+export const PermissionGrantScopeSchema = z.enum(["once", "session", "mission", "project"]);
+
+export const PermissionGrantRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().nullable().optional(),
+  missionId: z.string().nullable().optional(),
+  agentId: z.string().nullable().optional(),
+  permClassKey: z.string().min(1),
+  commandHash: z.string().nullable().optional(),
+  scope: PermissionGrantScopeSchema,
+  grantedBy: z.string().nullable().optional(),
+  escalationId: z.string().nullable().optional(),
+  expiresAt: z.number().int().nonnegative().nullable().optional(),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const ScheduleKindSchema = z.enum(["cron", "once"]);
+
+export const ScheduleMisfirePolicySchema = z.enum(["skip", "run_once_latest", "catch_up_bounded"]);
+
+export const ScheduleOverlapPolicySchema = z.enum(["skip_if_running", "queue", "cancel_prev"]);
+
+export const ScheduleStatusSchema = z.enum(["active", "paused", "completed", "error"]);
+
+export const ScheduleRunStatusSchema = z.enum(["queued", "running", "completed", "failed", "skipped", "cancelled"]);
+
+export const ScheduleRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  name: z.string().min(1),
+  kind: ScheduleKindSchema,
+  cronExpr: z.string().nullable().optional(),
+  runAt: z.number().int().nonnegative().nullable().optional(),
+  timezone: z.string().min(1),
+  misfirePolicy: ScheduleMisfirePolicySchema,
+  overlapPolicy: ScheduleOverlapPolicySchema,
+  maxCatchUpRuns: z.number().int().min(0),
+  status: ScheduleStatusSchema,
+  crewId: z.string().nullable().optional(),
+  blueprintId: z.string().nullable().optional(),
+  promptTemplate: z.string(),
+  budgetUsd: z.number().nonnegative().nullable().optional(),
+  nextRunAt: z.number().int().nonnegative().nullable().optional(),
+  lastRunAt: z.number().int().nonnegative().nullable().optional(),
+  lastRunStatus: ScheduleRunStatusSchema.nullable().optional(),
+  lastError: z.string().nullable().optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const ScheduleRunRecordSchema = z.object({
+  id: z.string().min(1),
+  scheduleId: z.string().min(1),
+  projectId: z.string().min(1),
+  missionId: z.string().nullable().optional(),
+  idempotencyKey: z.string().min(1),
+  scheduledFor: z.number().int().nonnegative(),
+  startedAt: z.number().int().nonnegative().nullable().optional(),
+  finishedAt: z.number().int().nonnegative().nullable().optional(),
+  status: ScheduleRunStatusSchema,
+  error: z.string().nullable().optional(),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const BotProfileRecordSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  role: z.string().min(1),
+  description: z.string(),
+  scope: AgentScopeSchema,
+  defaultProvider: z.string().nullable().optional(),
+  defaultModel: z.string().nullable().optional(),
+  autonomyLevel: AutonomyLevelSchema.optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  systemPromptSuffix: z.string().nullable().optional(),
+  allowedTools: z.array(z.string()).optional(),
+  sealOrder: SealOrderSchema,
+  sealSvgPath: z.string().nullable().optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const CrewMemberSpecSchema = z.object({
+  profileId: z.string().min(1),
+  roleLabel: z.string().optional(),
+  count: z.number().int().positive().optional(),
+});
+
+export const CrewRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().nullable().optional(),
+  name: z.string().min(1),
+  description: z.string(),
+  leadProfileId: z.string().nullable().optional(),
+  members: z.array(CrewMemberSpecSchema),
+  defaultFailurePolicy: FailurePolicySchema,
+  defaultBudgetUsd: z.number().nonnegative().nullable().optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const TaskSpecNodeSchema = z.object({
+  key: z.string().min(1),
+  title: z.string().min(1).max(512),
+  specMd: z.string().max(65_536),
+  priority: z.number().int().min(1).max(5).optional(),
+  dependsOnKeys: z.array(z.string().min(1)).optional(),
+  profileId: z.string().optional(),
+  ownedPaths: z.array(z.string()).optional(),
+  doneConditions: z.array(z.string()).optional(),
+  verificationPlan: z.string().optional(),
+  failurePolicy: FailurePolicySchema.optional(),
+});
+
+export const TeamBlueprintRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().nullable().optional(),
+  name: z.string().min(1),
+  description: z.string(),
+  crewId: z.string().nullable().optional(),
+  tasks: z.array(TaskSpecNodeSchema),
+  defaultFailurePolicy: FailurePolicySchema,
+  defaultBudgetUsd: z.number().nonnegative().nullable().optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const ArtifactLeaseRecordSchema = z.object({
+  resourceKey: z.string().min(1),
+  projectId: z.string().min(1),
+  taskId: z.string().min(1),
+  agentId: z.string().min(1),
+  leaseToken: z.string().min(1),
+  acquiredAt: z.number().int().nonnegative(),
+  heartbeatAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative(),
+});
 
 // --- Typed WebSocket RPC Command Schema ---
 
@@ -453,5 +759,156 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     commandId: z.string().max(128),
     type: z.literal("inbox.dismiss"),
     noticeId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("budget.set"),
+    scopeType: BudgetScopeTypeSchema,
+    scopeId: z.string().min(1),
+    softUsd: z.number().nonnegative().nullable().optional(),
+    hardUsd: z.number().nonnegative().nullable().optional(),
+    maxTurns: z.number().int().positive().nullable().optional(),
+    maxByosCallsPerHour: z.number().int().positive().nullable().optional(),
+    killSwitch: z.boolean().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("budget.kill_switch"),
+    enabled: z.boolean(),
+    scopeType: BudgetScopeTypeSchema.optional(),
+    scopeId: z.string().min(1).optional(),
+    reason: z.string().max(500).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("budget.summary"),
+    projectId: z.string().optional(),
+    missionId: z.string().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("escalation.respond"),
+    escalationId: z.string().min(1),
+    decision: z.string().min(1).max(512),
+    decidedBy: z.string().max(128).optional(),
+    channel: z.string().max(64).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("escalation.second_opinion"),
+    escalationId: z.string().min(1),
+    provider: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("schedule.create"),
+    projectId: z.string().min(1),
+    name: z.string().min(1).max(160),
+    kind: ScheduleKindSchema,
+    cronExpr: z.string().max(120).optional(),
+    runAt: z.number().int().nonnegative().optional(),
+    timezone: z.string().min(1).max(64).optional(),
+    misfirePolicy: ScheduleMisfirePolicySchema.optional(),
+    overlapPolicy: ScheduleOverlapPolicySchema.optional(),
+    maxCatchUpRuns: z.number().int().min(0).max(20).optional(),
+    crewId: z.string().optional(),
+    blueprintId: z.string().optional(),
+    promptTemplate: z.string().min(1).max(65_536),
+    budgetUsd: z.number().nonnegative().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("schedule.update"),
+    scheduleId: z.string().min(1),
+    name: z.string().min(1).max(160).optional(),
+    cronExpr: z.string().max(120).nullable().optional(),
+    runAt: z.number().int().nonnegative().nullable().optional(),
+    timezone: z.string().min(1).max(64).optional(),
+    misfirePolicy: ScheduleMisfirePolicySchema.optional(),
+    overlapPolicy: ScheduleOverlapPolicySchema.optional(),
+    maxCatchUpRuns: z.number().int().min(0).max(20).optional(),
+    status: ScheduleStatusSchema.optional(),
+    crewId: z.string().nullable().optional(),
+    blueprintId: z.string().nullable().optional(),
+    promptTemplate: z.string().min(1).max(65_536).optional(),
+    budgetUsd: z.number().nonnegative().nullable().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("schedule.pause"),
+    scheduleId: z.string().min(1),
+    paused: z.boolean().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("schedule.delete"),
+    scheduleId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("schedule.trigger_now"),
+    scheduleId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.create"),
+    name: z.string().min(1).max(120),
+    role: z.string().min(1).max(120),
+    description: z.string().max(2000).optional(),
+    scope: AgentScopeSchema.optional(),
+    defaultProvider: z.string().min(1).optional(),
+    defaultModel: z.string().min(1).optional(),
+    autonomyLevel: AutonomyLevelSchema.optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
+    systemPromptSuffix: z.string().max(16_384).optional(),
+    allowedTools: z.array(z.string().min(1)).optional(),
+    sealOrder: SealOrderSchema.optional(),
+    sealSvgPath: z.string().max(256).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.list"),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("crew.create"),
+    projectId: z.string().min(1).optional(),
+    name: z.string().min(1).max(120),
+    description: z.string().max(2000).optional(),
+    leadProfileId: z.string().min(1).optional(),
+    members: z.array(CrewMemberSpecSchema).min(1),
+    defaultFailurePolicy: FailurePolicySchema.optional(),
+    defaultBudgetUsd: z.number().nonnegative().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("crew.list"),
+    projectId: z.string().min(1).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("mission.quick_run"),
+    projectId: z.string().min(1),
+    goal: z.string().min(1).max(65_536),
+    profileId: z.string().min(1).optional(),
+    provider: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    autonomyLevel: AutonomyLevelSchema.optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
+    budgetUsd: z.number().nonnegative().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("mission.blueprint_spawn"),
+    projectId: z.string().min(1),
+    blueprintId: z.string().min(1).optional(),
+    crewId: z.string().min(1).optional(),
+    goal: z.string().min(1).max(65_536),
+    tasks: z.array(TaskSpecNodeSchema).optional(),
+    budgetUsd: z.number().nonnegative().optional(),
+    failurePolicy: FailurePolicySchema.optional(),
+    autonomyLevel: AutonomyLevelSchema.optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
   }),
 ]);

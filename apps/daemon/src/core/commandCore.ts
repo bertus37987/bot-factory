@@ -15,6 +15,9 @@ export interface RegisterEffectOptions {
   concurrencyKey?: (eff: OutboxEffectRow) => string | null;
 }
 export type PostCommitListener = (topic: SubscriptionTopic, eventType: string, payload: unknown, seq: number) => void;
+export type EffectGuardResult = { allow: true } | { allow: false; reason: string; retryAt?: number };
+export type EffectGuard = (eff: OutboxEffectRow) => EffectGuardResult;
+export type TickCallback = () => void | Promise<void>;
 
 interface RegisteredHandler {
   handler: EffectHandler;
@@ -22,14 +25,25 @@ interface RegisteredHandler {
   concurrencyKey?: (eff: OutboxEffectRow) => string | null;
 }
 
+interface RegisteredTick {
+  intervalMs: number;
+  fn: TickCallback;
+  timer: ReturnType<typeof setInterval> | null;
+  inFlight: boolean;
+}
+
 export class CommandCore {
   private readonly handlers = new Map<string, RegisteredHandler>();
   private readonly listeners = new Set<PostCommitListener>();
+  private readonly effectGuards = new Set<EffectGuard>();
+  private readonly ticks = new Set<RegisteredTick>();
   private readonly inFlightIds = new Set<string>();
+  private readonly yieldedWorkEffectIds = new Set<string>();
   private readonly activeConcurrencyKeys = new Set<string>();
   private readonly activePromises = new Set<Promise<void>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private workInFlightCount = 0;
+  private unscopedYieldedSlots = 0;
   private completedSinceBoot = 0;
   private stopped = false;
   private nextBroadcastSeq: number;
@@ -44,6 +58,102 @@ export class CommandCore {
   public onPostCommit(listener: PostCommitListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  public registerEffectGuard(guard: EffectGuard): () => void {
+    this.effectGuards.add(guard);
+    return () => {
+      this.effectGuards.delete(guard);
+    };
+  }
+
+  private startTickTimer(entry: RegisteredTick): void {
+    if (entry.timer) return;
+    entry.timer = setInterval(() => {
+      if (this.stopped || this.db.isClosed() || entry.inFlight) return;
+      entry.inFlight = true;
+      void Promise.resolve()
+        .then(() => entry.fn())
+        .catch(() => {
+          // Isolate tick failures from the outbox loop
+        })
+        .finally(() => {
+          entry.inFlight = false;
+        });
+    }, entry.intervalMs);
+  }
+
+  public registerTick(intervalMs: number, fn: TickCallback): () => void {
+    const entry: RegisteredTick = {
+      intervalMs: Math.max(10, Math.trunc(intervalMs)),
+      fn,
+      timer: null,
+      inFlight: false,
+    };
+    this.ticks.add(entry);
+    if (!this.stopped && this.timer !== null) {
+      this.startTickTimer(entry);
+    }
+    return () => {
+      if (entry.timer) {
+        clearInterval(entry.timer);
+        entry.timer = null;
+      }
+      this.ticks.delete(entry);
+    };
+  }
+
+  public getWorkInFlightCount(): number {
+    return this.workInFlightCount;
+  }
+
+  public yieldWorkSlot(effectId?: string): boolean {
+    if (effectId !== undefined) {
+      if (!this.inFlightIds.has(effectId) || this.yieldedWorkEffectIds.has(effectId)) {
+        return false;
+      }
+      this.yieldedWorkEffectIds.add(effectId);
+      this.workInFlightCount = Math.max(0, this.workInFlightCount - 1);
+    } else {
+      if (this.workInFlightCount <= 0) {
+        return false;
+      }
+      this.unscopedYieldedSlots += 1;
+      this.workInFlightCount = Math.max(0, this.workInFlightCount - 1);
+    }
+    if (!this.stopped && !this.db.isClosed()) {
+      queueMicrotask(() => {
+        this.dispatchReadyEffects();
+      });
+    }
+    return true;
+  }
+
+  public reclaimWorkSlot(effectId?: string): boolean {
+    if (effectId !== undefined) {
+      if (!this.yieldedWorkEffectIds.delete(effectId)) {
+        return false;
+      }
+      this.workInFlightCount += 1;
+      return true;
+    }
+    if (this.unscopedYieldedSlots <= 0) {
+      return false;
+    }
+    this.unscopedYieldedSlots -= 1;
+    this.workInFlightCount += 1;
+    return true;
+  }
+
+  public adjustWorkInFlight(delta: number): number {
+    const d = Math.trunc(delta);
+    this.workInFlightCount = Math.max(0, this.workInFlightCount + d);
+    if (d < 0 && !this.stopped && !this.db.isClosed()) {
+      queueMicrotask(() => {
+        this.dispatchReadyEffects();
+      });
+    }
+    return this.workInFlightCount;
   }
 
   public registerEffectHandler(effectType: string, handler: EffectHandler, options?: RegisterEffectOptions): void {
@@ -126,10 +236,14 @@ export class CommandCore {
 
   public startOutboxWorker(intervalMs = 250): void {
     this.stopped = false;
-    if (this.timer) return;
-    this.timer = setInterval(() => {
-      this.dispatchReadyEffects();
-    }, intervalMs);
+    if (!this.timer) {
+      this.timer = setInterval(() => {
+        this.dispatchReadyEffects();
+      }, intervalMs);
+    }
+    for (const entry of this.ticks) {
+      this.startTickTimer(entry);
+    }
   }
 
   public stopOutboxWorker(): void {
@@ -137,6 +251,12 @@ export class CommandCore {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    for (const entry of this.ticks) {
+      if (entry.timer) {
+        clearInterval(entry.timer);
+        entry.timer = null;
+      }
     }
   }
 
@@ -237,6 +357,33 @@ export class CommandCore {
         continue;
       }
 
+      if (reg.lane !== "control" && this.effectGuards.size > 0) {
+        let blocked: { reason: string; retryAt?: number } | null = null;
+        for (const guard of this.effectGuards) {
+          try {
+            const verdict = guard(candidate);
+            if (!verdict.allow) {
+              blocked = { reason: verdict.reason, retryAt: verdict.retryAt };
+              break;
+            }
+          } catch (err) {
+            blocked = {
+              reason: `effect_guard_error:${err instanceof Error ? err.message : String(err)}`,
+            };
+            break;
+          }
+        }
+        if (blocked) {
+          const nextAttemptAt = blocked.retryAt ?? Date.now() + 15_000;
+          try {
+            this.db.settleOutboxEffect(candidate.id, "pending", blocked.reason, nextAttemptAt);
+          } catch {
+            // Teardown / quarantine race
+          }
+          continue;
+        }
+      }
+
       const claimed = this.db.claimOutboxEffectById(candidate.id);
       if (!claimed) continue;
 
@@ -277,7 +424,8 @@ export class CommandCore {
       if (concurrencyKey !== null) {
         this.activeConcurrencyKeys.delete(concurrencyKey);
       }
-      if (reg.lane === "work") {
+      const wasYielded = this.yieldedWorkEffectIds.delete(eff.id);
+      if (reg.lane === "work" && !wasYielded) {
         this.workInFlightCount = Math.max(0, this.workInFlightCount - 1);
       }
       this.activePromises.delete(promise);

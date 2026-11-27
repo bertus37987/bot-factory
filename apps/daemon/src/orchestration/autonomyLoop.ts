@@ -2,6 +2,7 @@ import {
   newId,
   type AgentRecord,
   type AutonomyLevel,
+  type FailurePolicy,
   type HubConfig,
   type ProjectRecord,
   type QuietStatusProjection,
@@ -14,7 +15,7 @@ import {
 } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
-import type { StateDatabase } from "../db/database";
+import type { PersistedTeamGoalRow, StateDatabase } from "../db/database";
 import { expectDefined } from "../utils/assertions";
 
 export interface GoalContext {
@@ -26,6 +27,12 @@ export interface GoalContext {
   reasoningEffort?: ReasoningEffort;
   taskIds: string[];
   reported: boolean;
+  crewId?: string | null;
+  lane?: "quick" | "crew";
+  scheduleId?: string | null;
+  budgetUsd?: number | null;
+  failurePolicy?: FailurePolicy;
+  completedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -147,10 +154,28 @@ function formatVerifierRetryFeedback(
   return scrub(combined || "Independent verifier flagged failures; check handoff and worktree diff.");
 }
 
+function rowToGoalContext(row: PersistedTeamGoalRow): GoalContext {
+  return {
+    goalId: row.goalId,
+    projectId: row.projectId,
+    goal: row.goal,
+    status: row.status,
+    autonomyLevel: row.autonomyLevel,
+    reasoningEffort: row.reasoningEffort,
+    taskIds: [...row.taskIds],
+    reported: row.reported,
+    crewId: row.crewId,
+    lane: row.lane,
+    scheduleId: row.scheduleId,
+    budgetUsd: row.budgetUsd,
+    failurePolicy: row.failurePolicy,
+    completedAt: row.completedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 export class AutonomyLoop {
-  private readonly goals = new Map<string, GoalContext>();
-  private readonly activeGoalByProject = new Map<string, string>();
-  private readonly autonomousTaskIds = new Set<string>();
   private readonly pendingCheckKeys = new Set<string>();
 
   constructor(
@@ -158,58 +183,27 @@ export class AutonomyLoop {
     private readonly core: CommandCore,
     private readonly scrubber: SecretScrubber,
     private readonly callbacks: AutonomyLoopCallbacks,
-  ) {
-    this.rehydrateFromDb();
-  }
-
-  private rehydrateFromDb(): void {
-    try {
-      const savedGoals = this.db.listTeamGoals();
-      for (const row of savedGoals) {
-        this.goals.set(row.goalId, {
-          goalId: row.goalId,
-          projectId: row.projectId,
-          goal: row.goal,
-          status: row.status,
-          autonomyLevel: row.autonomyLevel,
-          reasoningEffort: row.reasoningEffort,
-          taskIds: [...row.taskIds],
-          reported: row.reported,
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-        });
-        for (const tid of row.taskIds) {
-          this.autonomousTaskIds.add(tid);
-        }
-        if (row.status === "active" && !this.activeGoalByProject.has(row.projectId)) {
-          this.activeGoalByProject.set(row.projectId, row.goalId);
-        }
-      }
-      for (const tid of this.db.listAutonomousTaskIds()) {
-        this.autonomousTaskIds.add(tid);
-      }
-    } catch {
-      // Best-effort rehydration on boot
-    }
-  }
+  ) {}
 
   private persistGoal(ctx: GoalContext): void {
-    try {
-      this.db.upsertTeamGoal({
-        goalId: ctx.goalId,
-        projectId: ctx.projectId,
-        goal: ctx.goal,
-        status: ctx.status,
-        autonomyLevel: ctx.autonomyLevel,
-        reasoningEffort: ctx.reasoningEffort,
-        taskIds: [...ctx.taskIds],
-        reported: ctx.reported,
-        createdAt: ctx.createdAt,
-        updatedAt: ctx.updatedAt,
-      });
-    } catch {
-      // Best-effort persistence during shutdown/quarantine
-    }
+    this.db.upsertTeamGoal({
+      goalId: ctx.goalId,
+      projectId: ctx.projectId,
+      goal: ctx.goal,
+      status: ctx.status,
+      autonomyLevel: ctx.autonomyLevel,
+      reasoningEffort: ctx.reasoningEffort,
+      taskIds: [...ctx.taskIds],
+      reported: ctx.reported,
+      ...(ctx.crewId !== undefined ? { crewId: ctx.crewId } : {}),
+      ...(ctx.lane !== undefined ? { lane: ctx.lane } : {}),
+      ...(ctx.scheduleId !== undefined ? { scheduleId: ctx.scheduleId } : {}),
+      ...(ctx.budgetUsd !== undefined ? { budgetUsd: ctx.budgetUsd } : {}),
+      ...(ctx.failurePolicy !== undefined ? { failurePolicy: ctx.failurePolicy } : {}),
+      ...(ctx.completedAt !== undefined ? { completedAt: ctx.completedAt } : {}),
+      createdAt: ctx.createdAt,
+      updatedAt: ctx.updatedAt,
+    });
   }
 
   public startGoal(params: {
@@ -217,6 +211,11 @@ export class AutonomyLoop {
     goal: string;
     autonomyLevel?: AutonomyLevel;
     reasoningEffort?: ReasoningEffort;
+    crewId?: string | null;
+    lane?: "quick" | "crew";
+    scheduleId?: string | null;
+    budgetUsd?: number | null;
+    failurePolicy?: FailurePolicy;
   }): GoalContext {
     const now = Date.now();
     const goalId = newId("goal");
@@ -229,24 +228,26 @@ export class AutonomyLoop {
       reasoningEffort: params.reasoningEffort,
       taskIds: [],
       reported: false,
+      crewId: params.crewId,
+      lane: params.lane,
+      scheduleId: params.scheduleId,
+      budgetUsd: params.budgetUsd,
+      failurePolicy: params.failurePolicy,
       createdAt: now,
       updatedAt: now,
     };
-    this.goals.set(goalId, ctx);
-    this.activeGoalByProject.set(params.projectId, goalId);
     this.persistGoal(ctx);
     return ctx;
   }
 
   public getGoal(goalId: string): GoalContext | null {
-    return this.goals.get(goalId) ?? null;
+    const row = this.db.listTeamGoals().find((g) => g.goalId === goalId);
+    return row ? rowToGoalContext(row) : null;
   }
 
   public getActiveGoalForProject(projectId: string): GoalContext | null {
-    const goalId = this.activeGoalByProject.get(projectId);
-    if (!goalId) return null;
-    const goal = this.goals.get(goalId);
-    return goal && goal.status === "active" ? goal : null;
+    const row = this.db.listTeamGoals(projectId).find((g) => g.status === "active");
+    return row ? rowToGoalContext(row) : null;
   }
 
   public hasActiveGoal(projectId: string): boolean {
@@ -254,25 +255,25 @@ export class AutonomyLoop {
   }
 
   public listGoals(projectId?: string): TeamGoalRecord[] {
-    const out: TeamGoalRecord[] = [];
-    for (const g of this.goals.values()) {
-      if (projectId && g.projectId !== projectId) continue;
-      out.push({
-        goalId: g.goalId,
-        projectId: g.projectId,
-        goal: g.goal,
-        status: g.status,
-        taskIds: [...g.taskIds],
-        updatedAt: g.updatedAt,
-      });
-    }
-    return out.sort((a, b) => b.updatedAt - a.updatedAt);
+    return this.db.listTeamGoals(projectId).map((g) => ({
+      goalId: g.goalId,
+      projectId: g.projectId,
+      goal: g.goal,
+      status: g.status,
+      taskIds: [...g.taskIds],
+      ...(g.crewId !== undefined ? { crewId: g.crewId } : {}),
+      ...(g.lane !== undefined ? { lane: g.lane } : {}),
+      ...(g.scheduleId !== undefined ? { scheduleId: g.scheduleId } : {}),
+      ...(g.budgetUsd !== undefined ? { budgetUsd: g.budgetUsd } : {}),
+      ...(g.failurePolicy !== undefined ? { failurePolicy: g.failurePolicy } : {}),
+      ...(g.completedAt !== undefined ? { completedAt: g.completedAt } : {}),
+      updatedAt: g.updatedAt,
+    }));
   }
 
   public attachTasks(projectId: string, taskIds: string[], goalId?: string): GoalContext | null {
-    const goal = (goalId ? this.goals.get(goalId) : null) ?? this.getActiveGoalForProject(projectId);
+    const goal = (goalId ? this.getGoal(goalId) : null) ?? this.getActiveGoalForProject(projectId);
     for (const tid of taskIds) {
-      this.autonomousTaskIds.add(tid);
       try {
         this.db.markTaskAutonomousFlag(tid, goal?.goalId ?? goalId ?? null);
       } catch {
@@ -295,7 +296,6 @@ export class AutonomyLoop {
   }
 
   public markTaskAutonomous(taskId: string, projectId?: string): void {
-    this.autonomousTaskIds.add(taskId);
     const active = projectId ? this.getActiveGoalForProject(projectId) : null;
     try {
       this.db.markTaskAutonomousFlag(taskId, active?.goalId ?? null);
@@ -310,13 +310,14 @@ export class AutonomyLoop {
   }
 
   public isAutonomousTask(taskId: string): boolean {
-    return this.autonomousTaskIds.has(taskId);
+    return this.db.listAutonomousTaskIds().includes(taskId);
   }
 
   public resumePersistedGoalsForProject(projectId: string): number {
     let dispatched = 0;
-    const resumableGoals = [...this.goals.values()]
-      .filter((goal) => goal.projectId === projectId && (goal.status === "active" || goal.status === "blocked"))
+    const resumableGoals = this.db
+      .listTeamGoals(projectId)
+      .filter((goal) => goal.status === "active" || goal.status === "blocked")
       .sort((a, b) => a.updatedAt - b.updatedAt);
     for (const goal of resumableGoals) {
       dispatched += this.dispatchUnblockedTasks(projectId, goal.goalId);
@@ -327,7 +328,8 @@ export class AutonomyLoop {
   public resumePersistedGoals(): number {
     let dispatched = 0;
     const projectIds = new Set(
-      [...this.goals.values()]
+      this.db
+        .listTeamGoals()
         .filter((goal) => goal.status === "active" || goal.status === "blocked")
         .map((goal) => goal.projectId),
     );
@@ -343,39 +345,35 @@ export class AutonomyLoop {
 
   public markGoalReported(projectId: string, status: "milestone" | "completed" | "blocked", goalId?: string): GoalContext | null {
     const goal =
-      (goalId ? this.goals.get(goalId) : null) ??
+      (goalId ? this.getGoal(goalId) : null) ??
       this.getActiveGoalForProject(projectId) ??
       this.findLatestGoalForProject(projectId);
     if (!goal) return null;
+    const now = Date.now();
     if (status === "completed") {
       goal.status = "completed";
       goal.reported = true;
+      goal.completedAt = now;
     } else if (status === "blocked") {
       goal.status = "blocked";
       goal.reported = true;
     }
-    goal.updatedAt = Date.now();
+    goal.updatedAt = now;
     this.persistGoal(goal);
     return goal;
   }
 
   private findLatestGoalForProject(projectId: string): GoalContext | null {
-    const latestId = this.activeGoalByProject.get(projectId);
-    if (latestId && this.goals.has(latestId)) {
-      return expectDefined(this.goals.get(latestId));
-    }
-    let best: GoalContext | null = null;
-    for (const g of this.goals.values()) {
-      if (g.projectId === projectId && (!best || g.updatedAt > best.updatedAt)) {
-        best = g;
-      }
-    }
-    return best;
+    const rows = this.db.listTeamGoals(projectId);
+    const active = rows.find((g) => g.status === "active");
+    if (active) return rowToGoalContext(active);
+    return rows[0] ? rowToGoalContext(rows[0]) : null;
   }
 
-  private findGoalForTask(taskId: string): GoalContext | null {
-    for (const g of this.goals.values()) {
-      if (g.taskIds.includes(taskId)) return g;
+  private findGoalForTask(taskId: string, projectId?: string): GoalContext | null {
+    const rows = this.db.listTeamGoals(projectId);
+    for (const g of rows) {
+      if (g.taskIds.includes(taskId)) return rowToGoalContext(g);
     }
     return null;
   }
@@ -384,6 +382,11 @@ export class AutonomyLoop {
     if (!this.isAutonomousTask(taskId)) return;
     const task = this.db.getTask(taskId);
     if (task?.status !== "in_review") return;
+    const goal = this.findGoalForTask(taskId, projectId);
+    if (goal?.lane === "quick") {
+      // Quick lane handles verification and review card deterministically inside executeQuickRun
+      return;
+    }
 
     this.core.commitCommand(newId("cmd"), "autonomy.enqueue_verify", () => ({
       result: { taskId, queued: true },
@@ -403,18 +406,27 @@ export class AutonomyLoop {
     const task = this.db.getTask(taskId);
     if (!task || task.status === "merged") return;
 
+    const goal = this.findGoalForTask(taskId, projectId) ?? this.getActiveGoalForProject(projectId);
+    if (goal?.lane === "quick") return;
+
+    const policy: FailurePolicy = task.failurePolicy ?? goal?.failurePolicy ?? "retry_then_escalate";
     const maxRetries = this.callbacks.getConfig().guardrails.maxTaskAutoRetries;
     const nextRetry = (task.autoRetryCount ?? 0) + 1;
-    if (nextRetry <= maxRetries) {
+    if (policy !== "fail_mission" && nextRetry <= maxRetries) {
       this.requeueTaskForRetry(projectId, task, nextRetry, errorMsg);
       return;
     }
 
-    this.releaseAuthorAgentIfIdleable(projectId, taskId, task.assignedAgentId, `Blocked after ${maxRetries} retries`);
-    const goal = this.findGoalForTask(taskId) ?? this.getActiveGoalForProject(projectId);
+    this.releaseAuthorAgentIfIdleable(projectId, taskId, task.assignedAgentId, `Blocked: ${errorMsg.slice(0, 60)}`);
     if (goal) {
+      if (policy === "degrade_partial") {
+        this.dispatchUnblockedTasks(projectId, goal.goalId);
+        this.checkGoalCompletion(projectId, goal);
+        return;
+      }
       goal.status = "blocked";
       goal.updatedAt = Date.now();
+      this.persistGoal(goal);
       this.dispatchUnblockedTasks(projectId, goal.goalId);
       this.enqueuePmGoalCheck(projectId, goal.goalId, "task_blocked", task.id, [errorMsg]);
     }
@@ -424,31 +436,40 @@ export class AutonomyLoop {
     if (!this.isAutonomousTask(taskId)) return;
 
     const task = this.db.getTask(taskId);
-    const goal = this.findGoalForTask(taskId) ?? this.getActiveGoalForProject(projectId);
+    const goal = this.findGoalForTask(taskId, projectId) ?? this.getActiveGoalForProject(projectId);
 
     if (report.verdict === "pass") {
       this.releaseAuthorAgentIfIdleable(projectId, taskId, task?.assignedAgentId ?? null, `Verified: ${task?.title.slice(0, 60) ?? taskId}`);
-      if (goal) {
+      if (goal && goal.lane !== "quick") {
         this.dispatchUnblockedTasks(projectId, goal.goalId);
         this.checkGoalCompletion(projectId, goal);
       }
       return;
     }
 
+    if (goal?.lane === "quick") return;
+
     if (report.verdict === "fail" && task && task.status !== "merged") {
+      const policy: FailurePolicy = task.failurePolicy ?? goal?.failurePolicy ?? "retry_then_escalate";
       const maxRetries = this.callbacks.getConfig().guardrails.maxTaskAutoRetries;
       const nextRetry = (task.autoRetryCount ?? 0) + 1;
       const findingsText = formatVerifierRetryFeedback(report, (t) => this.scrubber.scrub(t));
 
-      if (nextRetry <= maxRetries) {
+      if (policy !== "fail_mission" && nextRetry <= maxRetries) {
         this.requeueTaskForRetry(projectId, task, nextRetry, findingsText);
         return;
       }
 
       this.releaseAuthorAgentIfIdleable(projectId, taskId, task.assignedAgentId, `Blocked after ${maxRetries} retries`);
       if (goal) {
+        if (policy === "degrade_partial") {
+          this.dispatchUnblockedTasks(projectId, goal.goalId);
+          this.checkGoalCompletion(projectId, goal);
+          return;
+        }
         goal.status = "blocked";
         goal.updatedAt = Date.now();
+        this.persistGoal(goal);
         this.dispatchUnblockedTasks(projectId, goal.goalId);
         this.enqueuePmGoalCheck(projectId, goal.goalId, "task_blocked", task.id, report.findings);
       }
@@ -540,7 +561,7 @@ export class AutonomyLoop {
 
   public dispatchUnblockedTasks(projectId: string, goalId?: string): number {
     const goal =
-      (goalId ? this.goals.get(goalId) : null) ??
+      (goalId ? this.getGoal(goalId) : null) ??
       this.getActiveGoalForProject(projectId) ??
       this.findLatestGoalForProject(projectId);
     if (!goal || goal.status === "completed") return 0;
@@ -600,7 +621,7 @@ export class AutonomyLoop {
       allTasks.some(
         (t) =>
           t.assignedAgentId === agentId &&
-          (t.status === "claimed" || t.status === "in_review" || t.status === "verified"),
+          (t.status === "claimed" || t.status === "in_review" || t.status === "verified" || t.status === "awaiting_human"),
       );
 
     const cleanIdle = idlePeers.find((a) => !hasUnmergedWork(a.id));
@@ -626,11 +647,18 @@ export class AutonomyLoop {
     const goalTasks = goal.taskIds.map((id) => taskMap.get(id)).filter((t): t is TaskRecord => Boolean(t));
     if (goalTasks.length !== goal.taskIds.length) return;
 
-    const allDone = goalTasks.every((t) => t.status === "verified" || t.status === "merged");
+    const policy: FailurePolicy = goal.failurePolicy ?? "retry_then_escalate";
+    const allDone =
+      policy === "degrade_partial"
+        ? goalTasks.every((t) => t.status === "verified" || t.status === "merged" || t.status === "blocked") &&
+          goalTasks.some((t) => t.status === "verified" || t.status === "merged")
+        : goalTasks.every((t) => t.status === "verified" || t.status === "merged");
     if (!allDone) return;
 
+    const now = Date.now();
     goal.status = "completed";
-    goal.updatedAt = Date.now();
+    goal.completedAt = now;
+    goal.updatedAt = now;
     this.persistGoal(goal);
     if (!goal.reported) {
       this.enqueuePmGoalCheck(projectId, goal.goalId, "all_verified");
@@ -682,7 +710,7 @@ export class AutonomyLoop {
   }): Promise<void> {
     try {
       const project = this.db.getProject(payload.projectId);
-      const goal = this.goals.get(payload.goalId);
+      const goal = this.getGoal(payload.goalId);
       if (!project || !goal || goal.reported) return;
 
       const tasks = goal.taskIds.map((id) => this.db.getTask(id)).filter((t): t is TaskRecord => Boolean(t));
@@ -714,9 +742,10 @@ export class AutonomyLoop {
         reasoningEffort: goal.reasoningEffort,
       });
 
+      const refreshedGoal = this.getGoal(payload.goalId);
       // Deterministic safety net: if PM did not call bf_report_to_manager during its turn (e.g. offline mock),
       // report cleanly so Main Manager still wakes and posts a verified/blocked Review card.
-      if (!goal.reported && (payload.outcome === "all_verified" || payload.outcome === "task_blocked")) {
+      if (refreshedGoal && !refreshedGoal.reported && (payload.outcome === "all_verified" || payload.outcome === "task_blocked")) {
         const reportStatus = payload.outcome === "all_verified" && blockedTasks.length === 0 ? "completed" : "blocked";
         const blockedReasons =
           reportStatus === "blocked"
@@ -724,12 +753,12 @@ export class AutonomyLoop {
             : [];
         const summary =
           reportStatus === "completed"
-            ? `All ${verifiedIds.length} autonomous task(s) for goal "${goal.goal}" passed independent verification.`
-            : `Goal "${goal.goal}" blocked on ${blockedTasks.length} task(s): ${blockedReasons.join("; ")}`;
+            ? `All ${verifiedIds.length} autonomous task(s) for goal "${refreshedGoal.goal}" passed independent verification.`
+            : `Goal "${refreshedGoal.goal}" blocked on ${blockedTasks.length} task(s): ${blockedReasons.join("; ")}`;
 
         await this.callbacks.onGoalReportFallback({
           project,
-          goal,
+          goal: refreshedGoal,
           status: reportStatus,
           summary: this.scrubber.scrub(summary),
           verifiedTaskIds: verifiedIds,

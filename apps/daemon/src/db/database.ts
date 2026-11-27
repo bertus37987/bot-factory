@@ -19,23 +19,52 @@ import {
   type AnnotationAnchor,
   type AnnotationRecord,
   type AnnotationStatus,
+  type ArtifactLeaseRecord,
   type AutonomyLevel,
+  type BotProfileRecord,
+  type BudgetPolicyRecord,
+  type BudgetScopeType,
+  type CrewMemberSpec,
+  type CrewRecord,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
+  type DecisionAssumption,
+  type DecisionOption,
+  type DecisionRecommendation,
+  type DecisionSecondOpinion,
+  type EscalationKind,
+  type EscalationRecord,
+  type EscalationResumePolicy,
+  type EscalationState,
+  type FailurePolicy,
   type MemoryFactRecord,
   type MemoryKind,
   type MemoryRelation,
+  type PermissionGrantRecord,
+  type PermissionGrantScope,
   type ProjectRecord,
   type ReasoningEffort,
+  type RiskTier,
   type RouteTarget,
   type RuntimeKind,
+  type ScheduleKind,
+  type ScheduleMisfirePolicy,
+  type ScheduleOverlapPolicy,
+  type ScheduleRecord,
+  type ScheduleRunRecord,
+  type ScheduleRunStatus,
+  type ScheduleStatus,
+  type SealOrder,
   type SelfModKind,
   type SelfModProposalRecord,
   type SelfModStatus,
   type TaskRecord,
+  type TaskSpecNode,
   type TaskStatus,
+  type TeamBlueprintRecord,
   type TimelineItem,
+  type UsageLedgerRecord,
   type VerificationCheckResult,
   type VerificationReportRecord,
   type VerificationVerdict,
@@ -43,7 +72,7 @@ import {
 import { isPidAlive, isWindowsProcessMatchingHint } from "../utils/fsUtil";
 import { expectDefined } from "../utils/assertions";
 
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 export interface PersistedTeamGoalRow {
   goalId: string;
@@ -54,6 +83,12 @@ export interface PersistedTeamGoalRow {
   reasoningEffort?: ReasoningEffort;
   taskIds: string[];
   reported: boolean;
+  crewId?: string | null;
+  lane?: "quick" | "crew";
+  scheduleId?: string | null;
+  budgetUsd?: number | null;
+  failurePolicy?: FailurePolicy;
+  completedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -260,11 +295,21 @@ export class StateDatabase {
         } | null)
       : null;
 
+    if (prevMeta && Number(prevMeta.schema_version) < CURRENT_SCHEMA_VERSION) {
+      if (this.dbPath !== ":memory:" && existsSync(this.dbPath)) {
+        try {
+          copyFileSync(this.dbPath, `${this.dbPath}.pre-v6-${Date.now()}.bak`);
+        } catch {
+          // best-effort pre-migration backup
+        }
+      }
+    }
+
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS runtime_meta (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         epoch INTEGER NOT NULL DEFAULT 0,
-        schema_version INTEGER NOT NULL DEFAULT 5,
+        schema_version INTEGER NOT NULL DEFAULT 6,
         instance_id TEXT NOT NULL,
         daemon_pid INTEGER NOT NULL,
         fts_stale INTEGER NOT NULL DEFAULT 0,
@@ -579,6 +624,254 @@ export class StateDatabase {
       CREATE INDEX IF NOT EXISTS idx_events_topic_type_seq ON events(topic, event_type, seq);
       CREATE INDEX IF NOT EXISTS idx_session_admissions_status ON session_admissions(session_id, status, created_at);
       CREATE INDEX IF NOT EXISTS idx_checkpoints_agent_created ON checkpoints(agent_id, created_at);
+
+      -- Schema v6 tables: Cost & Budget, Durable Escalations, Scheduler, Crews/Blueprints, Leases, Skills, HTIR, Tracked PIDs
+      CREATE TABLE IF NOT EXISTS usage_ledger (
+        id TEXT PRIMARY KEY,
+        ts INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        runtime_kind TEXT NOT NULL,
+        billing_mode TEXT,
+        project_id TEXT,
+        mission_id TEXT,
+        schedule_id TEXT,
+        task_id TEXT,
+        agent_id TEXT,
+        session_id TEXT,
+        token_in INTEGER NOT NULL DEFAULT 0,
+        token_out INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        cost_status TEXT NOT NULL DEFAULT 'unpriced',
+        meta_json TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_ts ON usage_ledger(ts);
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_project_ts ON usage_ledger(project_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_mission_ts ON usage_ledger(mission_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_schedule_ts ON usage_ledger(schedule_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_task_ts ON usage_ledger(task_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_billing_ts ON usage_ledger(billing_mode, ts);
+
+      CREATE TABLE IF NOT EXISTS budget_policies (
+        scope_type TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        soft_usd REAL,
+        hard_usd REAL,
+        max_turns INTEGER,
+        max_byos_calls_per_hour INTEGER,
+        kill_switch INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (scope_type, scope_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS escalations (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        project_id TEXT,
+        mission_id TEXT,
+        task_id TEXT,
+        agent_id TEXT,
+        session_id TEXT,
+        risk_tier TEXT NOT NULL DEFAULT 'medium',
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        options_json TEXT NOT NULL DEFAULT '[]',
+        steelman_json TEXT NOT NULL DEFAULT '{}',
+        assumptions_json TEXT NOT NULL DEFAULT '[]',
+        recommendation_json TEXT,
+        second_opinion_json TEXT,
+        state TEXT NOT NULL DEFAULT 'pending',
+        decision TEXT,
+        decided_by TEXT,
+        channel TEXT,
+        nonce_hash TEXT,
+        resume_policy TEXT NOT NULL DEFAULT 'manual',
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        decided_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_escalations_state_exp ON escalations(state, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_escalations_project_state ON escalations(project_id, state, created_at);
+      CREATE INDEX IF NOT EXISTS idx_escalations_agent_state ON escalations(agent_id, state);
+
+      CREATE TABLE IF NOT EXISTS permission_grants (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        mission_id TEXT,
+        agent_id TEXT,
+        perm_class_key TEXT NOT NULL,
+        command_hash TEXT,
+        scope TEXT NOT NULL,
+        granted_by TEXT,
+        escalation_id TEXT,
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_perm_grants_agent ON permission_grants(agent_id, perm_class_key);
+      CREATE INDEX IF NOT EXISTS idx_perm_grants_mission ON permission_grants(mission_id, perm_class_key);
+      CREATE INDEX IF NOT EXISTS idx_perm_grants_project ON permission_grants(project_id, perm_class_key);
+
+      CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('cron','once')),
+        cron_expr TEXT,
+        run_at INTEGER,
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        misfire_policy TEXT NOT NULL DEFAULT 'run_once_latest',
+        overlap_policy TEXT NOT NULL DEFAULT 'skip_if_running',
+        max_catch_up_runs INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active',
+        crew_id TEXT,
+        blueprint_id TEXT,
+        prompt_template TEXT NOT NULL DEFAULT '',
+        budget_usd REAL,
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        last_run_status TEXT,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(status, next_run_at);
+      CREATE INDEX IF NOT EXISTS idx_schedules_project ON schedules(project_id, status);
+
+      CREATE TABLE IF NOT EXISTS schedule_runs (
+        id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        mission_id TEXT,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        scheduled_for INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER,
+        status TEXT NOT NULL DEFAULT 'queued',
+        error TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_schedule_runs_sched ON schedule_runs(schedule_id, scheduled_for);
+
+      CREATE TABLE IF NOT EXISTS bot_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT 'peer',
+        default_provider TEXT,
+        default_model TEXT,
+        autonomy_level TEXT,
+        reasoning_effort TEXT,
+        system_prompt_suffix TEXT,
+        allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+        seal_order TEXT NOT NULL DEFAULT 'round',
+        seal_svg_path TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS crews (
+        id TEXT PRIMARY KEY,
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        lead_profile_id TEXT,
+        members_json TEXT NOT NULL DEFAULT '[]',
+        default_failure_policy TEXT NOT NULL DEFAULT 'retry_then_escalate',
+        default_budget_usd REAL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_crews_project ON crews(project_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS team_blueprints (
+        id TEXT PRIMARY KEY,
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        crew_id TEXT,
+        tasks_json TEXT NOT NULL DEFAULT '[]',
+        default_failure_policy TEXT NOT NULL DEFAULT 'retry_then_escalate',
+        default_budget_usd REAL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_blueprints_project ON team_blueprints(project_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS artifact_leases (
+        resource_key TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        lease_token TEXT NOT NULL,
+        acquired_at INTEGER NOT NULL,
+        heartbeat_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_artifact_leases_task ON artifact_leases(task_id);
+      CREATE INDEX IF NOT EXISTS idx_artifact_leases_project_exp ON artifact_leases(project_id, expires_at);
+
+      CREATE TABLE IF NOT EXISTS skills (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'general',
+        content_md TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'local',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS skill_events (
+        id TEXT PRIMARY KEY,
+        skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL,
+        project_id TEXT,
+        agent_id TEXT,
+        task_id TEXT,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_skill_events_skill ON skill_events(skill_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS htir_spans (
+        id TEXT PRIMARY KEY,
+        trace_id TEXT NOT NULL,
+        parent_span_id TEXT,
+        project_id TEXT,
+        mission_id TEXT,
+        task_id TEXT,
+        agent_id TEXT,
+        session_id TEXT,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'internal',
+        status TEXT NOT NULL DEFAULT 'ok',
+        start_ts INTEGER NOT NULL,
+        end_ts INTEGER,
+        attributes_json TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS idx_htir_spans_trace ON htir_spans(trace_id, start_ts);
+      CREATE INDEX IF NOT EXISTS idx_htir_spans_mission ON htir_spans(mission_id, start_ts);
+
+      CREATE TABLE IF NOT EXISTS tracked_pids (
+        pid INTEGER PRIMARY KEY,
+        agent_id TEXT,
+        project_id TEXT,
+        role TEXT NOT NULL DEFAULT 'worker',
+        command TEXT NOT NULL DEFAULT '',
+        started_at INTEGER NOT NULL,
+        exe_hint TEXT,
+        status TEXT NOT NULL DEFAULT 'running',
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_tracked_pids_agent ON tracked_pids(agent_id);
+      CREATE INDEX IF NOT EXISTS idx_tracked_pids_status ON tracked_pids(status);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -598,6 +891,124 @@ export class StateDatabase {
     this.ensureColumn("agents", "reasoning_effort", "TEXT");
     this.ensureColumn("tasks", "goal_id", "TEXT");
     this.ensureColumn("tasks", "is_autonomous", "INTEGER NOT NULL DEFAULT 0");
+
+    // Schema v6: if an older DB has a restrictive CHECK constraint on tasks.status lacking 'awaiting_human', rebuild tasks cleanly
+    const tasksMaster = this.db
+      .query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")
+      .get() as { sql?: string } | null;
+    const tasksDdl = String(tasksMaster?.sql ?? "");
+    if (/CHECK\s*\(/i.test(tasksDdl) && !tasksDdl.includes("awaiting_human")) {
+      this.db.exec("PRAGMA foreign_keys = OFF;");
+      try {
+        const rebuildTasksTx = this.db.transaction(() => {
+          const existingCols = (
+            this.db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>
+          ).map((c) => c.name);
+          this.db.exec(`
+            ALTER TABLE tasks RENAME TO tasks_pre_v6_legacy;
+            CREATE TABLE tasks (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+              parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+              title TEXT NOT NULL,
+              spec_md TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'ready',
+              priority INTEGER NOT NULL DEFAULT 3,
+              assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+              source_annotation_id TEXT,
+              worktree_branch TEXT,
+              handoff_path TEXT,
+              retry_count INTEGER NOT NULL DEFAULT 0,
+              depends_on_json TEXT NOT NULL DEFAULT '[]',
+              auto_retry_count INTEGER NOT NULL DEFAULT 0,
+              goal_id TEXT,
+              is_autonomous INTEGER NOT NULL DEFAULT 0,
+              mission_id TEXT,
+              lease_owner_agent_id TEXT,
+              lease_token TEXT,
+              lease_expires_at INTEGER,
+              last_heartbeat_at INTEGER,
+              base_commit_sha TEXT,
+              checkpoint_sha TEXT,
+              owned_paths_json TEXT NOT NULL DEFAULT '[]',
+              done_conditions_json TEXT NOT NULL DEFAULT '[]',
+              failure_policy TEXT,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
+          `);
+          const newColSet = new Set([
+            "id",
+            "project_id",
+            "parent_task_id",
+            "title",
+            "spec_md",
+            "status",
+            "priority",
+            "assigned_agent_id",
+            "source_annotation_id",
+            "worktree_branch",
+            "handoff_path",
+            "retry_count",
+            "depends_on_json",
+            "auto_retry_count",
+            "goal_id",
+            "is_autonomous",
+            "mission_id",
+            "lease_owner_agent_id",
+            "lease_token",
+            "lease_expires_at",
+            "last_heartbeat_at",
+            "base_commit_sha",
+            "checkpoint_sha",
+            "owned_paths_json",
+            "done_conditions_json",
+            "failure_policy",
+            "created_at",
+            "updated_at",
+          ]);
+          const copyCols = existingCols.filter((c) => newColSet.has(c));
+          const colList = copyCols.join(", ");
+          this.db.exec(`INSERT INTO tasks (${colList}) SELECT ${colList} FROM tasks_pre_v6_legacy;`);
+          this.db.exec("DROP TABLE tasks_pre_v6_legacy;");
+        });
+        rebuildTasksTx();
+      } finally {
+        this.db.exec("PRAGMA foreign_keys = ON;");
+      }
+    }
+
+    // Idempotent v6 column upgrades for tasks, team_goals, and agents
+    this.ensureColumn("tasks", "mission_id", "TEXT");
+    this.ensureColumn("tasks", "lease_owner_agent_id", "TEXT");
+    this.ensureColumn("tasks", "lease_token", "TEXT");
+    this.ensureColumn("tasks", "lease_expires_at", "INTEGER");
+    this.ensureColumn("tasks", "last_heartbeat_at", "INTEGER");
+    this.ensureColumn("tasks", "base_commit_sha", "TEXT");
+    this.ensureColumn("tasks", "checkpoint_sha", "TEXT");
+    this.ensureColumn("tasks", "owned_paths_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("tasks", "done_conditions_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("tasks", "failure_policy", "TEXT");
+
+    this.ensureColumn("team_goals", "crew_id", "TEXT");
+    this.ensureColumn("team_goals", "lane", "TEXT");
+    this.ensureColumn("team_goals", "schedule_id", "TEXT");
+    this.ensureColumn("team_goals", "budget_usd", "REAL");
+    this.ensureColumn("team_goals", "failure_policy", "TEXT");
+    this.ensureColumn("team_goals", "completed_at", "INTEGER");
+
+    this.ensureColumn("agents", "profile_id", "TEXT");
+    this.ensureColumn("agents", "mission_id", "TEXT");
+    this.ensureColumn("agents", "seal_svg_path", "TEXT");
+    this.ensureColumn("agents", "seal_order", "TEXT");
+
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_tasks_mission ON tasks(mission_id);
+      CREATE INDEX IF NOT EXISTS idx_tasks_lease_exp ON tasks(status, lease_expires_at);
+      CREATE INDEX IF NOT EXISTS idx_agents_mission ON agents(mission_id);
+      CREATE INDEX IF NOT EXISTS idx_team_goals_schedule ON team_goals(schedule_id);
+    `);
 
     // Schema v5: unify legacy v4 team_goals(goal_id, ..., task_ids_json) into normalized team_goals(id, ...)
     const tgCols = new Set(
@@ -727,6 +1138,9 @@ export class StateDatabase {
       DROP TRIGGER IF EXISTS trg_facts_ai;
       DROP TRIGGER IF EXISTS trg_facts_ad;
       DROP TRIGGER IF EXISTS trg_facts_au;
+      DROP TRIGGER IF EXISTS trg_skills_ai;
+      DROP TRIGGER IF EXISTS trg_skills_ad;
+      DROP TRIGGER IF EXISTS trg_skills_au;
     `);
   }
 
@@ -773,6 +1187,20 @@ export class StateDatabase {
         INSERT INTO facts_fts(facts_fts, rowid, fact_text, entity) VALUES('delete', old.rowid, old.fact_text, old.entity);
         INSERT INTO facts_fts(rowid, fact_text, entity) VALUES (new.rowid, new.fact_text, new.entity);
       END;
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(
+        name, description, content_md, content='skills', content_rowid='rowid'
+      );
+      CREATE TRIGGER IF NOT EXISTS trg_skills_ai AFTER INSERT ON skills BEGIN
+        INSERT INTO skills_fts(rowid, name, description, content_md) VALUES (new.rowid, new.name, new.description, new.content_md);
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_skills_ad AFTER DELETE ON skills BEGIN
+        INSERT INTO skills_fts(skills_fts, rowid, name, description, content_md) VALUES('delete', old.rowid, old.name, old.description, old.content_md);
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_skills_au AFTER UPDATE OF name, description, content_md ON skills BEGIN
+        INSERT INTO skills_fts(skills_fts, rowid, name, description, content_md) VALUES('delete', old.rowid, old.name, old.description, old.content_md);
+        INSERT INTO skills_fts(rowid, name, description, content_md) VALUES (new.rowid, new.name, new.description, new.content_md);
+      END;
     `);
   }
 
@@ -809,6 +1237,7 @@ export class StateDatabase {
       this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO facts_fts(facts_fts) VALUES('rebuild');");
+      this.db.exec("INSERT INTO skills_fts(skills_fts) VALUES('rebuild');");
       this.db.query("UPDATE runtime_meta SET fts_stale = 0 WHERE id = 1").run();
       this.ftsStale = false;
     };
@@ -822,6 +1251,7 @@ export class StateDatabase {
           DROP TABLE IF EXISTS messages_fts;
           DROP TABLE IF EXISTS chunks_fts;
           DROP TABLE IF EXISTS facts_fts;
+          DROP TABLE IF EXISTS skills_fts;
         `);
         rebuildAll();
       } catch {
@@ -850,7 +1280,7 @@ export class StateDatabase {
   }
 
   private isFtsError(msg: string): boolean {
-    if (/\b(fts5|vtable|messages_fts|chunks_fts|facts_fts)\b/i.test(msg)) {
+    if (/\b(fts5|vtable|messages_fts|chunks_fts|facts_fts|skills_fts)\b/i.test(msg)) {
       return true;
     }
     return /malformed/i.test(msg) && /fts/i.test(msg);
@@ -910,10 +1340,12 @@ export class StateDatabase {
         )
         .all() as Array<{ id: string; project_id: string; title: string }>;
       const requeueTask = this.db.query(
-        "UPDATE tasks SET status = 'ready', assigned_agent_id = NULL, retry_count = retry_count + 1, updated_at = ? WHERE id = ?",
+        "UPDATE tasks SET status = 'ready', assigned_agent_id = NULL, lease_owner_agent_id = NULL, lease_token = NULL, lease_expires_at = NULL, retry_count = retry_count + 1, updated_at = ? WHERE id = ?",
       );
+      const deleteLeases = this.db.query("DELETE FROM artifact_leases WHERE task_id = ?");
       for (const task of orphanedClaims) {
         requeueTask.run(now, task.id);
+        deleteLeases.run(task.id);
         this.addInboxNotice("action", `Task "${task.title}" was requeued after daemon restart.`, {
           projectId: task.project_id,
         });
@@ -1069,8 +1501,8 @@ export class StateDatabase {
     this.assertWritable();
     this.db
       .query(
-        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, profile_id, mission_id, seal_svg_path, seal_order, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            status = excluded.status,
            worktree_path = excluded.worktree_path,
@@ -1086,6 +1518,10 @@ export class StateDatabase {
            subagent_mode = CASE WHEN ? = 1 THEN excluded.subagent_mode ELSE agents.subagent_mode END,
            autonomy_level = CASE WHEN ? = 1 THEN excluded.autonomy_level ELSE agents.autonomy_level END,
            reasoning_effort = CASE WHEN ? = 1 THEN excluded.reasoning_effort ELSE agents.reasoning_effort END,
+           profile_id = CASE WHEN ? = 1 THEN excluded.profile_id ELSE agents.profile_id END,
+           mission_id = CASE WHEN ? = 1 THEN excluded.mission_id ELSE agents.mission_id END,
+           seal_svg_path = CASE WHEN ? = 1 THEN excluded.seal_svg_path ELSE agents.seal_svg_path END,
+           seal_order = CASE WHEN ? = 1 THEN excluded.seal_order ELSE agents.seal_order END,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -1108,12 +1544,20 @@ export class StateDatabase {
         a.subagentMode ?? null,
         a.autonomyLevel ?? null,
         a.reasoningEffort ?? null,
+        a.profileId ?? null,
+        a.missionId ?? null,
+        a.sealSvgPath ?? null,
+        a.sealOrder ?? null,
         a.updatedAt,
         a.turnCounter !== undefined ? 1 : 0,
         a.depth !== undefined ? 1 : 0,
         a.subagentMode !== undefined ? 1 : 0,
         a.autonomyLevel !== undefined ? 1 : 0,
         a.reasoningEffort !== undefined ? 1 : 0,
+        a.profileId !== undefined ? 1 : 0,
+        a.missionId !== undefined ? 1 : 0,
+        a.sealSvgPath !== undefined ? 1 : 0,
+        a.sealOrder !== undefined ? 1 : 0,
       );
   }
 
@@ -1196,25 +1640,35 @@ export class StateDatabase {
       subagentMode: r.subagent_mode ? (String(r.subagent_mode) as AgentRecord["subagentMode"]) : null,
       ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
       ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
+      ...(r.profile_id ? { profileId: String(r.profile_id) } : {}),
+      ...(r.mission_id ? { missionId: String(r.mission_id) } : {}),
+      ...(r.seal_svg_path ? { sealSvgPath: String(r.seal_svg_path) } : {}),
+      ...(r.seal_order ? { sealOrder: String(r.seal_order) as SealOrder } : {}),
       updatedAt: Number(r.updated_at),
     };
   }
 
-  // --- Team Goals (Schema v5 Normalized Autonomous DAG Persistence) ---
+  // --- Team Goals (Schema v5/v6 Normalized Autonomous DAG Persistence) ---
 
   public upsertTeamGoal(g: PersistedTeamGoalRow): void {
     this.assertWritable();
     this.runAtomicWrite(() => {
       this.db
         .query(
-          `INSERT INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, crew_id, lane, schedule_id, budget_usd, failure_policy, completed_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              goal = excluded.goal,
              status = excluded.status,
              autonomy_level = excluded.autonomy_level,
              reasoning_effort = excluded.reasoning_effort,
              reported = excluded.reported,
+             crew_id = CASE WHEN ? = 1 THEN excluded.crew_id ELSE team_goals.crew_id END,
+             lane = CASE WHEN ? = 1 THEN excluded.lane ELSE team_goals.lane END,
+             schedule_id = CASE WHEN ? = 1 THEN excluded.schedule_id ELSE team_goals.schedule_id END,
+             budget_usd = CASE WHEN ? = 1 THEN excluded.budget_usd ELSE team_goals.budget_usd END,
+             failure_policy = CASE WHEN ? = 1 THEN excluded.failure_policy ELSE team_goals.failure_policy END,
+             completed_at = CASE WHEN ? = 1 THEN excluded.completed_at ELSE team_goals.completed_at END,
              updated_at = excluded.updated_at`,
         )
         .run(
@@ -1225,8 +1679,20 @@ export class StateDatabase {
           g.autonomyLevel ?? null,
           g.reasoningEffort ?? null,
           g.reported ? 1 : 0,
+          g.crewId ?? null,
+          g.lane ?? null,
+          g.scheduleId ?? null,
+          g.budgetUsd ?? null,
+          g.failurePolicy ?? null,
+          g.completedAt ?? null,
           g.createdAt,
           g.updatedAt,
+          g.crewId !== undefined ? 1 : 0,
+          g.lane !== undefined ? 1 : 0,
+          g.scheduleId !== undefined ? 1 : 0,
+          g.budgetUsd !== undefined ? 1 : 0,
+          g.failurePolicy !== undefined ? 1 : 0,
+          g.completedAt !== undefined ? 1 : 0,
         );
       if (g.taskIds.length > 0) {
         const linkTask = this.db.query("UPDATE tasks SET goal_id = ?, is_autonomous = 1 WHERE id = ?");
@@ -1270,6 +1736,12 @@ export class StateDatabase {
         ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
         taskIds: taskIdsByGoal.get(goalId) ?? [],
         reported: Number(r.reported ?? 0) === 1,
+        ...(r.crew_id ? { crewId: String(r.crew_id) } : {}),
+        ...(r.lane ? { lane: String(r.lane) as "quick" | "crew" } : {}),
+        ...(r.schedule_id ? { scheduleId: String(r.schedule_id) } : {}),
+        ...(r.budget_usd !== null && r.budget_usd !== undefined ? { budgetUsd: Number(r.budget_usd) } : {}),
+        ...(r.failure_policy ? { failurePolicy: String(r.failure_policy) as FailurePolicy } : {}),
+        ...(r.completed_at !== null && r.completed_at !== undefined ? { completedAt: Number(r.completed_at) } : {}),
         createdAt: Number(r.created_at),
         updatedAt: Number(r.updated_at),
       };
@@ -1747,8 +2219,8 @@ export class StateDatabase {
     this.assertWritable();
     this.db
       .query(
-        `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, mission_id, lease_owner_agent_id, lease_token, lease_expires_at, last_heartbeat_at, base_commit_sha, checkpoint_sha, owned_paths_json, done_conditions_json, failure_policy, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            spec_md = excluded.spec_md,
@@ -1760,6 +2232,16 @@ export class StateDatabase {
            retry_count = excluded.retry_count,
            depends_on_json = CASE WHEN ? = 1 THEN excluded.depends_on_json ELSE tasks.depends_on_json END,
            auto_retry_count = CASE WHEN ? = 1 THEN excluded.auto_retry_count ELSE tasks.auto_retry_count END,
+           mission_id = CASE WHEN ? = 1 THEN excluded.mission_id ELSE tasks.mission_id END,
+           lease_owner_agent_id = CASE WHEN ? = 1 THEN excluded.lease_owner_agent_id ELSE tasks.lease_owner_agent_id END,
+           lease_token = CASE WHEN ? = 1 THEN excluded.lease_token ELSE tasks.lease_token END,
+           lease_expires_at = CASE WHEN ? = 1 THEN excluded.lease_expires_at ELSE tasks.lease_expires_at END,
+           last_heartbeat_at = CASE WHEN ? = 1 THEN excluded.last_heartbeat_at ELSE tasks.last_heartbeat_at END,
+           base_commit_sha = CASE WHEN ? = 1 THEN excluded.base_commit_sha ELSE tasks.base_commit_sha END,
+           checkpoint_sha = CASE WHEN ? = 1 THEN excluded.checkpoint_sha ELSE tasks.checkpoint_sha END,
+           owned_paths_json = CASE WHEN ? = 1 THEN excluded.owned_paths_json ELSE tasks.owned_paths_json END,
+           done_conditions_json = CASE WHEN ? = 1 THEN excluded.done_conditions_json ELSE tasks.done_conditions_json END,
+           failure_policy = CASE WHEN ? = 1 THEN excluded.failure_policy ELSE tasks.failure_policy END,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -1777,10 +2259,30 @@ export class StateDatabase {
         t.retryCount,
         JSON.stringify(t.dependsOn ?? []),
         t.autoRetryCount ?? 0,
+        t.missionId ?? null,
+        t.leaseOwnerAgentId ?? null,
+        t.leaseToken ?? null,
+        t.leaseExpiresAt ?? null,
+        t.lastHeartbeatAt ?? null,
+        t.baseCommitSha ?? null,
+        t.checkpointSha ?? null,
+        JSON.stringify(t.ownedPaths ?? []),
+        JSON.stringify(t.doneConditions ?? []),
+        t.failurePolicy ?? null,
         t.createdAt,
         t.updatedAt,
         t.dependsOn !== undefined ? 1 : 0,
         t.autoRetryCount !== undefined ? 1 : 0,
+        t.missionId !== undefined ? 1 : 0,
+        t.leaseOwnerAgentId !== undefined ? 1 : 0,
+        t.leaseToken !== undefined ? 1 : 0,
+        t.leaseExpiresAt !== undefined ? 1 : 0,
+        t.lastHeartbeatAt !== undefined ? 1 : 0,
+        t.baseCommitSha !== undefined ? 1 : 0,
+        t.checkpointSha !== undefined ? 1 : 0,
+        t.ownedPaths !== undefined ? 1 : 0,
+        t.doneConditions !== undefined ? 1 : 0,
+        t.failurePolicy !== undefined ? 1 : 0,
       );
   }
 
@@ -1799,6 +2301,8 @@ export class StateDatabase {
   }
 
   private mapTask(r: Record<string, unknown>): TaskRecord {
+    const ownedPaths = JSON.parse(String(r.owned_paths_json || "[]")) as string[];
+    const doneConditions = JSON.parse(String(r.done_conditions_json || "[]")) as string[];
     return {
       id: String(r.id),
       projectId: String(r.project_id),
@@ -1814,6 +2318,20 @@ export class StateDatabase {
       retryCount: Number(r.retry_count),
       dependsOn: JSON.parse(String(r.depends_on_json || "[]")) as string[],
       autoRetryCount: Number(r.auto_retry_count ?? 0),
+      ...(r.mission_id ? { missionId: String(r.mission_id) } : {}),
+      ...(r.lease_owner_agent_id ? { leaseOwnerAgentId: String(r.lease_owner_agent_id) } : {}),
+      ...(r.lease_token ? { leaseToken: String(r.lease_token) } : {}),
+      ...(r.lease_expires_at !== null && r.lease_expires_at !== undefined
+        ? { leaseExpiresAt: Number(r.lease_expires_at) }
+        : {}),
+      ...(r.last_heartbeat_at !== null && r.last_heartbeat_at !== undefined
+        ? { lastHeartbeatAt: Number(r.last_heartbeat_at) }
+        : {}),
+      ...(r.base_commit_sha ? { baseCommitSha: String(r.base_commit_sha) } : {}),
+      ...(r.checkpoint_sha ? { checkpointSha: String(r.checkpoint_sha) } : {}),
+      ...(ownedPaths.length > 0 ? { ownedPaths } : {}),
+      ...(doneConditions.length > 0 ? { doneConditions } : {}),
+      ...(r.failure_policy ? { failurePolicy: String(r.failure_policy) as FailurePolicy } : {}),
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
@@ -2501,6 +3019,997 @@ export class StateDatabase {
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
+  }
+
+  // --- Schema v6: Usage Ledger & Budget Policies ---
+
+  public insertUsageLedger(entry: UsageLedgerRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO usage_ledger (id, ts, provider, model, runtime_kind, billing_mode, project_id, mission_id, schedule_id, task_id, agent_id, session_id, token_in, token_out, cache_read_tokens, cache_write_tokens, cost_usd, cost_status, meta_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.id,
+        entry.ts,
+        entry.provider,
+        entry.model,
+        entry.runtimeKind,
+        entry.billingMode ?? null,
+        entry.projectId ?? null,
+        entry.missionId ?? null,
+        entry.scheduleId ?? null,
+        entry.taskId ?? null,
+        entry.agentId ?? null,
+        entry.sessionId ?? null,
+        entry.tokenIn,
+        entry.tokenOut,
+        entry.cacheReadTokens,
+        entry.cacheWriteTokens,
+        entry.costUsd,
+        entry.costStatus,
+        JSON.stringify(entry.meta ?? {}),
+      );
+  }
+
+  private buildUsageScopeFilter(
+    scopeType: BudgetScopeType,
+    scopeId: string,
+    sinceMs?: number,
+  ): { whereSql: string; params: Array<string | number> } {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    switch (scopeType) {
+      case "global_daily": {
+        const d = new Date();
+        const startOfUtcDay = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+        clauses.push("ts >= ?");
+        params.push(sinceMs ?? startOfUtcDay);
+        return { whereSql: clauses.join(" AND "), params };
+      }
+      case "project":
+        clauses.push("project_id = ?");
+        params.push(scopeId);
+        break;
+      case "schedule":
+        clauses.push("schedule_id = ?");
+        params.push(scopeId);
+        break;
+      case "mission":
+        clauses.push("mission_id = ?");
+        params.push(scopeId);
+        break;
+      case "task":
+        clauses.push("task_id = ?");
+        params.push(scopeId);
+        break;
+    }
+
+    if (sinceMs !== undefined) {
+      clauses.push("ts >= ?");
+      params.push(sinceMs);
+    }
+    return { whereSql: clauses.join(" AND "), params };
+  }
+
+  public sumUsageUsdForScope(scopeType: BudgetScopeType, scopeId: string, sinceMs?: number): number {
+    const { whereSql, params } = this.buildUsageScopeFilter(scopeType, scopeId, sinceMs);
+    const row = this.db
+      .query(`SELECT coalesce(sum(cost_usd), 0) AS total_usd FROM usage_ledger WHERE ${whereSql}`)
+      .get(...params) as { total_usd: number } | null;
+    return Number(row?.total_usd ?? 0);
+  }
+
+  public getUsageTotalsForScope(
+    scopeType: BudgetScopeType,
+    scopeId: string,
+    sinceMs?: number,
+  ): {
+    costUsd: number;
+    tokenIn: number;
+    tokenOut: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    count: number;
+  } {
+    const { whereSql, params } = this.buildUsageScopeFilter(scopeType, scopeId, sinceMs);
+    const row = this.db
+      .query(
+        `SELECT
+           coalesce(sum(cost_usd), 0) AS cost_usd,
+           coalesce(sum(token_in), 0) AS token_in,
+           coalesce(sum(token_out), 0) AS token_out,
+           coalesce(sum(cache_read_tokens), 0) AS cache_read_tokens,
+           coalesce(sum(cache_write_tokens), 0) AS cache_write_tokens,
+           count(*) AS cnt
+         FROM usage_ledger WHERE ${whereSql}`,
+      )
+      .get(...params) as Record<string, unknown> | null;
+    return {
+      costUsd: Number(row?.cost_usd ?? 0),
+      tokenIn: Number(row?.token_in ?? 0),
+      tokenOut: Number(row?.token_out ?? 0),
+      cacheReadTokens: Number(row?.cache_read_tokens ?? 0),
+      cacheWriteTokens: Number(row?.cache_write_tokens ?? 0),
+      count: Number(row?.cnt ?? 0),
+    };
+  }
+
+  public countByosCallsSince(sinceMs: number, opts?: { projectId?: string; missionId?: string }): number {
+    const clauses = ["billing_mode = 'byos_subscription'", "ts >= ?"];
+    const params: Array<string | number> = [sinceMs];
+    if (opts?.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (opts?.missionId) {
+      clauses.push("mission_id = ?");
+      params.push(opts.missionId);
+    }
+    const row = this.db
+      .query(`SELECT count(*) AS cnt FROM usage_ledger WHERE ${clauses.join(" AND ")}`)
+      .get(...params) as { cnt: number } | null;
+    return Number(row?.cnt ?? 0);
+  }
+
+  public upsertBudgetPolicy(policy: BudgetPolicyRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO budget_policies (scope_type, scope_id, soft_usd, hard_usd, max_turns, max_byos_calls_per_hour, kill_switch, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(scope_type, scope_id) DO UPDATE SET
+           soft_usd = excluded.soft_usd,
+           hard_usd = excluded.hard_usd,
+           max_turns = excluded.max_turns,
+           max_byos_calls_per_hour = excluded.max_byos_calls_per_hour,
+           kill_switch = excluded.kill_switch,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        policy.scopeType,
+        policy.scopeId,
+        policy.softUsd ?? null,
+        policy.hardUsd ?? null,
+        policy.maxTurns ?? null,
+        policy.maxByosCallsPerHour ?? null,
+        policy.killSwitch ? 1 : 0,
+        policy.updatedAt,
+      );
+  }
+
+  public getBudgetPolicy(scopeType: BudgetScopeType, scopeId: string): BudgetPolicyRecord | null {
+    const r = this.db
+      .query("SELECT * FROM budget_policies WHERE scope_type = ? AND scope_id = ?")
+      .get(scopeType, scopeId) as Record<string, unknown> | null;
+    return r ? this.mapBudgetPolicy(r) : null;
+  }
+
+  public listBudgetPolicies(scopeType?: BudgetScopeType): BudgetPolicyRecord[] {
+    const rows = scopeType
+      ? (this.db
+          .query("SELECT * FROM budget_policies WHERE scope_type = ? ORDER BY updated_at DESC")
+          .all(scopeType) as Array<Record<string, unknown>>)
+      : (this.db.query("SELECT * FROM budget_policies ORDER BY updated_at DESC").all() as Array<
+          Record<string, unknown>
+        >);
+    return rows.map((r) => this.mapBudgetPolicy(r));
+  }
+
+  public setGlobalKillSwitch(enabled: boolean): void {
+    this.assertWritable();
+    const now = Date.now();
+    this.db
+      .query(
+        `INSERT INTO budget_policies (scope_type, scope_id, kill_switch, updated_at)
+         VALUES ('global_daily', 'global', ?, ?)
+         ON CONFLICT(scope_type, scope_id) DO UPDATE SET
+           kill_switch = excluded.kill_switch,
+           updated_at = excluded.updated_at`,
+      )
+      .run(enabled ? 1 : 0, now);
+  }
+
+  private mapBudgetPolicy(r: Record<string, unknown>): BudgetPolicyRecord {
+    return {
+      scopeType: String(r.scope_type) as BudgetScopeType,
+      scopeId: String(r.scope_id),
+      softUsd: r.soft_usd !== null && r.soft_usd !== undefined ? Number(r.soft_usd) : null,
+      hardUsd: r.hard_usd !== null && r.hard_usd !== undefined ? Number(r.hard_usd) : null,
+      maxTurns: r.max_turns !== null && r.max_turns !== undefined ? Number(r.max_turns) : null,
+      maxByosCallsPerHour:
+        r.max_byos_calls_per_hour !== null && r.max_byos_calls_per_hour !== undefined
+          ? Number(r.max_byos_calls_per_hour)
+          : null,
+      killSwitch: Number(r.kill_switch ?? 0) === 1,
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  // --- Schema v6: Durable Escalations & Permission Grants ---
+
+  public insertEscalation(esc: EscalationRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO escalations (id, kind, project_id, mission_id, task_id, agent_id, session_id, risk_tier, title, summary, evidence_json, options_json, steelman_json, assumptions_json, recommendation_json, second_opinion_json, state, decision, decided_by, channel, nonce_hash, resume_policy, created_at, expires_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        esc.id,
+        esc.kind,
+        esc.projectId ?? null,
+        esc.missionId ?? null,
+        esc.taskId ?? null,
+        esc.agentId ?? null,
+        esc.sessionId ?? null,
+        esc.riskTier,
+        esc.title,
+        esc.summary,
+        JSON.stringify(esc.report.evidence ?? []),
+        JSON.stringify(esc.report.options ?? []),
+        JSON.stringify(esc.report.steelman ?? {}),
+        JSON.stringify(esc.report.assumptions ?? []),
+        esc.report.recommendation ? JSON.stringify(esc.report.recommendation) : null,
+        esc.report.secondOpinion ? JSON.stringify(esc.report.secondOpinion) : null,
+        esc.state,
+        esc.decision ?? null,
+        esc.decidedBy ?? null,
+        esc.channel ?? null,
+        esc.nonceHash ?? null,
+        esc.resumePolicy,
+        esc.createdAt,
+        esc.expiresAt ?? null,
+        esc.decidedAt ?? null,
+      );
+  }
+
+  public getEscalation(id: string): EscalationRecord | null {
+    const r = this.db.query("SELECT * FROM escalations WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapEscalation(r) : null;
+  }
+
+  public listPendingEscalations(opts?: {
+    projectId?: string;
+    missionId?: string;
+    agentId?: string;
+    limit?: number;
+  }): EscalationRecord[] {
+    const clauses = ["state = 'pending'"];
+    const params: Array<string | number> = [];
+    if (opts?.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (opts?.missionId) {
+      clauses.push("mission_id = ?");
+      params.push(opts.missionId);
+    }
+    if (opts?.agentId) {
+      clauses.push("agent_id = ?");
+      params.push(opts.agentId);
+    }
+    const limit = Math.max(1, Math.min(500, Math.trunc(opts?.limit ?? 100)));
+    params.push(limit);
+    const rows = this.db
+      .query(`SELECT * FROM escalations WHERE ${clauses.join(" AND ")} ORDER BY created_at ASC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEscalation(r));
+  }
+
+  public claimEscalationDecision(params: {
+    id: string;
+    decision: string;
+    decidedBy?: string | null;
+    channel?: string | null;
+    decidedAt?: number;
+  }): EscalationRecord | null {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const now = params.decidedAt ?? Date.now();
+      const row = this.db
+        .query(
+          `UPDATE escalations
+           SET state = 'decided', decision = ?, decided_by = ?, channel = ?, decided_at = ?
+           WHERE id = ? AND state = 'pending'
+           RETURNING *`,
+        )
+        .get(params.decision, params.decidedBy ?? null, params.channel ?? null, now, params.id) as Record<
+        string,
+        unknown
+      > | null;
+      return row ? this.mapEscalation(row) : null;
+    });
+  }
+
+  public updateEscalationSecondOpinion(id: string, secondOpinion: DecisionSecondOpinion): EscalationRecord | null {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const row = this.db
+        .query("UPDATE escalations SET second_opinion_json = ? WHERE id = ? RETURNING *")
+        .get(JSON.stringify(secondOpinion), id) as Record<string, unknown> | null;
+      return row ? this.mapEscalation(row) : null;
+    });
+  }
+
+  public expirePendingEscalations(now = Date.now()): EscalationRecord[] {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const rows = this.db
+        .query(
+          `UPDATE escalations
+           SET state = 'expired', decided_at = ?
+           WHERE state = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?
+           RETURNING *`,
+        )
+        .all(now, now) as Array<Record<string, unknown>>;
+      return rows.map((r) => this.mapEscalation(r));
+    });
+  }
+
+  private mapEscalation(r: Record<string, unknown>): EscalationRecord {
+    return {
+      id: String(r.id),
+      kind: String(r.kind) as EscalationKind,
+      projectId: r.project_id ? String(r.project_id) : null,
+      missionId: r.mission_id ? String(r.mission_id) : null,
+      taskId: r.task_id ? String(r.task_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      sessionId: r.session_id ? String(r.session_id) : null,
+      riskTier: String(r.risk_tier) as RiskTier,
+      title: String(r.title),
+      summary: String(r.summary ?? ""),
+      report: {
+        evidence: JSON.parse(String(r.evidence_json || "[]")) as string[],
+        options: JSON.parse(String(r.options_json || "[]")) as DecisionOption[],
+        steelman: JSON.parse(String(r.steelman_json || "{}")) as Record<string, string>,
+        assumptions: JSON.parse(String(r.assumptions_json || "[]")) as DecisionAssumption[],
+        recommendation: r.recommendation_json
+          ? (JSON.parse(String(r.recommendation_json)) as DecisionRecommendation)
+          : null,
+        secondOpinion: r.second_opinion_json
+          ? (JSON.parse(String(r.second_opinion_json)) as DecisionSecondOpinion)
+          : null,
+      },
+      state: String(r.state) as EscalationState,
+      decision: r.decision ? String(r.decision) : null,
+      decidedBy: r.decided_by ? String(r.decided_by) : null,
+      channel: r.channel ? String(r.channel) : null,
+      nonceHash: r.nonce_hash ? String(r.nonce_hash) : null,
+      resumePolicy: String(r.resume_policy) as EscalationResumePolicy,
+      createdAt: Number(r.created_at),
+      expiresAt: r.expires_at !== null && r.expires_at !== undefined ? Number(r.expires_at) : null,
+      decidedAt: r.decided_at !== null && r.decided_at !== undefined ? Number(r.decided_at) : null,
+    };
+  }
+
+  public insertPermissionGrant(grant: PermissionGrantRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO permission_grants (id, project_id, mission_id, agent_id, perm_class_key, command_hash, scope, granted_by, escalation_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        grant.id,
+        grant.projectId ?? null,
+        grant.missionId ?? null,
+        grant.agentId ?? null,
+        grant.permClassKey,
+        grant.commandHash ?? null,
+        grant.scope,
+        grant.grantedBy ?? null,
+        grant.escalationId ?? null,
+        grant.expiresAt ?? null,
+        grant.createdAt,
+      );
+  }
+
+  public findActivePermissionGrant(params: {
+    agentId?: string | null;
+    missionId?: string | null;
+    projectId?: string | null;
+    permClassKey: string;
+    commandHash?: string | null;
+    now?: number;
+  }): PermissionGrantRecord | null {
+    const now = params.now ?? Date.now();
+    const scopeClauses: string[] = [];
+    const scopeParams: Array<string> = [];
+    if (params.agentId) {
+      scopeClauses.push("(scope IN ('once', 'session') AND agent_id = ?)");
+      scopeParams.push(params.agentId);
+    }
+    if (params.missionId) {
+      scopeClauses.push("(scope = 'mission' AND mission_id = ?)");
+      scopeParams.push(params.missionId);
+    }
+    if (params.projectId) {
+      scopeClauses.push("(scope = 'project' AND project_id = ?)");
+      scopeParams.push(params.projectId);
+    }
+    if (scopeClauses.length === 0) return null;
+
+    const hashSql = params.commandHash ? "(command_hash IS NULL OR command_hash = ?)" : "command_hash IS NULL";
+    const hashParams = params.commandHash ? [params.commandHash] : [];
+
+    const row = this.db
+      .query(
+        `SELECT * FROM permission_grants
+         WHERE perm_class_key = ?
+           AND (expires_at IS NULL OR expires_at > ?)
+           AND (${scopeClauses.join(" OR ")})
+           AND ${hashSql}
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(params.permClassKey, now, ...scopeParams, ...hashParams) as Record<string, unknown> | null;
+    return row ? this.mapPermissionGrant(row) : null;
+  }
+
+  public revokeMissionPermissionGrants(missionId: string): number {
+    this.assertWritable();
+    const res = this.db.query("DELETE FROM permission_grants WHERE mission_id = ?").run(missionId);
+    return res.changes;
+  }
+
+  private mapPermissionGrant(r: Record<string, unknown>): PermissionGrantRecord {
+    return {
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      missionId: r.mission_id ? String(r.mission_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      permClassKey: String(r.perm_class_key),
+      commandHash: r.command_hash ? String(r.command_hash) : null,
+      scope: String(r.scope) as PermissionGrantScope,
+      grantedBy: r.granted_by ? String(r.granted_by) : null,
+      escalationId: r.escalation_id ? String(r.escalation_id) : null,
+      expiresAt: r.expires_at !== null && r.expires_at !== undefined ? Number(r.expires_at) : null,
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  // --- Schema v6: Schedules & Schedule Runs ---
+
+  public upsertSchedule(s: ScheduleRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO schedules (id, project_id, name, kind, cron_expr, run_at, timezone, misfire_policy, overlap_policy, max_catch_up_runs, status, crew_id, blueprint_id, prompt_template, budget_usd, next_run_at, last_run_at, last_run_status, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           kind = excluded.kind,
+           cron_expr = excluded.cron_expr,
+           run_at = excluded.run_at,
+           timezone = excluded.timezone,
+           misfire_policy = excluded.misfire_policy,
+           overlap_policy = excluded.overlap_policy,
+           max_catch_up_runs = excluded.max_catch_up_runs,
+           status = excluded.status,
+           crew_id = excluded.crew_id,
+           blueprint_id = excluded.blueprint_id,
+           prompt_template = excluded.prompt_template,
+           budget_usd = excluded.budget_usd,
+           next_run_at = excluded.next_run_at,
+           last_run_at = excluded.last_run_at,
+           last_run_status = excluded.last_run_status,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        s.id,
+        s.projectId,
+        s.name,
+        s.kind,
+        s.cronExpr ?? null,
+        s.runAt ?? null,
+        s.timezone,
+        s.misfirePolicy,
+        s.overlapPolicy,
+        s.maxCatchUpRuns,
+        s.status,
+        s.crewId ?? null,
+        s.blueprintId ?? null,
+        s.promptTemplate,
+        s.budgetUsd ?? null,
+        s.nextRunAt ?? null,
+        s.lastRunAt ?? null,
+        s.lastRunStatus ?? null,
+        s.lastError ?? null,
+        s.createdAt,
+        s.updatedAt,
+      );
+  }
+
+  public getSchedule(id: string): ScheduleRecord | null {
+    const r = this.db.query("SELECT * FROM schedules WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapSchedule(r) : null;
+  }
+
+  public listSchedules(projectId?: string): ScheduleRecord[] {
+    const rows = projectId
+      ? (this.db
+          .query("SELECT * FROM schedules WHERE project_id = ? ORDER BY updated_at DESC")
+          .all(projectId) as Array<Record<string, unknown>>)
+      : (this.db.query("SELECT * FROM schedules ORDER BY updated_at DESC").all() as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapSchedule(r));
+  }
+
+  public deleteSchedule(id: string): boolean {
+    this.assertWritable();
+    const res = this.db.query("DELETE FROM schedules WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  public listDueSchedules(now = Date.now()): ScheduleRecord[] {
+    const rows = this.db
+      .query(
+        "SELECT * FROM schedules WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC",
+      )
+      .all(now) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSchedule(r));
+  }
+
+  public insertScheduleRunIfAbsent(run: ScheduleRunRecord): boolean {
+    this.assertWritable();
+    const res = this.db
+      .query(
+        `INSERT OR IGNORE INTO schedule_runs (id, schedule_id, project_id, mission_id, idempotency_key, scheduled_for, started_at, finished_at, status, error, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        run.id,
+        run.scheduleId,
+        run.projectId,
+        run.missionId ?? null,
+        run.idempotencyKey,
+        run.scheduledFor,
+        run.startedAt ?? null,
+        run.finishedAt ?? null,
+        run.status,
+        run.error ?? null,
+        run.createdAt,
+      );
+    return res.changes > 0;
+  }
+
+  public updateScheduleRunStatus(
+    id: string,
+    patch: {
+      status: ScheduleRunStatus;
+      missionId?: string | null;
+      startedAt?: number | null;
+      finishedAt?: number | null;
+      error?: string | null;
+    },
+  ): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `UPDATE schedule_runs
+         SET status = ?,
+             mission_id = CASE WHEN ? = 1 THEN ? ELSE mission_id END,
+             started_at = CASE WHEN ? = 1 THEN ? ELSE started_at END,
+             finished_at = CASE WHEN ? = 1 THEN ? ELSE finished_at END,
+             error = CASE WHEN ? = 1 THEN ? ELSE error END
+         WHERE id = ?`,
+      )
+      .run(
+        patch.status,
+        patch.missionId !== undefined ? 1 : 0,
+        patch.missionId ?? null,
+        patch.startedAt !== undefined ? 1 : 0,
+        patch.startedAt ?? null,
+        patch.finishedAt !== undefined ? 1 : 0,
+        patch.finishedAt ?? null,
+        patch.error !== undefined ? 1 : 0,
+        patch.error ?? null,
+        id,
+      );
+  }
+
+  public listScheduleRuns(scheduleId: string, limit = 50): ScheduleRunRecord[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const rows = this.db
+      .query("SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY scheduled_for DESC, created_at DESC LIMIT ?")
+      .all(scheduleId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      scheduleId: String(r.schedule_id),
+      projectId: String(r.project_id),
+      missionId: r.mission_id ? String(r.mission_id) : null,
+      idempotencyKey: String(r.idempotency_key),
+      scheduledFor: Number(r.scheduled_for),
+      startedAt: r.started_at !== null && r.started_at !== undefined ? Number(r.started_at) : null,
+      finishedAt: r.finished_at !== null && r.finished_at !== undefined ? Number(r.finished_at) : null,
+      status: String(r.status) as ScheduleRunStatus,
+      error: r.error ? String(r.error) : null,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  private mapSchedule(r: Record<string, unknown>): ScheduleRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      name: String(r.name),
+      kind: String(r.kind) as ScheduleKind,
+      cronExpr: r.cron_expr ? String(r.cron_expr) : null,
+      runAt: r.run_at !== null && r.run_at !== undefined ? Number(r.run_at) : null,
+      timezone: String(r.timezone),
+      misfirePolicy: String(r.misfire_policy) as ScheduleMisfirePolicy,
+      overlapPolicy: String(r.overlap_policy) as ScheduleOverlapPolicy,
+      maxCatchUpRuns: Number(r.max_catch_up_runs ?? 1),
+      status: String(r.status) as ScheduleStatus,
+      crewId: r.crew_id ? String(r.crew_id) : null,
+      blueprintId: r.blueprint_id ? String(r.blueprint_id) : null,
+      promptTemplate: String(r.prompt_template ?? ""),
+      budgetUsd: r.budget_usd !== null && r.budget_usd !== undefined ? Number(r.budget_usd) : null,
+      nextRunAt: r.next_run_at !== null && r.next_run_at !== undefined ? Number(r.next_run_at) : null,
+      lastRunAt: r.last_run_at !== null && r.last_run_at !== undefined ? Number(r.last_run_at) : null,
+      lastRunStatus: r.last_run_status ? (String(r.last_run_status) as ScheduleRunStatus) : null,
+      lastError: r.last_error ? String(r.last_error) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  // --- Schema v6: Bot Profiles, Crews & Team Blueprints ---
+
+  public upsertBotProfile(p: BotProfileRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO bot_profiles (id, name, role, description, scope, default_provider, default_model, autonomy_level, reasoning_effort, system_prompt_suffix, allowed_tools_json, seal_order, seal_svg_path, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           role = excluded.role,
+           description = excluded.description,
+           scope = excluded.scope,
+           default_provider = excluded.default_provider,
+           default_model = excluded.default_model,
+           autonomy_level = excluded.autonomy_level,
+           reasoning_effort = excluded.reasoning_effort,
+           system_prompt_suffix = excluded.system_prompt_suffix,
+           allowed_tools_json = excluded.allowed_tools_json,
+           seal_order = excluded.seal_order,
+           seal_svg_path = excluded.seal_svg_path,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        p.id,
+        p.name,
+        p.role,
+        p.description,
+        p.scope,
+        p.defaultProvider ?? null,
+        p.defaultModel ?? null,
+        p.autonomyLevel ?? null,
+        p.reasoningEffort ?? null,
+        p.systemPromptSuffix ?? null,
+        JSON.stringify(p.allowedTools ?? []),
+        p.sealOrder,
+        p.sealSvgPath ?? null,
+        p.createdAt,
+        p.updatedAt,
+      );
+  }
+
+  public getBotProfile(id: string): BotProfileRecord | null {
+    const r = this.db.query("SELECT * FROM bot_profiles WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapBotProfile(r) : null;
+  }
+
+  public listBotProfiles(): BotProfileRecord[] {
+    const rows = this.db.query("SELECT * FROM bot_profiles ORDER BY name ASC").all() as Array<
+      Record<string, unknown>
+    >;
+    return rows.map((r) => this.mapBotProfile(r));
+  }
+
+  private mapBotProfile(r: Record<string, unknown>): BotProfileRecord {
+    const allowedTools = JSON.parse(String(r.allowed_tools_json || "[]")) as string[];
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      role: String(r.role),
+      description: String(r.description ?? ""),
+      scope: String(r.scope) as AgentScope,
+      defaultProvider: r.default_provider ? String(r.default_provider) : null,
+      defaultModel: r.default_model ? String(r.default_model) : null,
+      ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
+      ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
+      systemPromptSuffix: r.system_prompt_suffix ? String(r.system_prompt_suffix) : null,
+      ...(allowedTools.length > 0 ? { allowedTools } : {}),
+      sealOrder: String(r.seal_order) as SealOrder,
+      sealSvgPath: r.seal_svg_path ? String(r.seal_svg_path) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertCrew(c: CrewRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO crews (id, project_id, name, description, lead_profile_id, members_json, default_failure_policy, default_budget_usd, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           project_id = excluded.project_id,
+           name = excluded.name,
+           description = excluded.description,
+           lead_profile_id = excluded.lead_profile_id,
+           members_json = excluded.members_json,
+           default_failure_policy = excluded.default_failure_policy,
+           default_budget_usd = excluded.default_budget_usd,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        c.id,
+        c.projectId ?? null,
+        c.name,
+        c.description,
+        c.leadProfileId ?? null,
+        JSON.stringify(c.members),
+        c.defaultFailurePolicy,
+        c.defaultBudgetUsd ?? null,
+        c.createdAt,
+        c.updatedAt,
+      );
+  }
+
+  public getCrew(id: string): CrewRecord | null {
+    const r = this.db.query("SELECT * FROM crews WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapCrew(r) : null;
+  }
+
+  public listCrews(projectId?: string | null): CrewRecord[] {
+    const rows =
+      projectId === undefined
+        ? (this.db.query("SELECT * FROM crews ORDER BY updated_at DESC").all() as Array<Record<string, unknown>>)
+        : projectId === null
+          ? (this.db.query("SELECT * FROM crews WHERE project_id IS NULL ORDER BY updated_at DESC").all() as Array<
+              Record<string, unknown>
+            >)
+          : (this.db
+              .query("SELECT * FROM crews WHERE project_id IS NULL OR project_id = ? ORDER BY updated_at DESC")
+              .all(projectId) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapCrew(r));
+  }
+
+  private mapCrew(r: Record<string, unknown>): CrewRecord {
+    return {
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      name: String(r.name),
+      description: String(r.description ?? ""),
+      leadProfileId: r.lead_profile_id ? String(r.lead_profile_id) : null,
+      members: JSON.parse(String(r.members_json || "[]")) as CrewMemberSpec[],
+      defaultFailurePolicy: String(r.default_failure_policy) as FailurePolicy,
+      defaultBudgetUsd:
+        r.default_budget_usd !== null && r.default_budget_usd !== undefined ? Number(r.default_budget_usd) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertTeamBlueprint(b: TeamBlueprintRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO team_blueprints (id, project_id, name, description, crew_id, tasks_json, default_failure_policy, default_budget_usd, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           project_id = excluded.project_id,
+           name = excluded.name,
+           description = excluded.description,
+           crew_id = excluded.crew_id,
+           tasks_json = excluded.tasks_json,
+           default_failure_policy = excluded.default_failure_policy,
+           default_budget_usd = excluded.default_budget_usd,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        b.id,
+        b.projectId ?? null,
+        b.name,
+        b.description,
+        b.crewId ?? null,
+        JSON.stringify(b.tasks),
+        b.defaultFailurePolicy,
+        b.defaultBudgetUsd ?? null,
+        b.createdAt,
+        b.updatedAt,
+      );
+  }
+
+  public getTeamBlueprint(id: string): TeamBlueprintRecord | null {
+    const r = this.db.query("SELECT * FROM team_blueprints WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapTeamBlueprint(r) : null;
+  }
+
+  public listTeamBlueprints(projectId?: string | null): TeamBlueprintRecord[] {
+    const rows =
+      projectId === undefined
+        ? (this.db.query("SELECT * FROM team_blueprints ORDER BY updated_at DESC").all() as Array<
+            Record<string, unknown>
+          >)
+        : projectId === null
+          ? (this.db
+              .query("SELECT * FROM team_blueprints WHERE project_id IS NULL ORDER BY updated_at DESC")
+              .all() as Array<Record<string, unknown>>)
+          : (this.db
+              .query("SELECT * FROM team_blueprints WHERE project_id IS NULL OR project_id = ? ORDER BY updated_at DESC")
+              .all(projectId) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapTeamBlueprint(r));
+  }
+
+  private mapTeamBlueprint(r: Record<string, unknown>): TeamBlueprintRecord {
+    return {
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      name: String(r.name),
+      description: String(r.description ?? ""),
+      crewId: r.crew_id ? String(r.crew_id) : null,
+      tasks: JSON.parse(String(r.tasks_json || "[]")) as TaskSpecNode[],
+      defaultFailurePolicy: String(r.default_failure_policy) as FailurePolicy,
+      defaultBudgetUsd:
+        r.default_budget_usd !== null && r.default_budget_usd !== undefined ? Number(r.default_budget_usd) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  // --- Schema v6: Task & Artifact Leases ---
+
+  public acquireTaskAndArtifactLeases(params: {
+    taskId: string;
+    projectId: string;
+    agentId: string;
+    leaseToken: string;
+    resourceKeys?: string[];
+    leaseDurationMs: number;
+    now?: number;
+  }):
+    | { ok: true; task: TaskRecord; leases: ArtifactLeaseRecord[] }
+    | { ok: false; reason: string; conflictKey?: string } {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const now = params.now ?? Date.now();
+      const expiresAt = now + Math.max(1000, params.leaseDurationMs);
+      const task = this.getTask(params.taskId);
+      if (!task) {
+        return { ok: false, reason: "task_not_found" };
+      }
+
+      const activeForeignLease =
+        task.status === "claimed" &&
+        Boolean(task.leaseOwnerAgentId) &&
+        task.leaseOwnerAgentId !== params.agentId &&
+        Boolean(task.leaseExpiresAt && task.leaseExpiresAt > now);
+      const claimableStatus = task.status === "ready" || task.status === "claimed";
+      if (!claimableStatus || activeForeignLease) {
+        return { ok: false, reason: "task_not_claimable_or_lease_held" };
+      }
+
+      // Sweep expired artifact leases before checking conflicts
+      this.db.query("DELETE FROM artifact_leases WHERE expires_at <= ?").run(now);
+
+      const keys = [...new Set((params.resourceKeys ?? []).filter(Boolean))];
+      for (const key of keys) {
+        const existing = this.db
+          .query("SELECT task_id, agent_id, expires_at FROM artifact_leases WHERE resource_key = ?")
+          .get(key) as { task_id: string; agent_id: string; expires_at: number } | null;
+        if (existing && existing.expires_at > now && existing.task_id !== params.taskId) {
+          return { ok: false, reason: "artifact_lease_conflict", conflictKey: key };
+        }
+      }
+
+      this.db
+        .query(
+          `UPDATE tasks
+           SET status = 'claimed',
+               assigned_agent_id = ?,
+               lease_owner_agent_id = ?,
+               lease_token = ?,
+               lease_expires_at = ?,
+               last_heartbeat_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(params.agentId, params.agentId, params.leaseToken, expiresAt, now, now, params.taskId);
+
+      const upsertLease = this.db.query(
+        `INSERT OR REPLACE INTO artifact_leases (resource_key, project_id, task_id, agent_id, lease_token, acquired_at, heartbeat_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const leases: ArtifactLeaseRecord[] = [];
+      for (const key of keys) {
+        upsertLease.run(key, params.projectId, params.taskId, params.agentId, params.leaseToken, now, now, expiresAt);
+        leases.push({
+          resourceKey: key,
+          projectId: params.projectId,
+          taskId: params.taskId,
+          agentId: params.agentId,
+          leaseToken: params.leaseToken,
+          acquiredAt: now,
+          heartbeatAt: now,
+          expiresAt,
+        });
+      }
+
+      return { ok: true, task: expectDefined(this.getTask(params.taskId), "leased_task"), leases };
+    });
+  }
+
+  public renewTaskLeaseHeartbeat(params: {
+    taskId: string;
+    agentId: string;
+    leaseToken: string;
+    leaseDurationMs: number;
+    checkpointSha?: string;
+    now?: number;
+  }): boolean {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const now = params.now ?? Date.now();
+      const expiresAt = now + Math.max(1000, params.leaseDurationMs);
+      const res = this.db
+        .query(
+          `UPDATE tasks
+           SET lease_expires_at = ?,
+               last_heartbeat_at = ?,
+               checkpoint_sha = coalesce(?, checkpoint_sha),
+               updated_at = ?
+           WHERE id = ? AND lease_owner_agent_id = ? AND lease_token = ?`,
+        )
+        .run(expiresAt, now, params.checkpointSha ?? null, now, params.taskId, params.agentId, params.leaseToken);
+      if (res.changes === 0) return false;
+      this.db
+        .query(
+          `UPDATE artifact_leases
+           SET heartbeat_at = ?, expires_at = ?
+           WHERE task_id = ? AND agent_id = ? AND lease_token = ?`,
+        )
+        .run(now, expiresAt, params.taskId, params.agentId, params.leaseToken);
+      return true;
+    });
+  }
+
+  public releaseArtifactLeasesForTask(
+    taskId: string,
+    opts?: { leaseToken?: string; clearTaskLease?: boolean },
+  ): number {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const res = opts?.leaseToken
+        ? this.db
+            .query("DELETE FROM artifact_leases WHERE task_id = ? AND lease_token = ?")
+            .run(taskId, opts.leaseToken)
+        : this.db.query("DELETE FROM artifact_leases WHERE task_id = ?").run(taskId);
+      if (opts?.clearTaskLease) {
+        this.db
+          .query(
+            `UPDATE tasks
+             SET lease_owner_agent_id = NULL, lease_token = NULL, lease_expires_at = NULL, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(Date.now(), taskId);
+      }
+      return res.changes;
+    });
+  }
+
+  public listExpiredClaimedTasks(now = Date.now()): TaskRecord[] {
+    const rows = this.db
+      .query(
+        "SELECT * FROM tasks WHERE status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? ORDER BY lease_expires_at ASC",
+      )
+      .all(now) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTask(r));
   }
 
   public close(): void {

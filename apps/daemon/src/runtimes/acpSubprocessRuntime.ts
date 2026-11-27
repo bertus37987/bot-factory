@@ -55,7 +55,14 @@ export interface PendingAcpPermissionRecord {
   timeoutMs: number;
   createdAt: number;
   expiresAt: number;
+  permClassKey?: string;
 }
+
+export type PermissionGrantChecker = (params: {
+  agentId: string;
+  permClassKey: string;
+  commandOrPath: string;
+}) => boolean;
 
 type ExtendedProviderConfig = HubConfig["providers"][string] & {
   env?: Record<string, string>;
@@ -509,10 +516,12 @@ interface PendingRpc {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+type PermissionOutcomeKind = "permission_park_timeout" | "permission_denied" | "permission_cancelled";
+
 interface PendingPermissionWaiter {
   record: PendingAcpPermissionRecord;
   timer: ReturnType<typeof setTimeout>;
-  resolve: (decision: "allow_once" | "allow_session" | "deny", reason?: string) => void;
+  resolve: (decision: "allow_once" | "allow_session" | "deny", reason?: string, outcome?: PermissionOutcomeKind) => void;
 }
 
 interface ActiveAcpProcess {
@@ -579,8 +588,10 @@ export class AcpSubprocessRuntime implements AgentRuntime {
   private readonly active = new Map<string, ActiveAcpProcess>();
   private readonly pendingPermissions = new Map<string, PendingPermissionWaiter>();
   private readonly requestTimeoutMsOverride?: number;
+  private hotWaitTimeoutMsOverride?: number;
   private onSessionExit?: (sessionId: string) => void;
   private onPermissionRequest?: (request: PendingAcpPermissionRecord) => void;
+  private permissionGrantChecker?: PermissionGrantChecker;
 
   constructor(
     private config: HubConfig,
@@ -588,17 +599,25 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     private readonly scrubber: SecretScrubber,
     opts?: {
       requestTimeoutMs?: number;
+      hotWaitTimeoutMs?: number;
       onSessionExit?: (sessionId: string) => void;
       onPermissionRequest?: (request: PendingAcpPermissionRecord) => void;
+      permissionGrantChecker?: PermissionGrantChecker;
     },
   ) {
     this.requestTimeoutMsOverride = opts?.requestTimeoutMs;
+    this.hotWaitTimeoutMsOverride = opts?.hotWaitTimeoutMs;
     this.onSessionExit = opts?.onSessionExit;
     this.onPermissionRequest = opts?.onPermissionRequest;
+    this.permissionGrantChecker = opts?.permissionGrantChecker;
   }
 
   private getEffectiveTimeoutMs(): number {
     return this.requestTimeoutMsOverride ?? (this.config.guardrails.permissionRequestTimeoutSeconds ?? 120) * 1000;
+  }
+
+  private getEffectiveHotWaitTimeoutMs(): number {
+    return this.hotWaitTimeoutMsOverride ?? this.requestTimeoutMsOverride ?? 180_000;
   }
 
   public setConfig(newConfig: HubConfig): void {
@@ -613,6 +632,14 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     this.onPermissionRequest = handler;
   }
 
+  public setPermissionGrantChecker(checker: PermissionGrantChecker | undefined): void {
+    this.permissionGrantChecker = checker;
+  }
+
+  public setHotWaitTimeoutMs(timeoutMs: number | undefined): void {
+    this.hotWaitTimeoutMsOverride = timeoutMs;
+  }
+
   public listPendingPermissions(): PendingAcpPermissionRecord[] {
     return [...this.pendingPermissions.values()].map((p) => ({ ...p.record }));
   }
@@ -622,8 +649,34 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     if (!pending) return false;
     this.pendingPermissions.delete(permissionId);
     clearTimeout(pending.timer);
-    pending.resolve(decision);
+    if (decision === "deny") {
+      pending.resolve("deny", `permission_denied:${pending.record.reason}`, "permission_denied");
+    } else {
+      pending.resolve(decision);
+    }
     return true;
+  }
+
+  public cancelPendingPermission(permissionId: string, reason = "permission_cancelled"): boolean {
+    const pending = this.pendingPermissions.get(permissionId);
+    if (!pending) return false;
+    this.pendingPermissions.delete(permissionId);
+    clearTimeout(pending.timer);
+    pending.resolve("deny", reason, "permission_cancelled");
+    return true;
+  }
+
+  public parkPendingPermissionsForAgent(agentId: string): PendingAcpPermissionRecord[] {
+    const parked: PendingAcpPermissionRecord[] = [];
+    for (const [permId, waiter] of this.pendingPermissions.entries()) {
+      if (waiter.record.agentId === agentId) {
+        parked.push({ ...waiter.record });
+        this.pendingPermissions.delete(permId);
+        clearTimeout(waiter.timer);
+        waiter.resolve("deny", "permission_parked", "permission_cancelled");
+      }
+    }
+    return parked;
   }
 
   public isSessionAlive(sessionId: string): boolean {
@@ -1260,7 +1313,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     allowAlwaysOptionId: string,
   ): Promise<void> {
     const permissionId = `perm_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    const timeoutMs = this.getEffectiveTimeoutMs();
+    const timeoutMs = this.getEffectiveHotWaitTimeoutMs();
     const now = Date.now();
     const title = this.scrubber.scrub(String(params.toolCall?.title ?? evalRes.commandOrPath ?? "Permission request"));
     const commandOrPath = this.scrubber.scrub(evalRes.commandOrPath);
@@ -1278,41 +1331,49 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       timeoutMs,
       createdAt: now,
       expiresAt: now + timeoutMs,
+      permClassKey,
     };
 
-    const result = await new Promise<{ decision: "allow_once" | "allow_session" | "deny"; reasonOverride?: string }>(
-      (resolveWait) => {
-        const timer = setTimeout(() => {
-          this.pendingPermissions.delete(permissionId);
-          resolveWait({ decision: "deny", reasonOverride: `permission_timeout:${reason}` });
-        }, timeoutMs);
-
-        this.pendingPermissions.set(permissionId, {
-          record,
-          timer,
-          resolve: (decision, reasonOverride) => resolveWait({ decision, reasonOverride }),
+    const result = await new Promise<{
+      decision: "allow_once" | "allow_session" | "deny";
+      reasonOverride?: string;
+      outcome?: PermissionOutcomeKind;
+    }>((resolveWait) => {
+      const timer = setTimeout(() => {
+        this.pendingPermissions.delete(permissionId);
+        resolveWait({
+          decision: "deny",
+          reasonOverride: `permission_park_timeout:${reason}`,
+          outcome: "permission_park_timeout",
         });
+      }, timeoutMs);
 
-        state.activeTurnTimeoutClear?.();
+      this.pendingPermissions.set(permissionId, {
+        record,
+        timer,
+        resolve: (decision, reasonOverride, outcome) => resolveWait({ decision, reasonOverride, outcome }),
+      });
 
-        this.pushEvent(state, {
-          type: "permission_requested",
-          permissionId,
-          agentId: state.spec.agentId,
-          sessionId: state.spec.sessionId,
-          title,
-          commandOrPath,
-          reason,
-          timeoutMs,
-        });
+      state.activeTurnTimeoutClear?.();
 
-        try {
-          this.onPermissionRequest?.({ ...record });
-        } catch {
-          // ignore listener errors
-        }
-      },
-    );
+      this.pushEvent(state, {
+        type: "permission_requested",
+        permissionId,
+        agentId: state.spec.agentId,
+        sessionId: state.spec.sessionId,
+        title,
+        commandOrPath,
+        reason,
+        timeoutMs,
+        permClassKey,
+      });
+
+      try {
+        this.onPermissionRequest?.({ ...record });
+      } catch {
+        // ignore listener errors
+      }
+    });
 
     if (!this.hasPendingPermissionsForSession(state.spec.sessionId) && !state.stopping && !state.closed) {
       state.activeTurnTimeoutReset?.();
@@ -1350,11 +1411,17 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       return;
     }
 
-    if (result.reasonOverride && result.reasonOverride !== "session_cancelled") {
+    if (
+      result.reasonOverride &&
+      result.reasonOverride !== "session_cancelled" &&
+      result.reasonOverride !== "permission_parked"
+    ) {
       this.pushEvent(state, {
         type: "permission_escalated",
         requestId: permissionId,
         reason: result.reasonOverride,
+        outcome: result.outcome ?? "permission_denied",
+        permClassKey,
       });
     }
     this.writeJsonLine(state, { jsonrpc: "2.0", id: reqId, result: { outcome: { outcome: "cancelled" } } });
@@ -1423,8 +1490,14 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       const kind = (permParams.toolCall?.kind ?? "").toLowerCase();
       const title = String(permParams.toolCall?.title ?? "");
       const permClassKey = kind || title.split(/\s+/)[0]?.toLowerCase() || "tool";
+      const grantedByDurablePolicy =
+        this.permissionGrantChecker?.({
+          agentId: state.spec.agentId,
+          permClassKey,
+          commandOrPath: evalRes.commandOrPath,
+        }) ?? false;
 
-      if (evalRes.decision === "allow" || state.sessionAllowedKinds.has(permClassKey)) {
+      if (evalRes.decision === "allow" || state.sessionAllowedKinds.has(permClassKey) || grantedByDurablePolicy) {
         this.writeJsonLine(state, {
           jsonrpc: "2.0",
           id: reqId,

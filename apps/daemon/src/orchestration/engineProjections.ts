@@ -99,6 +99,9 @@ export function getQuietStatusProjection(ctx: EngineOperations): QuietStatusProj
     const counts = ctx.db.getQuietStatusCounts();
     const rawPending = ctx.acpRuntime.listPendingPermissions?.() ?? [];
     const pendingPermissions = rawPending.map((p) => ctx.toPermissionRequestRecord(p));
+    const pendingEscalations = ctx.escalationService.listPendingEscalationsView();
+    const costSummary = ctx.costLedgerService.getBudgetSummary();
+    const activeSchedulesCount = ctx.db.listSchedules().filter((s) => s.status === "active").length;
     const activeGoals = ctx.autonomyLoop.listGoals().filter((g) => g.status === "active");
     return {
       ...counts,
@@ -106,6 +109,9 @@ export function getQuietStatusProjection(ctx: EngineOperations): QuietStatusProj
       unknownAdmissions: ctx.db.listUnknownAdmissions(),
       pendingPermissionsCount: pendingPermissions.length,
       pendingPermissions,
+      pendingEscalations,
+      costSummary,
+      activeSchedulesCount,
       ...(activeGoals.length > 0 ? { activeGoals } : {}),
     };
   }

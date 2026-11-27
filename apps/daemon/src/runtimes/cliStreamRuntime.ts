@@ -149,6 +149,43 @@ function extractFilePathFromInput(input: unknown): string | undefined {
   return undefined;
 }
 
+function detectRateLimitFrame(text: string, evt?: Record<string, unknown>): { retryAfterMs?: number } | null {
+  const errObj = evt?.error && typeof evt.error === "object" ? (evt.error as Record<string, unknown>) : undefined;
+  const status = typeof evt?.status === "number" ? evt.status : typeof evt?.status_code === "number" ? evt.status_code : undefined;
+  const errCode = typeof errObj?.code === "number" ? errObj.code : undefined;
+  const errType = typeof errObj?.type === "string" ? errObj.type : "";
+  const evType = typeof evt?.type === "string" ? evt.type : "";
+
+  const isRateLimit =
+    status === 429 ||
+    errCode === 429 ||
+    evType === "rate_limit_event" ||
+    errType === "rate_limit_error" ||
+    /\b429\b|rate[_\s-]*limit|too many requests|quota exceeded|rate_limit_error/i.test(text);
+
+  if (!isRateLimit) return null;
+
+  let retryAfterMs: number | undefined;
+  if (typeof evt?.retry_after_ms === "number" && Number.isFinite(evt.retry_after_ms)) {
+    retryAfterMs = Math.max(0, Math.trunc(evt.retry_after_ms));
+  } else if (typeof evt?.retry_after === "number" && Number.isFinite(evt.retry_after)) {
+    retryAfterMs = Math.max(0, Math.trunc(evt.retry_after * 1000));
+  } else {
+    const match =
+      /(?:retry[-_\s]*(?:after|in)|try again in)\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)?/i.exec(text);
+    if (match?.[1]) {
+      const val = Number(match[1]);
+      if (Number.isFinite(val)) {
+        const unit = (match[2] ?? "s").toLowerCase();
+        if (unit === "ms") retryAfterMs = Math.trunc(val);
+        else if (unit.startsWith("m")) retryAfterMs = Math.trunc(val * 60_000);
+        else retryAfterMs = Math.trunc(val * 1000);
+      }
+    }
+  }
+  return { retryAfterMs };
+}
+
 function extractToolResultText(content: unknown): string {
   if (content === null || content === undefined) return "";
   if (typeof content === "string") return content;
@@ -908,10 +945,25 @@ export class CliStreamRuntime implements AgentRuntime {
       return;
     }
 
+    if (evType === "rate_limit_event") {
+      const rl = detectRateLimitFrame(typeof evt.message === "string" ? evt.message : "rate_limit_event", evt);
+      this.pushEvent(state, {
+        type: "rate_limited",
+        ...(rl?.retryAfterMs !== undefined ? { retryAfterMs: rl.retryAfterMs } : {}),
+        raw: this.scrubber.scrub(typeof evt.message === "string" ? evt.message : line),
+      });
+      return;
+    }
+
     if (evType === "assistant") {
       const message = (evt.message ?? evt) as {
         content?: Array<Record<string, unknown>>;
-        usage?: { input_tokens?: number; output_tokens?: number };
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_input_tokens?: number;
+          cache_creation_input_tokens?: number;
+        };
       };
       const blocks = Array.isArray(message.content) ? message.content : [];
       for (const block of blocks) {
@@ -946,8 +998,16 @@ export class CliStreamRuntime implements AgentRuntime {
       if (message.usage) {
         const tokenIn = message.usage.input_tokens ?? 0;
         const tokenOut = message.usage.output_tokens ?? 0;
-        if (tokenIn > 0 || tokenOut > 0) {
-          this.pushEvent(state, { type: "usage", tokenIn, tokenOut });
+        const cacheReadTokens = message.usage.cache_read_input_tokens ?? 0;
+        const cacheWriteTokens = message.usage.cache_creation_input_tokens ?? 0;
+        if (tokenIn > 0 || tokenOut > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0) {
+          this.pushEvent(state, {
+            type: "usage",
+            tokenIn,
+            tokenOut,
+            ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+            ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+          });
         }
       }
       return;
@@ -984,19 +1044,45 @@ export class CliStreamRuntime implements AgentRuntime {
     }
 
     if (evType === "result") {
-      const usage = evt.usage as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number } | undefined;
-      if (usage) {
-        const tokenIn = (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
-        const tokenOut = usage.output_tokens ?? 0;
-        if (tokenIn > 0 || tokenOut > 0) {
-          this.pushEvent(state, { type: "usage", tokenIn, tokenOut });
+      const usage = evt.usage as
+        | {
+            input_tokens?: number;
+            output_tokens?: number;
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+          }
+        | undefined;
+      const reportedCostUsd = typeof evt.total_cost_usd === "number" ? evt.total_cost_usd : undefined;
+      if (usage || reportedCostUsd !== undefined) {
+        const tokenIn = usage?.input_tokens ?? 0;
+        const tokenOut = usage?.output_tokens ?? 0;
+        const cacheReadTokens = usage?.cache_read_input_tokens ?? 0;
+        const cacheWriteTokens = usage?.cache_creation_input_tokens ?? 0;
+        if (tokenIn > 0 || tokenOut > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0 || reportedCostUsd !== undefined) {
+          this.pushEvent(state, {
+            type: "usage",
+            tokenIn,
+            tokenOut,
+            ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+            ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+            ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
+          });
         }
       }
       const isErr = Boolean(evt.is_error);
       if (isErr) {
         const errs = Array.isArray(evt.errors) ? evt.errors.map(String).join("; ") : "";
         const errMsg = typeof evt.result === "string" && evt.result ? evt.result : errs || "Claude CLI error";
-        this.finishTurn(state, { type: "error", message: this.scrubber.scrub(errMsg) });
+        const scrubbedErr = this.scrubber.scrub(errMsg);
+        const rl = detectRateLimitFrame(errMsg, evt);
+        if (rl) {
+          this.pushEvent(state, {
+            type: "rate_limited",
+            ...(rl.retryAfterMs !== undefined ? { retryAfterMs: rl.retryAfterMs } : {}),
+            raw: scrubbedErr,
+          });
+        }
+        this.finishTurn(state, { type: "error", message: scrubbedErr });
         return;
       }
       let finalText = state.accumulatedText;
@@ -1126,9 +1212,19 @@ export class CliStreamRuntime implements AgentRuntime {
         }));
         this.pushEvent(state, { type: "plan", items: planItems });
       } else if (itemType === "error") {
+        const itemErrMsg = String(item.message ?? "Codex item error");
+        const scrubbedItemErr = this.scrubber.scrub(itemErrMsg);
+        const rl = detectRateLimitFrame(itemErrMsg, item);
+        if (rl) {
+          this.pushEvent(state, {
+            type: "rate_limited",
+            ...(rl.retryAfterMs !== undefined ? { retryAfterMs: rl.retryAfterMs } : {}),
+            raw: scrubbedItemErr,
+          });
+        }
         this.pushEvent(state, {
           type: "error",
-          message: this.scrubber.scrub(String(item.message ?? "Codex item error")),
+          message: scrubbedItemErr,
         });
       }
       return;
@@ -1138,13 +1234,25 @@ export class CliStreamRuntime implements AgentRuntime {
       const usage = evt.usage as {
         input_tokens?: number;
         cached_input_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
         output_tokens?: number;
       } | undefined;
-      if (usage) {
-        const tokenIn = (usage.input_tokens ?? 0) + (usage.cached_input_tokens ?? 0);
-        const tokenOut = usage.output_tokens ?? 0;
-        if (tokenIn > 0 || tokenOut > 0) {
-          this.pushEvent(state, { type: "usage", tokenIn, tokenOut });
+      const reportedCostUsd = typeof evt.total_cost_usd === "number" ? evt.total_cost_usd : undefined;
+      if (usage || reportedCostUsd !== undefined) {
+        const tokenIn = usage?.input_tokens ?? 0;
+        const tokenOut = usage?.output_tokens ?? 0;
+        const cacheReadTokens = usage?.cached_input_tokens ?? usage?.cache_read_input_tokens ?? 0;
+        const cacheWriteTokens = usage?.cache_creation_input_tokens ?? 0;
+        if (tokenIn > 0 || tokenOut > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0 || reportedCostUsd !== undefined) {
+          this.pushEvent(state, {
+            type: "usage",
+            tokenIn,
+            tokenOut,
+            ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+            ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+            ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
+          });
         }
       }
       this.finishTurn(state, { type: "done", finalText: state.accumulatedText });
@@ -1154,7 +1262,16 @@ export class CliStreamRuntime implements AgentRuntime {
     if (evType === "turn.failed" || evType === "error") {
       const errObj = evt.error as { message?: string } | undefined;
       const msg = errObj?.message ?? (typeof evt.message === "string" ? evt.message : "CLI stream error");
-      this.finishTurn(state, { type: "error", message: this.scrubber.scrub(msg) });
+      const scrubbedErr = this.scrubber.scrub(msg);
+      const rl = detectRateLimitFrame(msg, evt);
+      if (rl) {
+        this.pushEvent(state, {
+          type: "rate_limited",
+          ...(rl.retryAfterMs !== undefined ? { retryAfterMs: rl.retryAfterMs } : {}),
+          raw: scrubbedErr,
+        });
+      }
+      this.finishTurn(state, { type: "error", message: scrubbedErr });
     }
   }
 

@@ -17,6 +17,7 @@ export const STATUS_META: Record<
   ready: { label: "Ready", tone: "neutral" },
   claimed: { label: "In Progress", tone: "active" },
   in_review: { label: "In Review", tone: "warning" },
+  awaiting_human: { label: "Awaiting Human", tone: "warning" },
   blocked: { label: "Blocked", tone: "danger" },
   verified: { label: "Verified", tone: "success" },
   merged: { label: "Merged", tone: "success" },
@@ -32,7 +33,7 @@ export const STATUS_GROUPS: ReadonlyArray<{
   {
     id: "review",
     label: "Needs Attention / Review",
-    statuses: ["in_review", "blocked"],
+    statuses: ["awaiting_human", "in_review", "blocked"],
     sampleStatus: "in_review",
   },
   { id: "ready", label: "Ready / Backlog", statuses: ["ready", "backlog"], sampleStatus: "ready" },
@@ -61,7 +62,7 @@ export function matchesFilter(task: TaskRecord, filter: TodoFilterMode): boolean
     case "active":
       return task.status === "backlog" || task.status === "ready" || task.status === "claimed";
     case "review":
-      return task.status === "in_review" || task.status === "blocked";
+      return task.status === "in_review" || task.status === "blocked" || task.status === "awaiting_human";
     case "done":
       return isDoneStatus(task.status);
     case "all":

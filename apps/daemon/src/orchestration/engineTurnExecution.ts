@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   newId,
@@ -9,24 +10,160 @@ import {
   type TaskRecord,
   type TimelineItem,
 } from "@bot-factory/shared";
-import { captureCheckpoint, listWorktreeChangedFiles, writeTaskHandoff } from "../git/worktrees";
+import { captureCheckpoint, listWorktreeChangedFiles, runGit, writeTaskHandoff } from "../git/worktrees";
 import { resolveSafeProjectFile } from "../rpc/server";
 import type { RuntimeSessionHandle, ToolCallExecutor, ToolDefinition } from "../runtimes/types";
 import { expectDefined } from "../utils/assertions";
 import { getMainManagerTools, getTeamLeadTools } from "./agentTools";
 import type { EngineOperations } from "./engineContext";
+import type { AcquireLeaseResult } from "./taskLeaseManager";
 
+export interface ObservationHistoryItem {
+  role: "user" | "assistant" | "system";
+  content: string;
+  kind?: string;
+  isObservation?: boolean;
+}
 
-export async function executePeerTask(ctx: EngineOperations, projectId: string, taskId: string, agentId: string): Promise<void> {
-    const project = ctx.db.getProject(projectId);
-    const task = ctx.db.getTask(taskId);
-    const agent = ctx.db.getAgent(agentId);
-    if (!project || !task || !agent) return;
-    if (agent.status === "stopped" || agent.status === "paused") return;
+const DEFAULT_OBSERVATION_KEEP_RECENT = 10;
+const DEFAULT_OBSERVATION_MAX_CHARS = 500;
+
+function looksLikeToolObservation(item: ObservationHistoryItem): boolean {
+  if (item.isObservation || item.kind === "tool_call") return true;
+  const content = item.content;
+  if (content.startsWith("Compaction Gen #") || content.startsWith("Prior summary")) {
+    return false;
+  }
+  return (
+    content.includes("<tool_output>") ||
+    content.includes("[tool_result]") ||
+    content.includes("```") ||
+    content.length > DEFAULT_OBSERVATION_MAX_CHARS
+  );
+}
+
+/**
+ * Observation Masking: keeps the most recent `keepRecent` (default 10) tool
+ * observations intact and replaces older oversized observations with concise
+ * artifact pointer summaries before sending turns.
+ */
+export function applyObservationMasking(
+  history: ObservationHistoryItem[],
+  opts?: { keepRecent?: number; maxChars?: number; spillDir?: string },
+): Array<{ role: "user" | "assistant" | "system"; content: string }> {
+  const keepRecent = Math.max(0, Math.trunc(opts?.keepRecent ?? DEFAULT_OBSERVATION_KEEP_RECENT));
+  const maxChars = Math.max(80, Math.trunc(opts?.maxChars ?? DEFAULT_OBSERVATION_MAX_CHARS));
+
+  const obsIndices: number[] = [];
+  for (let i = 0; i < history.length; i += 1) {
+    const entry = history[i];
+    if (entry && looksLikeToolObservation(entry)) {
+      obsIndices.push(i);
+    }
+  }
+
+  const protectedStart = Math.max(0, obsIndices.length - keepRecent);
+  const protectedSet = new Set(obsIndices.slice(protectedStart));
+
+  return history.map((entry, idx) => {
+    if (protectedSet.has(idx) || !looksLikeToolObservation(entry) || entry.content.length <= maxChars) {
+      return { role: entry.role, content: entry.content };
+    }
+
+    const digest = createHash("sha256").update(entry.content).digest("hex").slice(0, 12);
+    const firstLine = entry.content.replace(/\s+/g, " ").trim().slice(0, 140);
+    let pointer = `obs:${digest}`;
+
+    if (opts?.spillDir) {
+      try {
+        mkdirSync(opts.spillDir, { recursive: true });
+        const spillName = `obs-${digest}.txt`;
+        const spillPath = join(opts.spillDir, spillName);
+        if (!existsSync(spillPath)) {
+          writeFileSync(spillPath, entry.content, "utf8");
+        }
+        pointer = `artifacts/observations/${spillName}`;
+      } catch {
+        // Non-fatal spill failure falls back to digest pointer
+      }
+    }
+
+    return {
+      role: entry.role,
+      content: `[Observation masked (${entry.content.length} chars) -> ${pointer} | summary: ${firstLine}]`,
+    };
+  });
+}
+
+export async function executePeerTask(
+  ctx: EngineOperations,
+  projectId: string,
+  taskId: string,
+  agentId: string,
+): Promise<void> {
+  const project = ctx.db.getProject(projectId);
+  const task = ctx.db.getTask(taskId);
+  const agent = ctx.db.getAgent(agentId);
+  if (!project || !task || !agent) return;
+  if (agent.status === "stopped" || agent.status === "paused") return;
+
+  const cwd = agent.worktreePath ?? project.repoPath;
+  let lease: AcquireLeaseResult | null = null;
+  try {
+    lease = ctx.taskLeaseManager.acquireLease(projectId, taskId, agentId, task.ownedPaths ?? []);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith("artifact_lock_conflict:")) {
+      ctx.db.runAtomicWrite(() => {
+        const freshTask = ctx.db.getTask(task.id);
+        if (freshTask && freshTask.status === "claimed") {
+          ctx.db.upsertTask({ ...freshTask, status: "ready", assignedAgentId: null, updatedAt: Date.now() });
+        }
+        const freshAgent = ctx.db.getAgent(agent.id);
+        if (freshAgent && freshAgent.status === "working") {
+          ctx.db.updateAgentStatus(agent.id, "idle", { lastSummary: `Deferred: ${msg}` });
+        }
+        ctx.db.addInboxNotice("warn", `Task '${task.title}' deferred due to ${msg}`, {
+          projectId,
+          agentId,
+        });
+      });
+      ctx.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", ctx.getProjectBoardSnapshot(project.id));
+      ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+      return;
+    }
+    throw err;
+  }
+
+  let latestCheckpointSha: string | undefined = lease.task.checkpointSha ?? task.checkpointSha ?? undefined;
+  const stopHeartbeat = ctx.taskLeaseManager.startHeartbeat(taskId, lease.leaseToken, {
+    agentId,
+    intervalMs: 30_000,
+    getCheckpointSha: () => latestCheckpointSha,
+  });
+
+  try {
+    if (!lease.task.baseCommitSha) {
+      const headRes = await runGit(["rev-parse", "HEAD"], cwd, { allowFail: true });
+      if (headRes.code === 0 && headRes.stdout) {
+        const fresh = ctx.db.getTask(taskId);
+        if (fresh && !fresh.baseCommitSha) {
+          ctx.db.runAtomicWrite(() => {
+            ctx.db.upsertTask({ ...fresh, baseCommitSha: headRes.stdout, updatedAt: Date.now() });
+          });
+        }
+      }
+    }
+
+    await ctx.taskLeaseManager
+      .restoreFromCheckpointIfPresent({
+        taskId,
+        agentId,
+        currentCwd: cwd,
+      })
+      .catch(() => {});
 
     const annotation = task.sourceAnnotationId ? ctx.db.getAnnotation(task.sourceAnnotationId) : null;
-    const cwd = agent.worktreePath ?? project.repoPath;
-
     const turn = await ctx.runAgentTurn(
       agent.id,
       `Execute task ${task.id}: ${task.title}\n\nSpecification:\n${task.specMd}`,
@@ -34,11 +171,29 @@ export async function executePeerTask(ctx: EngineOperations, projectId: string, 
         emitTopic: `bot:${agent.id}:timeline`,
         namespace: `project:${project.slug}`,
         imageDataUrl: annotation?.snapshotDataUrl ?? null,
+        taskId: task.id,
+        missionId: task.missionId ?? undefined,
       },
     );
 
-    // If agent was paused/stopped mid-turn (even if quickly resumed before unwinding), skip post-turn artifact mutations & completion
-    if (turn.aborted) return;
+    // If agent was paused/stopped/parked mid-turn, capture best-effort checkpoint SHA and skip completion mutations
+    if (turn.aborted) {
+      try {
+        const nextTurn = ctx.db.incrementAgentTurnCounter(agent.id);
+        const cp = await captureCheckpoint(ctx.db, { agentId: agent.id, cwd, turnNum: nextTurn });
+        latestCheckpointSha = cp.commitSha;
+        const fresh = ctx.db.getTask(task.id);
+        if (fresh) {
+          ctx.db.runAtomicWrite(() => {
+            ctx.db.upsertTask({ ...fresh, checkpointSha: cp.commitSha, updatedAt: Date.now() });
+          });
+        }
+      } catch {
+        // Non-git fallback
+      }
+      return;
+    }
+
     const agentAfterTurn = ctx.db.getAgent(agent.id);
     if (!agentAfterTurn || agentAfterTurn.status === "stopped" || agentAfterTurn.status === "paused") return;
 
@@ -46,6 +201,14 @@ export async function executePeerTask(ctx: EngineOperations, projectId: string, 
     await ctx.subagentManager.cleanupSubagentsForParent(agent.id).catch(() => {});
 
     if (!turn.ok) {
+      try {
+        const nextTurn = ctx.db.incrementAgentTurnCounter(agent.id);
+        const cp = await captureCheckpoint(ctx.db, { agentId: agent.id, cwd, turnNum: nextTurn });
+        latestCheckpointSha = cp.commitSha;
+      } catch {
+        // Non-git fallback
+      }
+
       const errMsg = ctx.scrubber.scrub(turn.error ?? "Task turn failed");
       const failure = ctx.db.runAtomicWrite(() => {
         const freshAgent = ctx.db.getAgent(agent.id);
@@ -55,7 +218,8 @@ export async function executePeerTask(ctx: EngineOperations, projectId: string, 
         const blockedTask: TaskRecord | null = freshTask
           ? {
               ...freshTask,
-              status: freshTask.status === "merged" ? "merged" : "blocked",
+              status: freshTask.status === "merged" ? "merged" : freshTask.status === "awaiting_human" ? "awaiting_human" : "blocked",
+              checkpointSha: latestCheckpointSha ?? freshTask.checkpointSha ?? null,
               updatedAt: now,
             }
           : null;
@@ -132,6 +296,7 @@ export async function executePeerTask(ctx: EngineOperations, projectId: string, 
     try {
       const cp = await captureCheckpoint(ctx.db, { agentId: agent.id, cwd, turnNum: nextTurn });
       checkpointRef = cp.refName;
+      latestCheckpointSha = cp.commitSha;
     } catch {
       // Non-git fallback stays safe
     }
@@ -164,6 +329,7 @@ export async function executePeerTask(ctx: EngineOperations, projectId: string, 
         ...freshTask,
         status: freshTask.status === "merged" ? "merged" : "in_review",
         handoffPath,
+        checkpointSha: latestCheckpointSha ?? freshTask.checkpointSha ?? null,
         updatedAt: now,
       };
 
@@ -212,490 +378,431 @@ export async function executePeerTask(ctx: EngineOperations, projectId: string, 
     }
     ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
     ctx.autonomyLoop.onPeerTaskCompleted(project.id, task.id);
+  } finally {
+    stopHeartbeat();
+    ctx.taskLeaseManager.releaseLease(taskId, lease.leaseToken);
   }
+}
 
 export async function runAgentTurn(
-    ctx: EngineOperations,
-    agentId: string,
-    userText: string,
-    opts: {
-      emitTopic: SubscriptionTopic;
-      namespace: string;
-      imageDataUrl?: string | null;
-      projectId?: string;
-      reasoningEffort?: ReasoningEffort;
-      autonomyLevel?: AutonomyLevel;
-    },
-  ): Promise<{ ok: boolean; text: string; error?: string; aborted?: boolean }> {
-    const agent = ctx.db.getAgent(agentId);
-    if (!agent?.activeSessionId) throw new Error(`Agent/session missing: ${agentId}`);
-    const session = ctx.db.getSession(agent.activeSessionId);
-    if (!session) throw new Error(`Session missing: ${agent.activeSessionId}`);
+  ctx: EngineOperations,
+  agentId: string,
+  userText: string,
+  opts: {
+    emitTopic: SubscriptionTopic;
+    namespace: string;
+    imageDataUrl?: string | null;
+    projectId?: string;
+    taskId?: string;
+    missionId?: string;
+    reasoningEffort?: ReasoningEffort;
+    autonomyLevel?: AutonomyLevel;
+  },
+): Promise<{ ok: boolean; text: string; error?: string; aborted?: boolean }> {
+  const agent = ctx.db.getAgent(agentId);
+  if (!agent?.activeSessionId) throw new Error(`Agent/session missing: ${agentId}`);
+  const session = ctx.db.getSession(agent.activeSessionId);
+  if (!session) throw new Error(`Session missing: ${agent.activeSessionId}`);
 
-    const turnControlGen = ctx.agentControlGen.get(agent.id) ?? 0;
-    const isAbortedByControl = () => (ctx.agentControlGen.get(agent.id) ?? 0) !== turnControlGen;
+  const turnControlGen = ctx.agentControlGen.get(agent.id) ?? 0;
+  const isAbortedByControl = () => (ctx.agentControlGen.get(agent.id) ?? 0) !== turnControlGen;
 
-    const prefs = ctx.agentTurnPrefs.get(agent.id);
-    const reasoningEffort = opts.reasoningEffort ?? prefs?.reasoningEffort ?? agent.reasoningEffort;
-    const autonomyLevel = opts.autonomyLevel ?? prefs?.autonomyLevel ?? agent.autonomyLevel;
-    const botTimelineTopic: SubscriptionTopic = `bot:${agent.id}:timeline`;
-    const runtime = ctx.getRuntime(agent.runtimeType);
+  const prefs = ctx.agentTurnPrefs.get(agent.id);
+  const reasoningEffort = opts.reasoningEffort ?? prefs?.reasoningEffort ?? agent.reasoningEffort;
+  const autonomyLevel = opts.autonomyLevel ?? prefs?.autonomyLevel ?? agent.autonomyLevel;
+  const botTimelineTopic: SubscriptionTopic = `bot:${agent.id}:timeline`;
+  const runtime = ctx.getRuntime(agent.runtimeType);
 
-    let admission: { id: string } | null = null;
-    let handle: RuntimeSessionHandle | undefined;
-    let finalText = "";
-    let thoughtText = "";
-    let runtimeError: string | null = null;
-    let receivedDone = false;
-    let receivedUsage = false;
+  const effectiveProjectId = opts.projectId ?? agent.projectId ?? undefined;
+  const activeTask =
+    opts.taskId
+      ? ctx.db.getTask(opts.taskId)
+      : effectiveProjectId
+        ? (ctx.db.listTasks(effectiveProjectId).find((t) => t.assignedAgentId === agent.id && t.status === "claimed") ?? null)
+        : null;
+  const effectiveTaskId = opts.taskId ?? activeTask?.id ?? undefined;
+  const effectiveMissionId = opts.missionId ?? agent.missionId ?? activeTask?.missionId ?? undefined;
 
-    ctx.bumpActiveAgentTurns(agent.id, 1);
-    try {
-      admission = ctx.db.runAtomicWrite(() => ctx.db.enqueueAdmission(session.id, userText, "started"));
+  let admission: { id: string } | null = null;
+  let handle: RuntimeSessionHandle | undefined;
+  let finalText = "";
+  let thoughtText = "";
+  let runtimeError: string | null = null;
+  let receivedDone = false;
+  let receivedUsage = false;
+  let abortedByBudget = false;
 
-      handle = ctx.sessionHandles.get(session.id);
-      if (
-        handle &&
-        ((handle.runtimeKind === "acp_stdio" && !ctx.acpRuntime.isSessionAlive(handle.sessionId)) ||
-          (handle.runtimeKind === "cli_stream" && !ctx.cliRuntime?.isSessionAlive(handle.sessionId)))
-      ) {
-        ctx.sessionHandles.delete(session.id);
-        ctx.revokeMcpTokensForAgent(agent.id);
-        handle = undefined;
-      }
+  ctx.bumpActiveAgentTurns(agent.id, 1);
+  try {
+    admission = ctx.db.runAtomicWrite(() => ctx.db.enqueueAdmission(session.id, userText, "started"));
 
-      // A runtime session owns its provider/model at startup. If the operator
-      // changed the agent model while a turn was active, retire the stale cached
-      // session before the next idle turn rather than silently continuing on the
-      // old model.
-      if (
-        handle &&
-        ((handle.provider !== undefined && handle.provider !== agent.provider) ||
-          (handle.model !== undefined && handle.model !== agent.model) ||
-          handle.runtimeKind !== agent.runtimeType)
-      ) {
-        const staleHandle = handle;
-        ctx.sessionHandles.delete(session.id);
-        ctx.revokeMcpTokensForAgent(agent.id);
-        handle = undefined;
-        await ctx.getRuntime(staleHandle.runtimeKind).closeSession(staleHandle).catch(() => {});
-        const latestAfterClose = ctx.db.getAgent(agent.id);
-        if (isAbortedByControl() || !latestAfterClose || latestAfterClose.status === "stopped" || latestAfterClose.status === "paused") {
-          ctx.db.runAtomicWrite(() => {
-            if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
-          });
-          return { ok: false, text: "", error: `agent_${latestAfterClose?.status ?? "missing"}`, aborted: true };
-        }
-      }
-      if (!handle) {
-        ctx.revokeMcpTokensForAgent(agent.id);
-        const supportsMcp = Boolean(
-          (agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream") && agent.projectId,
-        );
-        const mcpToken = supportsMcp && agent.projectId ? ctx.mintMcpToken(agent.projectId, agent.id, session.id) : "";
-        const mcpBridgeScript = resolve(import.meta.dir, "../mcp/mcpBridge.ts");
-        const mcpServers =
-          supportsMcp && agent.projectId
-            ? [
-                {
-                  name: "bot-factory",
-                  command: "bun",
-                  args: [
-                    "run",
-                    mcpBridgeScript,
-                    "--daemon-url",
-                    ctx.getDaemonUrl(),
-                    "--project",
-                    agent.projectId,
-                    "--agent",
-                    agent.id,
-                  ],
-                  env: {
-                    BOT_FACTORY_TOKEN: mcpToken,
-                  },
-                },
-              ]
-            : undefined;
+    handle = ctx.sessionHandles.get(session.id);
+    if (
+      handle &&
+      ((handle.runtimeKind === "acp_stdio" && !ctx.acpRuntime.isSessionAlive(handle.sessionId)) ||
+        (handle.runtimeKind === "cli_stream" && !ctx.cliRuntime?.isSessionAlive(handle.sessionId)))
+    ) {
+      ctx.sessionHandles.delete(session.id);
+      ctx.revokeMcpTokensForAgent(agent.id);
+      handle = undefined;
+    }
 
-        handle = await runtime.startSession({
-          agentId: agent.id,
-          sessionId: session.id,
-          provider: agent.provider,
-          model: agent.model,
-          cwd: agent.worktreePath ?? ctx.runtimeCfg.rootDir,
-          systemPrompt: session.systemPrompt,
-          mcpServers,
-          reasoningEffort,
-          autonomyLevel,
+    // A runtime session owns its provider/model at startup. If the operator
+    // changed the agent model while a turn was active, retire the stale cached
+    // session before the next idle turn rather than silently continuing on the
+    // old model.
+    if (
+      handle &&
+      ((handle.provider !== undefined && handle.provider !== agent.provider) ||
+        (handle.model !== undefined && handle.model !== agent.model) ||
+        handle.runtimeKind !== agent.runtimeType)
+    ) {
+      const staleHandle = handle;
+      ctx.sessionHandles.delete(session.id);
+      ctx.revokeMcpTokensForAgent(agent.id);
+      handle = undefined;
+      await ctx.getRuntime(staleHandle.runtimeKind).closeSession(staleHandle).catch(() => {});
+      const latestAfterClose = ctx.db.getAgent(agent.id);
+      if (isAbortedByControl() || !latestAfterClose || latestAfterClose.status === "stopped" || latestAfterClose.status === "paused") {
+        ctx.db.runAtomicWrite(() => {
+          if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
         });
-        const latestAfterStart = ctx.db.getAgent(agent.id);
-        if (isAbortedByControl() || !latestAfterStart || latestAfterStart.status === "stopped" || latestAfterStart.status === "paused") {
-          const abortMode = latestAfterStart?.status === "paused" ? "pause" : "hard_stop";
-          try {
-            await runtime.abort(handle, abortMode);
-          } catch {
-            // ignore cleanup errors
-          }
-          if (abortMode === "hard_stop") {
-            ctx.revokeMcpTokensForAgent(agent.id);
-          } else {
-            ctx.sessionHandles.set(session.id, handle);
-          }
-          ctx.db.runAtomicWrite(() => {
-            if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
-          });
-          ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
-          return {
-            ok: false,
-            text: "",
-            error: `Agent ${latestAfterStart?.status ?? "missing"} during session startup`,
-            aborted: true,
-          };
+        return { ok: false, text: "", error: `agent_${latestAfterClose?.status ?? "missing"}`, aborted: true };
+      }
+    }
+    if (!handle) {
+      ctx.revokeMcpTokensForAgent(agent.id);
+      const supportsMcp = Boolean(
+        (agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream") && agent.projectId,
+      );
+      const mcpToken = supportsMcp && agent.projectId ? ctx.mintMcpToken(agent.projectId, agent.id, session.id) : "";
+      const mcpBridgeScript = resolve(import.meta.dir, "../mcp/mcpBridge.ts");
+      const mcpServers =
+        supportsMcp && agent.projectId
+          ? [
+              {
+                name: "bot-factory",
+                command: "bun",
+                args: [
+                  "run",
+                  mcpBridgeScript,
+                  "--daemon-url",
+                  ctx.getDaemonUrl(),
+                  "--project",
+                  agent.projectId,
+                  "--agent",
+                  agent.id,
+                ],
+                env: {
+                  BOT_FACTORY_TOKEN: mcpToken,
+                },
+              },
+            ]
+          : undefined;
+
+      handle = await runtime.startSession({
+        agentId: agent.id,
+        sessionId: session.id,
+        provider: agent.provider,
+        model: agent.model,
+        cwd: agent.worktreePath ?? ctx.runtimeCfg.rootDir,
+        systemPrompt: session.systemPrompt,
+        mcpServers,
+        reasoningEffort,
+        autonomyLevel,
+      });
+      const latestAfterStart = ctx.db.getAgent(agent.id);
+      if (isAbortedByControl() || !latestAfterStart || latestAfterStart.status === "stopped" || latestAfterStart.status === "paused") {
+        const abortMode = latestAfterStart?.status === "paused" ? "pause" : "hard_stop";
+        try {
+          await runtime.abort(handle, abortMode);
+        } catch {
+          // ignore cleanup errors
         }
-        ctx.sessionHandles.set(session.id, handle);
-        if (handle.pid) {
-          ctx.db.runAtomicWrite(() => ctx.db.updateAgentStatus(agent.id, "working", { pid: expectDefined(handle).pid }));
+        if (abortMode === "hard_stop") {
+          ctx.revokeMcpTokensForAgent(agent.id);
+        } else {
+          ctx.sessionHandles.set(session.id, handle);
         }
+        ctx.db.runAtomicWrite(() => {
+          if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
+        });
+        ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+        return {
+          ok: false,
+          text: "",
+          error: `Agent ${latestAfterStart?.status ?? "missing"} during session startup`,
+          aborted: true,
+        };
       }
+      ctx.sessionHandles.set(session.id, handle);
+      if (handle.pid) {
+        ctx.db.runAtomicWrite(() => ctx.db.updateAgentStatus(agent.id, "working", { pid: expectDefined(handle).pid }));
+      }
+    }
 
-      const filteredHistory = ctx.db
-        .listActiveSessionMessages(session.id, 48)
-        .filter(
-          (m) =>
-            (m.kind === "message" && (m.role === "user" || m.role === "assistant")) ||
-            (m.kind === "status" && Boolean(m.title?.startsWith("Compaction Gen #"))),
-        );
-      let rawHistory = filteredHistory
-        .slice(-24)
-        .map((m) => ({
-          role: (m.kind === "status" ? "system" : m.role) as "user" | "assistant" | "system",
-          content: m.content,
-        }));
-      const latestCompaction = [...filteredHistory]
-        .reverse()
-        .find((m) => m.kind === "status" && Boolean(m.title?.startsWith("Compaction Gen #")));
-      if (latestCompaction && !rawHistory.some((h) => h.role === "system" && h.content === latestCompaction.content)) {
-        rawHistory = [{ role: "system", content: latestCompaction.content }, ...rawHistory.slice(-23)];
-      }
-      if (rawHistory.length > 0 && rawHistory[rawHistory.length - 1]?.role === "user" && rawHistory[rawHistory.length - 1]?.content === userText) {
-        rawHistory.pop();
-      }
-      const history = rawHistory;
+    const filteredHistory = ctx.db
+      .listActiveSessionMessages(session.id, 48, { kinds: ["message", "status", "tool_call"] })
+      .filter(
+        (m) =>
+          (m.kind === "message" && (m.role === "user" || m.role === "assistant")) ||
+          m.kind === "tool_call" ||
+          (m.kind === "status" && Boolean(m.title?.startsWith("Compaction Gen #"))),
+      );
+    let rawHistory: ObservationHistoryItem[] = filteredHistory
+      .slice(-24)
+      .map((m) => ({
+        role: (m.kind === "status" ? "system" : m.kind === "tool_call" ? "assistant" : m.role) as
+          | "user"
+          | "assistant"
+          | "system",
+        content: m.content,
+        kind: m.kind,
+        isObservation: m.kind === "tool_call",
+      }));
+    const latestCompaction = [...filteredHistory]
+      .reverse()
+      .find((m) => m.kind === "status" && Boolean(m.title?.startsWith("Compaction Gen #")));
+    if (latestCompaction && !rawHistory.some((h) => h.role === "system" && h.content === latestCompaction.content)) {
+      rawHistory = [{ role: "system", content: latestCompaction.content }, ...rawHistory.slice(-23)];
+    }
+    if (rawHistory.length > 0 && rawHistory[rawHistory.length - 1]?.role === "user" && rawHistory[rawHistory.length - 1]?.content === userText) {
+      rawHistory.pop();
+    }
 
-      let recalled = "";
-      try {
-        recalled = await ctx.memory.recallForTurn(opts.namespace, userText, 6);
-      } catch {
-        recalled = "";
-      }
-      const memoryContext = recalled || ctx.memory.prefetch(opts.namespace);
-      const projectSummary = opts.projectId ? ctx.buildConciseProjectSummary(opts.projectId) : "";
-      const ephemeralContext = [projectSummary, memoryContext].filter(Boolean).join("\n\n");
+    const projectForSpill = effectiveProjectId ? ctx.db.getProject(effectiveProjectId) : null;
+    const spillDir = projectForSpill ? join(projectForSpill.rootPath, "artifacts", "observations") : undefined;
+    const history = applyObservationMasking(rawHistory, { keepRecent: 10, spillDir });
 
-      let turnTools: ToolDefinition[] | undefined;
-      let turnToolExecutor: ToolCallExecutor | undefined;
-      if (agent.scope === "global") {
-        const mainTools = getMainManagerTools({
+    let recalled = "";
+    try {
+      recalled = await ctx.memory.recallForTurn(opts.namespace, userText, 6);
+    } catch {
+      recalled = "";
+    }
+    const memoryContext = recalled || ctx.memory.prefetch(opts.namespace);
+    const projectSummary = opts.projectId ? ctx.buildConciseProjectSummary(opts.projectId) : "";
+    const ephemeralContext = [projectSummary, memoryContext].filter(Boolean).join("\n\n");
+
+    let turnTools: ToolDefinition[] | undefined;
+    let turnToolExecutor: ToolCallExecutor | undefined;
+    if (agent.scope === "global") {
+      const mainTools = getMainManagerTools({
+        db: ctx.db,
+        core: ctx.core,
+        memory: ctx.memory,
+        scrubber: ctx.scrubber,
+        autonomyLoop: ctx.autonomyLoop,
+        metaAgentId: ctx.metaAgentId,
+        executeCommand: (cmd) => ctx.executeCommand(cmd),
+        getQuietStatusProjection: () => ctx.getQuietStatusProjection(),
+        getProjectBoardSnapshot: (pid) => ctx.getProjectBoardSnapshot(pid),
+        getConfigSnapshot: () => ctx.getScrubbedConfigSnapshot(),
+      });
+      turnTools = mainTools.tools;
+      turnToolExecutor = mainTools.onToolCall;
+    } else if (agent.scope === "project" && agent.projectId) {
+      const pmProject = ctx.db.getProject(agent.projectId);
+      if (pmProject) {
+        const teamTools = getTeamLeadTools({
           db: ctx.db,
           core: ctx.core,
           memory: ctx.memory,
           scrubber: ctx.scrubber,
           autonomyLoop: ctx.autonomyLoop,
+          pmAgent: agent,
+          project: pmProject,
           metaAgentId: ctx.metaAgentId,
           executeCommand: (cmd) => ctx.executeCommand(cmd),
           getQuietStatusProjection: () => ctx.getQuietStatusProjection(),
           getProjectBoardSnapshot: (pid) => ctx.getProjectBoardSnapshot(pid),
-          getConfigSnapshot: () => ctx.getScrubbedConfigSnapshot(),
         });
-        turnTools = mainTools.tools;
-        turnToolExecutor = mainTools.onToolCall;
-      } else if (agent.scope === "project" && agent.projectId) {
-        const pmProject = ctx.db.getProject(agent.projectId);
-        if (pmProject) {
-          const teamTools = getTeamLeadTools({
-            db: ctx.db,
-            core: ctx.core,
-            memory: ctx.memory,
-            scrubber: ctx.scrubber,
-            autonomyLoop: ctx.autonomyLoop,
-            pmAgent: agent,
-            project: pmProject,
-            metaAgentId: ctx.metaAgentId,
-            executeCommand: (cmd) => ctx.executeCommand(cmd),
-            getQuietStatusProjection: () => ctx.getQuietStatusProjection(),
-            getProjectBoardSnapshot: (pid) => ctx.getProjectBoardSnapshot(pid),
-          });
-          turnTools = teamTools.tools;
-          turnToolExecutor = teamTools.onToolCall;
-        }
+        turnTools = teamTools.tools;
+        turnToolExecutor = teamTools.onToolCall;
       }
+    }
 
-      for await (const evt of runtime.sendTurn(handle, {
-        userText,
-        ephemeralContext: ephemeralContext || undefined,
-        history,
-        imageDataUrl: opts.imageDataUrl,
-        reasoningEffort,
-        autonomyLevel,
-        tools: turnTools,
-        onToolCall: turnToolExecutor,
-      })) {
-        if (evt.type === "plan") {
-          const item: TimelineItem = {
-            id: newId("msg"),
-            agentId: agent.id,
-            sessionId: session.id,
-            seq: 0,
-            kind: "plan",
-            role: "assistant",
-            title: "Execution Plan",
-            content: evt.items.map((i) => `- [${i.status}] ${i.title}`).join("\n"),
-            createdAt: Date.now(),
-          };
-          if (opts.emitTopic !== "chat:meta") {
-            ctx.db.runAtomicWrite(() => ctx.db.appendMessage(item));
-            ctx.core.emitDirectEvent(opts.emitTopic, "timeline.item", item);
-          }
-        } else if (evt.type === "thought") {
-          thoughtText += evt.text;
-          ctx.core.emitEphemeralEvent(
-            opts.emitTopic,
-            opts.emitTopic === "chat:meta" ? "chat.thought" : "timeline.delta",
-            { agentId: agent.id, sessionId: session.id, kind: "thought", text: evt.text },
-          );
-        } else if (evt.type === "tool_call") {
-          const item: TimelineItem = {
-            id: newId("msg"),
-            agentId: agent.id,
-            sessionId: session.id,
-            seq: 0,
-            kind: "tool_call",
-            role: "tool",
-            title: evt.title,
-            content: evt.output ?? evt.diffPreview ?? evt.title,
-            toolCallId: evt.toolCallId,
-            toolStatus: evt.status,
-            exitCode: evt.exitCode ?? null,
-            filePath: evt.filePath,
-            diffPreview: evt.diffPreview,
-            createdAt: Date.now(),
-          };
-          // Strict Anti-Log-Spam invariant: tool_calls are persisted & emitted ONLY on bot timeline, NEVER pushed to chat:meta!
-          if (opts.emitTopic !== "chat:meta") {
-            ctx.db.runAtomicWrite(() => ctx.db.upsertToolCallMessage(item));
-          }
-          ctx.core.emitDirectEvent(botTimelineTopic, "timeline.item", item);
-        } else if (evt.type === "tool_result") {
-          // Strict Anti-Log-Spam invariant: tool_results stay on bot timeline, NEVER pushed to chat:meta!
-          ctx.core.emitDirectEvent(botTimelineTopic, "tool.result", {
-            agentId: agent.id,
-            sessionId: session.id,
-            toolCallId: evt.toolCallId,
-            name: evt.name,
-            output: evt.output,
-            isError: Boolean(evt.isError),
-          });
-        } else if (evt.type === "permission_requested") {
-          // Handled synchronously via acpRuntime.setOnPermissionRequest
-        } else if (evt.type === "permission_escalated") {
-          ctx.db.runAtomicWrite(() => {
-            const isTimedOutOrClosed =
-              evt.reason.startsWith("permission_timeout:") ||
-              !ctx.acpRuntime.listPendingPermissions().some((p) => p.agentId === agent.id);
-            ctx.db.updateAgentStatus(agent.id, isTimedOutOrClosed ? "error" : "requires_action", {
-              lastSummary: evt.reason,
-            });
-            ctx.db.addInboxNotice("action", `Permission escalated for ${agent.name}: ${evt.reason}`, {
-              projectId: agent.projectId ?? undefined,
-              agentId: agent.id,
-            });
-          });
-          ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
-        } else if (evt.type === "usage") {
-          receivedUsage = true;
-          ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, evt.tokenIn, evt.tokenOut));
-        } else if (evt.type === "text_delta") {
-          finalText += evt.text;
-          ctx.core.emitEphemeralEvent(
-            opts.emitTopic,
-            opts.emitTopic === "chat:meta" ? "chat.delta" : "timeline.delta",
-            { agentId: agent.id, sessionId: session.id, kind: "text_delta", text: evt.text },
-          );
-        } else if (evt.type === "done") {
-          receivedDone = true;
-          finalText = evt.finalText;
-        } else if (evt.type === "error") {
-          runtimeError = ctx.scrubber.scrub(evt.message || "Runtime error");
-        }
-      }
-
-      // If an operator paused/stopped this agent during the turn (even if resumed before unwinding),
-      // settle admission cleanly without committing partial handoffs or clobbering the resumed status.
-      if (isAbortedByControl()) {
-        finalText = ctx.scrubber.scrub(finalText || "[Turn paused/stopped by operator]");
-        ctx.db.runAtomicWrite(() => {
-          if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
-        });
-        return { ok: false, text: finalText, error: "turn_aborted_by_control", aborted: true };
-      }
-
-      if (runtimeError === null && !receivedDone) {
-        const latest = ctx.db.getAgent(agent.id);
-        if (latest && (latest.status === "paused" || latest.status === "stopped")) {
-          finalText = finalText || "[Turn paused/stopped by operator]";
-        } else {
-          runtimeError = "Runtime stream ended without completion";
-        }
-      }
-
-      if (runtimeError !== null) {
-        if (
-          (handle.runtimeKind === "acp_stdio" && !ctx.acpRuntime.isSessionAlive(handle.sessionId)) ||
-          (handle.runtimeKind === "cli_stream" && !ctx.cliRuntime?.isSessionAlive(handle.sessionId))
-        ) {
-          ctx.sessionHandles.delete(session.id);
-          ctx.revokeMcpTokensForAgent(agent.id);
-        }
-        ctx.db.runAtomicWrite(() => {
-          if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
-          const latest = ctx.db.getAgent(agent.id);
-          if (!latest || (latest.status !== "paused" && latest.status !== "stopped")) {
-            const keepPid =
-              (handle?.runtimeKind === "acp_stdio" && ctx.acpRuntime.isSessionAlive(session.id)) ||
-              (handle?.runtimeKind === "cli_stream" && ctx.cliRuntime?.isSessionAlive(session.id))
-                ? handle.pid
-                : null;
-            ctx.db.updateAgentStatus(agent.id, "error", {
-              pid: keepPid,
-              lastSummary: expectDefined(runtimeError).slice(0, 90),
-            });
-          }
-        });
-        ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
-        return { ok: false, text: finalText, error: runtimeError };
-      }
-
-      // Re-scrub fully reassembled turn output so secrets split across streamed chunks cannot slip through.
-      finalText = ctx.scrubber.scrub(finalText);
-      thoughtText = ctx.scrubber.scrub(thoughtText);
-
-      if (!receivedUsage) {
-        const estIn = Math.ceil(userText.length / 4);
-        const estOut = Math.ceil((finalText.length + thoughtText.length) / 4);
-        ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, estIn, estOut));
-      }
-
-      const now = Date.now();
-      const thoughtItem: TimelineItem | null =
-        opts.emitTopic !== "chat:meta" && thoughtText.trim().length > 0
-          ? {
-              id: newId("msg"),
-              agentId: agent.id,
-              sessionId: session.id,
-              seq: 0,
-              kind: "thought",
-              role: "assistant",
-              title: "Reasoning",
-              content: thoughtText.trim(),
-              createdAt: now,
-            }
-          : null;
-
-      const assistantItem: TimelineItem = {
-        id: newId("msg"),
-        agentId: agent.id,
-        sessionId: session.id,
-        seq: 0,
-        kind: "message",
-        role: "assistant",
-        content: finalText || "(no output)",
-        createdAt: now,
-      };
-
-      ctx.db.runAtomicWrite(() => {
-        if (thoughtItem) {
-          ctx.db.appendMessage(thoughtItem);
-        }
-        ctx.db.appendMessage(assistantItem);
-        if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
-        const latest = ctx.db.getAgent(agent.id);
-        if (!latest || latest.status === "working" || latest.status === "idle") {
-          ctx.db.updateAgentStatus(agent.id, "idle", { lastSummary: (finalText || "Idle").slice(0, 90) });
-        }
-      });
-
-      if (thoughtItem) {
-        ctx.core.emitDirectEvent(opts.emitTopic, "timeline.item", thoughtItem);
-      }
-      ctx.core.emitDirectEvent(
-        opts.emitTopic,
-        opts.emitTopic === "chat:meta" ? "chat.message" : "timeline.item",
-        assistantItem,
-      );
-      ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
-
-      if (opts.emitTopic === "chat:meta") {
-        try {
-          await ctx.memory.ingestDocument({
-            docId: `chat:${session.id}:${assistantItem.id}`,
-            namespace: opts.namespace,
-            content: `User: ${userText}\n\nAssistant: ${finalText || "(no output)"}`,
-            metadata: {
-              agentId: agent.id,
-              sessionId: session.id,
-              projectId: opts.projectId ?? null,
-              createdAt: assistantItem.createdAt,
-            },
-          });
-        } catch {
-          // Fail-open invariant: memory ingestion must not break completed turns
-        }
-      }
-
-      const totalTokens = ctx.db.getSessionTokenTotal(session.id);
-      if (totalTokens >= ctx.runtimeCfg.config.guardrails.autoCompactThresholdTokens) {
-        const activeMsgs = ctx.db.listActiveSessionMessages(session.id, 40);
-        const priorSummary = activeMsgs.find((m) => m.kind === "status" && m.title?.startsWith("Compaction Gen #"));
-        const summaryLines = activeMsgs
-          .filter((m) => m.kind === "message" && (m.role === "user" || m.role === "assistant"))
-          .slice(-8)
-          .map((m) => `- ${m.role}: ${m.content.replace(/\s+/g, " ").slice(0, 180)}`);
-        const priorBlock = priorSummary
-          ? `Prior summary (${priorSummary.title}): ${priorSummary.content.replace(/\s+/g, " ").slice(0, 600)}\n`
-          : "";
-        const summaryText = ctx.scrubber.scrub(
-          `Compacted ${activeMsgs.length} active messages (${totalTokens} tokens).\n${priorBlock}${summaryLines.join("\n")}`,
-        );
-        const freshAgent = ctx.db.getAgent(agent.id) ?? agent;
-        const rebuilt = ctx.buildAgentSystemPrompt(freshAgent);
-        const nextGen = ctx.db.compactSessionInPlace(session.id, summaryText, rebuilt.systemPrompt, rebuilt.hash);
-        if (handle) {
-          ctx.sessionHandles.delete(session.id);
-          await runtime.closeSession(handle).catch(() => {});
-        }
-        const compactPayload = {
+    for await (const evt of runtime.sendTurn(handle, {
+      userText,
+      ephemeralContext: ephemeralContext || undefined,
+      history,
+      imageDataUrl: opts.imageDataUrl,
+      reasoningEffort,
+      autonomyLevel,
+      tools: turnTools,
+      onToolCall: turnToolExecutor,
+    })) {
+      if (evt.type === "plan") {
+        const item: TimelineItem = {
+          id: newId("msg"),
           agentId: agent.id,
           sessionId: session.id,
-          generation: nextGen,
-          previousTokens: totalTokens,
+          seq: 0,
+          kind: "plan",
+          role: "assistant",
+          title: "Execution Plan",
+          content: evt.items.map((i) => `- [${i.status}] ${i.title}`).join("\n"),
+          createdAt: Date.now(),
         };
-        ctx.core.emitDirectEvent(botTimelineTopic, "session.compacted", compactPayload);
-        if (opts.emitTopic === "chat:meta") {
-          ctx.core.emitDirectEvent("chat:meta", "session.compacted", compactPayload);
+        if (opts.emitTopic !== "chat:meta") {
+          ctx.db.runAtomicWrite(() => ctx.db.appendMessage(item));
+          ctx.core.emitDirectEvent(opts.emitTopic, "timeline.item", item);
         }
+      } else if (evt.type === "thought") {
+        thoughtText += evt.text;
+        ctx.core.emitEphemeralEvent(
+          opts.emitTopic,
+          opts.emitTopic === "chat:meta" ? "chat.thought" : "timeline.delta",
+          { agentId: agent.id, sessionId: session.id, kind: "thought", text: evt.text },
+        );
+      } else if (evt.type === "tool_call") {
+        const item: TimelineItem = {
+          id: newId("msg"),
+          agentId: agent.id,
+          sessionId: session.id,
+          seq: 0,
+          kind: "tool_call",
+          role: "tool",
+          title: evt.title,
+          content: evt.output ?? evt.diffPreview ?? evt.title,
+          toolCallId: evt.toolCallId,
+          toolStatus: evt.status,
+          exitCode: evt.exitCode ?? null,
+          filePath: evt.filePath,
+          diffPreview: evt.diffPreview,
+          createdAt: Date.now(),
+        };
+        // Strict Anti-Log-Spam invariant: tool_calls are persisted & emitted ONLY on bot timeline, NEVER pushed to chat:meta!
+        if (opts.emitTopic !== "chat:meta") {
+          ctx.db.runAtomicWrite(() => ctx.db.upsertToolCallMessage(item));
+        }
+        ctx.core.emitDirectEvent(botTimelineTopic, "timeline.item", item);
+      } else if (evt.type === "tool_result") {
+        // Strict Anti-Log-Spam invariant: tool_results stay on bot timeline, NEVER pushed to chat:meta!
+        ctx.core.emitDirectEvent(botTimelineTopic, "tool.result", {
+          agentId: agent.id,
+          sessionId: session.id,
+          toolCallId: evt.toolCallId,
+          name: evt.name,
+          output: evt.output,
+          isError: Boolean(evt.isError),
+        });
+      } else if (evt.type === "permission_requested") {
+        // Handled synchronously via acpRuntime.setOnPermissionRequest
+      } else if (evt.type === "permission_escalated") {
+        ctx.db.runAtomicWrite(() => {
+          const isTimedOutOrClosed =
+            evt.reason.startsWith("permission_timeout:") ||
+            !ctx.acpRuntime.listPendingPermissions().some((p) => p.agentId === agent.id);
+          ctx.db.updateAgentStatus(agent.id, isTimedOutOrClosed ? "error" : "requires_action", {
+            lastSummary: evt.reason,
+          });
+          ctx.db.addInboxNotice("action", `Permission escalated for ${agent.name}: ${evt.reason}`, {
+            projectId: agent.projectId ?? undefined,
+            agentId: agent.id,
+          });
+        });
+        ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+      } else if (evt.type === "usage") {
+        receivedUsage = true;
+        ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, evt.tokenIn, evt.tokenOut));
+        const usageRes = ctx.costLedgerService.recordTurnUsage({
+          provider: agent.provider,
+          model: agent.model,
+          runtimeKind: agent.runtimeType,
+          projectId: effectiveProjectId ?? null,
+          missionId: effectiveMissionId ?? null,
+          taskId: effectiveTaskId ?? null,
+          agentId: agent.id,
+          sessionId: session.id,
+          tokenIn: evt.tokenIn,
+          tokenOut: evt.tokenOut,
+          cacheReadTokens: evt.cacheReadTokens,
+          cacheWriteTokens: evt.cacheWriteTokens,
+          reportedCostUsd: evt.reportedCostUsd,
+        });
+        if (usageRes.breached) {
+          abortedByBudget = true;
+          ctx.agentControlGen.set(agent.id, (ctx.agentControlGen.get(agent.id) ?? 0) + 1);
+          const scopeLabel = usageRes.scope ? `${usageRes.scope.scopeType}:${usageRes.scope.scopeId}` : "budget";
+          ctx.core.commitCommand(newId("cmd"), "budget.breach_abort", () => ({
+            result: { agentId: agent.id, aborted: true, scope: usageRes.scope ?? null },
+            applyProjections: () => {
+              const ag = ctx.db.getAgent(agent.id);
+              if (ag && ag.status !== "stopped" && ag.status !== "paused") {
+                ctx.db.updateAgentStatus(ag.id, "paused", {
+                  lastSummary: `Paused: budget cap breached (${scopeLabel})`,
+                });
+              }
+              ctx.db.addInboxNotice("action", `${agent.name} paused: budget cap breached (${scopeLabel})`, {
+                projectId: effectiveProjectId,
+                agentId: agent.id,
+              });
+            },
+            events: [
+              { topic: `bot:${agent.id}:timeline`, eventType: "agent.status", payload: { agentId: agent.id, status: "paused" } },
+              { topic: "global:status", eventType: "status.updated", payload: ctx.getQuietStatusProjection() },
+            ],
+            effects: [{ effectType: "bot.abort", payload: { agentId: agent.id, mode: "pause" } }],
+          }));
+          break;
+        }
+      } else if (evt.type === "rate_limited") {
+        const rl = ctx.costLedgerService.recordRateLimit(agent.provider, evt.retryAfterMs);
+        ctx.db.runAtomicWrite(() => {
+          ctx.db.addInboxNotice(
+            "warn",
+            `Provider '${agent.provider}' rate-limited${rl.coolingDown ? " (cooldown active)" : ""}`,
+            { projectId: effectiveProjectId, agentId: agent.id },
+          );
+        });
+        ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+      } else if (evt.type === "text_delta") {
+        finalText += evt.text;
+        ctx.core.emitEphemeralEvent(
+          opts.emitTopic,
+          opts.emitTopic === "chat:meta" ? "chat.delta" : "timeline.delta",
+          { agentId: agent.id, sessionId: session.id, kind: "text_delta", text: evt.text },
+        );
+      } else if (evt.type === "done") {
+        receivedDone = true;
+        finalText = evt.finalText;
+      } else if (evt.type === "error") {
+        runtimeError = ctx.scrubber.scrub(evt.message || "Runtime error");
       }
+    }
 
-      // Non-blocking memory pre-warm for next turn
-      ctx.memory.queuePrefetch(opts.namespace, `${userText}\n${finalText}`);
-      return { ok: true, text: finalText };
-    } catch (err) {
-      const msg = ctx.scrubber.scrub(err instanceof Error ? err.message : String(err));
-      if (!ctx.sessionHandles.has(session.id)) {
-        ctx.revokeMcpTokensForAgent(agent.id);
-      } else if (
-        handle &&
-        ((handle.runtimeKind === "acp_stdio" && !ctx.acpRuntime.isSessionAlive(session.id)) ||
-          (handle.runtimeKind === "cli_stream" && !ctx.cliRuntime?.isSessionAlive(session.id)))
+    if (abortedByBudget) {
+      finalText = ctx.scrubber.scrub(finalText || "[Turn paused: budget cap reached]");
+      ctx.db.runAtomicWrite(() => {
+        if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
+      });
+      return { ok: false, text: finalText, error: "budget_cap_breached", aborted: true };
+    }
+
+    // If an operator paused/stopped this agent during the turn (even if resumed before unwinding),
+    // settle admission cleanly without committing partial handoffs or clobbering the resumed status.
+    if (isAbortedByControl()) {
+      finalText = ctx.scrubber.scrub(finalText || "[Turn paused/stopped by operator]");
+      ctx.db.runAtomicWrite(() => {
+        if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
+      });
+      return { ok: false, text: finalText, error: "turn_aborted_by_control", aborted: true };
+    }
+
+    if (runtimeError === null && !receivedDone) {
+      const latest = ctx.db.getAgent(agent.id);
+      if (latest && (latest.status === "paused" || latest.status === "stopped")) {
+        finalText = finalText || "[Turn paused/stopped by operator]";
+      } else {
+        runtimeError = "Runtime stream ended without completion";
+      }
+    }
+
+    if (runtimeError !== null) {
+      if (
+        (handle.runtimeKind === "acp_stdio" && !ctx.acpRuntime.isSessionAlive(handle.sessionId)) ||
+        (handle.runtimeKind === "cli_stream" && !ctx.cliRuntime?.isSessionAlive(handle.sessionId))
       ) {
         ctx.sessionHandles.delete(session.id);
         ctx.revokeMcpTokensForAgent(agent.id);
@@ -703,19 +810,178 @@ export async function runAgentTurn(
       ctx.db.runAtomicWrite(() => {
         if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
         const latest = ctx.db.getAgent(agent.id);
-        if (!isAbortedByControl() && (!latest || (latest.status !== "paused" && latest.status !== "stopped"))) {
+        if (!latest || (latest.status !== "paused" && latest.status !== "stopped")) {
           const keepPid =
             (handle?.runtimeKind === "acp_stdio" && ctx.acpRuntime.isSessionAlive(session.id)) ||
             (handle?.runtimeKind === "cli_stream" && ctx.cliRuntime?.isSessionAlive(session.id))
               ? handle.pid
               : null;
-          ctx.db.updateAgentStatus(agent.id, "error", { pid: keepPid, lastSummary: msg.slice(0, 90) });
+          ctx.db.updateAgentStatus(agent.id, "error", {
+            pid: keepPid,
+            lastSummary: expectDefined(runtimeError).slice(0, 90),
+          });
         }
       });
       ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
-      return { ok: false, text: finalText, error: msg, ...(isAbortedByControl() ? { aborted: true } : {}) };
-    } finally {
-      ctx.bumpActiveAgentTurns(agent.id, -1);
-      ctx.evictAgentControlStateIfInactive(agent.id);
+      return { ok: false, text: finalText, error: runtimeError };
     }
+
+    // Re-scrub fully reassembled turn output so secrets split across streamed chunks cannot slip through.
+    finalText = ctx.scrubber.scrub(finalText);
+    thoughtText = ctx.scrubber.scrub(thoughtText);
+
+    if (!receivedUsage) {
+      const estIn = Math.ceil(userText.length / 4);
+      const estOut = Math.ceil((finalText.length + thoughtText.length) / 4);
+      ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, estIn, estOut));
+      if (estIn > 0 || estOut > 0) {
+        ctx.costLedgerService.recordTurnUsage({
+          provider: agent.provider,
+          model: agent.model,
+          runtimeKind: agent.runtimeType,
+          projectId: effectiveProjectId ?? null,
+          missionId: effectiveMissionId ?? null,
+          taskId: effectiveTaskId ?? null,
+          agentId: agent.id,
+          sessionId: session.id,
+          tokenIn: estIn,
+          tokenOut: estOut,
+          tokensEstimated: true,
+        });
+      }
+    }
+
+    const now = Date.now();
+    const thoughtItem: TimelineItem | null =
+      opts.emitTopic !== "chat:meta" && thoughtText.trim().length > 0
+        ? {
+            id: newId("msg"),
+            agentId: agent.id,
+            sessionId: session.id,
+            seq: 0,
+            kind: "thought",
+            role: "assistant",
+            title: "Reasoning",
+            content: thoughtText.trim(),
+            createdAt: now,
+          }
+        : null;
+
+    const assistantItem: TimelineItem = {
+      id: newId("msg"),
+      agentId: agent.id,
+      sessionId: session.id,
+      seq: 0,
+      kind: "message",
+      role: "assistant",
+      content: finalText || "(no output)",
+      createdAt: now,
+    };
+
+    ctx.db.runAtomicWrite(() => {
+      if (thoughtItem) {
+        ctx.db.appendMessage(thoughtItem);
+      }
+      ctx.db.appendMessage(assistantItem);
+      if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
+      const latest = ctx.db.getAgent(agent.id);
+      if (!latest || latest.status === "working" || latest.status === "idle") {
+        ctx.db.updateAgentStatus(agent.id, "idle", { lastSummary: (finalText || "Idle").slice(0, 90) });
+      }
+    });
+
+    if (thoughtItem) {
+      ctx.core.emitDirectEvent(opts.emitTopic, "timeline.item", thoughtItem);
+    }
+    ctx.core.emitDirectEvent(
+      opts.emitTopic,
+      opts.emitTopic === "chat:meta" ? "chat.message" : "timeline.item",
+      assistantItem,
+    );
+    ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+
+    if (opts.emitTopic === "chat:meta") {
+      try {
+        await ctx.memory.ingestDocument({
+          docId: `chat:${session.id}:${assistantItem.id}`,
+          namespace: opts.namespace,
+          content: `User: ${userText}\n\nAssistant: ${finalText || "(no output)"}`,
+          metadata: {
+            agentId: agent.id,
+            sessionId: session.id,
+            projectId: effectiveProjectId ?? null,
+            createdAt: assistantItem.createdAt,
+          },
+        });
+      } catch {
+        // Fail-open invariant: memory ingestion must not break completed turns
+      }
+    }
+
+    const totalTokens = ctx.db.getSessionTokenTotal(session.id);
+    if (totalTokens >= ctx.runtimeCfg.config.guardrails.autoCompactThresholdTokens) {
+      const activeMsgs = ctx.db.listActiveSessionMessages(session.id, 40);
+      const priorSummary = activeMsgs.find((m) => m.kind === "status" && m.title?.startsWith("Compaction Gen #"));
+      const summaryLines = activeMsgs
+        .filter((m) => m.kind === "message" && (m.role === "user" || m.role === "assistant"))
+        .slice(-8)
+        .map((m) => `- ${m.role}: ${m.content.replace(/\s+/g, " ").slice(0, 180)}`);
+      const priorBlock = priorSummary
+        ? `Prior summary (${priorSummary.title}): ${priorSummary.content.replace(/\s+/g, " ").slice(0, 600)}\n`
+        : "";
+      const summaryText = ctx.scrubber.scrub(
+        `Compacted ${activeMsgs.length} active messages (${totalTokens} tokens).\n${priorBlock}${summaryLines.join("\n")}`,
+      );
+      const freshAgent = ctx.db.getAgent(agent.id) ?? agent;
+      const rebuilt = ctx.buildAgentSystemPrompt(freshAgent);
+      const nextGen = ctx.db.compactSessionInPlace(session.id, summaryText, rebuilt.systemPrompt, rebuilt.hash);
+      if (handle) {
+        ctx.sessionHandles.delete(session.id);
+        await runtime.closeSession(handle).catch(() => {});
+      }
+      const compactPayload = {
+        agentId: agent.id,
+        sessionId: session.id,
+        generation: nextGen,
+        previousTokens: totalTokens,
+      };
+      ctx.core.emitDirectEvent(botTimelineTopic, "session.compacted", compactPayload);
+      if (opts.emitTopic === "chat:meta") {
+        ctx.core.emitDirectEvent("chat:meta", "session.compacted", compactPayload);
+      }
+    }
+
+    // Non-blocking memory pre-warm for next turn
+    ctx.memory.queuePrefetch(opts.namespace, `${userText}\n${finalText}`);
+    return { ok: true, text: finalText };
+  } catch (err) {
+    const msg = ctx.scrubber.scrub(err instanceof Error ? err.message : String(err));
+    if (!ctx.sessionHandles.has(session.id)) {
+      ctx.revokeMcpTokensForAgent(agent.id);
+    } else if (
+      handle &&
+      ((handle.runtimeKind === "acp_stdio" && !ctx.acpRuntime.isSessionAlive(session.id)) ||
+        (handle.runtimeKind === "cli_stream" && !ctx.cliRuntime?.isSessionAlive(session.id)))
+    ) {
+      ctx.sessionHandles.delete(session.id);
+      ctx.revokeMcpTokensForAgent(agent.id);
+    }
+    ctx.db.runAtomicWrite(() => {
+      if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
+      const latest = ctx.db.getAgent(agent.id);
+      if (!isAbortedByControl() && (!latest || (latest.status !== "paused" && latest.status !== "stopped"))) {
+        const keepPid =
+          (handle?.runtimeKind === "acp_stdio" && ctx.acpRuntime.isSessionAlive(session.id)) ||
+          (handle?.runtimeKind === "cli_stream" && ctx.cliRuntime?.isSessionAlive(session.id))
+            ? handle.pid
+            : null;
+        ctx.db.updateAgentStatus(agent.id, "error", { pid: keepPid, lastSummary: msg.slice(0, 90) });
+      }
+    });
+    ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+    return { ok: false, text: finalText, error: msg, ...(isAbortedByControl() ? { aborted: true } : {}) };
+  } finally {
+    ctx.bumpActiveAgentTurns(agent.id, -1);
+    ctx.evictAgentControlStateIfInactive(agent.id);
   }
+}
