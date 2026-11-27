@@ -1,0 +1,19 @@
+{
+  "name": "Bot-Factory Mobile Review",
+  "short_name": "Bot-Factory",
+  "description": "Remote supervision, NEEDS YOU escalations, and verified merge review for Bot-Factory.",
+  "start_url": "/m",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#000000",
+  "theme_color": "#080b0f",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' fill='%23000000'/%3E%3Crect x='12' y='12' width='168' height='168' fill='%23080b0f' stroke='%236eddff' stroke-width='4'/%3E%3Cpath d='M52 54h52c16 0 28 10 28 24 0 9-5 17-14 21 11 4 18 13 18 24 0 16-13 27-31 27H52V54zm26 37h22c7 0 11-4 11-9s-4-9-11-9H78v18zm0 39h24c8 0 13-4 13-10s-5-10-13-10H78v20z' fill='%230847c4'/%3E%3Ccircle cx='144' cy='52' r='10' fill='%236effd6'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

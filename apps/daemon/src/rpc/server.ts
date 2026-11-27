@@ -7,6 +7,7 @@ import {
   ElementGroundedEditSchema,
   newId,
   RpcCommandSchema,
+  type EscalationRecord,
   type ProjectRecord,
   type SubscriptionTopic,
   type WsClientMessage,
@@ -26,6 +27,7 @@ import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "..
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
 import { DESKTOP_VIEWPORT, MOBILE_VIEWPORT, type StreamInputEvent, validateLoopbackUrl } from "../preview";
+import { TelegramNotifier } from "../remote";
 import { isDisallowedOutboundUrl, isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "../runtimes/processTree";
 import { buildSafeSpawnCommand } from "../runtimes/winSpawn";
@@ -51,6 +53,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".js": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
   ".svg": "image/svg+xml",
@@ -72,6 +75,84 @@ const SESSION_COOKIE_CONTEXT = "bot-factory-session-v1";
 const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_TOPICS_PER_SOCKET = 64;
+const TAILSCALE_HOST_RE = /^[a-z0-9.-]+\.ts\.net(:\d+)?$/i;
+
+const FALLBACK_WEB_MANIFEST = JSON.stringify(
+  {
+    name: "Bot-Factory Mobile Review",
+    short_name: "Bot-Factory",
+    description: "Remote supervision & NEEDS YOU decision queue for Bot-Factory",
+    start_url: "/m",
+    scope: "/",
+    display: "standalone",
+    background_color: "#000000",
+    theme_color: "#080b0f",
+    icons: [],
+  },
+  null,
+  2,
+);
+
+export function isTailscaleServeEnabled(): boolean {
+  return process.env.BOT_FACTORY_TAILSCALE_SERVE === "1";
+}
+
+export function isLoopbackSocketAddress(address: string | null | undefined): boolean {
+  if (!address) return false;
+  const trimmed = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!trimmed) return false;
+  if (trimmed === "::1" || trimmed === "localhost" || trimmed === "::ffff:127.0.0.1") {
+    return true;
+  }
+  const v4 = trimmed.startsWith("::ffff:") ? trimmed.slice(7) : trimmed;
+  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(v4);
+}
+
+function isLoopbackOrTailscaleCgnatIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!cleaned) return false;
+  if (isLoopbackSocketAddress(cleaned)) return true;
+  const v4 = cleaned.startsWith("::ffff:") ? cleaned.slice(7) : cleaned;
+  const octets = v4.split(".");
+  if (octets.length === 4 && octets.every((o) => /^\d{1,3}$/.test(o))) {
+    const a = Number(octets[0]);
+    const b = Number(octets[1]);
+    const c = Number(octets[2]);
+    const d = Number(octets[3]);
+    if (a === 100 && b >= 64 && b <= 127 && c >= 0 && c <= 255 && d >= 0 && d <= 255) {
+      return true;
+    }
+  }
+  return cleaned.startsWith("fd7a:115c:a1e0:");
+}
+
+/**
+ * Resolve Tailscale Serve identity from `Tailscale-User-Login` ONLY when:
+ * 1) `BOT_FACTORY_TAILSCALE_SERVE === "1"`
+ * 2) Actual socket peer address is loopback (`127.0.0.1` / `localhost` / `::1`)
+ * 3) Any `X-Forwarded-For` hops are strictly loopback or Tailscale CGNAT (never trusting spoofed public/LAN headers)
+ */
+export function resolveTailscaleIdentity(req: Request, peerIp: string | null | undefined): string | null {
+  if (!isTailscaleServeEnabled()) return null;
+  if (!isLoopbackSocketAddress(peerIp)) return null;
+
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff !== null) {
+    const hops = xff
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (hops.length === 0 || hops.some((hop) => !isLoopbackOrTailscaleCgnatIp(hop))) {
+      return null;
+    }
+  }
+
+  const login = req.headers.get("tailscale-user-login")?.trim() ?? "";
+  if (!login || login.length > 256 || /[\r\n\0]/.test(login)) {
+    return null;
+  }
+  return login;
+}
 
 const SAFE_PROBE_ENV_KEYS = new Set([
   "PATH",
@@ -241,13 +322,33 @@ function isStrictDaemonOrigin(origin: string, boundPort: number): boolean {
   return allowed.has(lower);
 }
 
-function isAllowedLocalOrigin(req: Request, url: URL, boundPort: number): boolean {
+function isAllowedLocalOrigin(
+  req: Request,
+  url: URL,
+  boundPort: number,
+  peerIp: string | null | undefined,
+): boolean {
   const hostHeader = (req.headers.get("host") ?? "").toLowerCase();
-  if (!hostHeader || !/^((127\.0\.0\.1|localhost|\[::1\])(:\d+)?)$/.test(hostHeader)) {
+  const isLoopbackHost = /^((127\.0\.0\.1|localhost|\[::1\])(:\d+)?)$/.test(hostHeader);
+  const isTailscaleHost =
+    isTailscaleServeEnabled() &&
+    isLoopbackSocketAddress(peerIp) &&
+    TAILSCALE_HOST_RE.test(hostHeader);
+
+  if (!hostHeader || (!isLoopbackHost && !isTailscaleHost)) {
     return false;
   }
   const origin = req.headers.get("origin");
   if (!origin) return true; // Non-browser local clients (CLI/tests)
+
+  if (isTailscaleHost) {
+    const bareHost = hostHeader.replace(/:\d+$/, "");
+    const lowerOrigin = origin.toLowerCase();
+    if (lowerOrigin === `https://${hostHeader}` || lowerOrigin === `https://${bareHost}`) {
+      return true;
+    }
+  }
+
   if (!isAllowedLoopbackOriginValue(origin)) return false;
   if (isStrictDaemonOrigin(origin, boundPort)) return true;
 
@@ -288,7 +389,9 @@ export class DaemonServer {
   private readonly previewWsSubscriptions = new Map<ServerWebSocket<WsClientData>, () => void>();
   private unsubscribeCore: (() => void) | null = null;
   private readonly webDistDir: string;
+  private readonly webPublicDir: string;
   private readonly scrubber: SecretScrubber;
+  private readonly telegramNotifier: TelegramNotifier;
 
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
@@ -297,19 +400,43 @@ export class DaemonServer {
     private readonly engine: OrchestrationEngine,
     private readonly memory?: LocalSuperHermesMemory,
     sharedScrubber?: SecretScrubber,
+    telegramNotifier?: TelegramNotifier,
   ) {
     this.webDistDir = resolve(import.meta.dir, "../../../web/dist");
+    this.webPublicDir = resolve(import.meta.dir, "../../../web/public");
     this.scrubber = sharedScrubber ?? new SecretScrubber(runtimeCfg.secrets);
+    this.telegramNotifier =
+      telegramNotifier ??
+      new TelegramNotifier({
+        botToken:
+          runtimeCfg.secrets.BOT_FACTORY_TELEGRAM_BOT_TOKEN ?? process.env.BOT_FACTORY_TELEGRAM_BOT_TOKEN,
+        chatId: runtimeCfg.secrets.BOT_FACTORY_TELEGRAM_CHAT_ID ?? process.env.BOT_FACTORY_TELEGRAM_CHAT_ID,
+        callbackSecret:
+          runtimeCfg.secrets.BOT_FACTORY_TELEGRAM_CALLBACK_SECRET ??
+          process.env.BOT_FACTORY_TELEGRAM_CALLBACK_SECRET ??
+          runtimeCfg.sessionToken,
+        mobileBaseUrl:
+          process.env.BOT_FACTORY_MOBILE_URL ??
+          process.env.BOT_FACTORY_TAILSCALE_URL ??
+          `http://${runtimeCfg.config.hub.host}:${runtimeCfg.config.hub.port}`,
+      });
   }
 
-  private isAuthenticated(req: Request): boolean {
+  public getTelegramNotifier(): TelegramNotifier {
+    return this.telegramNotifier;
+  }
+
+  private isAuthenticated(req: Request, peerIp: string | null | undefined): boolean {
     const token = extractAuthToken(req);
     if (token && timingSafeStringEqual(token, this.runtimeCfg.sessionToken)) {
       return true;
     }
     const cookies = parseCookieHeader(req.headers.get("cookie"));
     const sessionCookie = cookies.get(SESSION_COOKIE_NAME);
-    return Boolean(sessionCookie && verifySessionCookie(sessionCookie, this.runtimeCfg.sessionToken));
+    if (sessionCookie && verifySessionCookie(sessionCookie, this.runtimeCfg.sessionToken)) {
+      return true;
+    }
+    return resolveTailscaleIdentity(req, peerIp) !== null;
   }
 
   private sessionCookieHeader(): string {
@@ -319,6 +446,9 @@ export class DaemonServer {
   public start(): { port: number; url: string } {
     this.unsubscribeCore = this.core.onPostCommit((topic, eventType, payload, seq) => {
       this.broadcast(topic, { kind: "event", topic, eventType, data: payload, seq });
+      if (eventType === "escalation.created" && payload && typeof payload === "object" && this.telegramNotifier.isEnabled()) {
+        void this.telegramNotifier.notifyEscalation(payload as EscalationRecord).catch(() => {});
+      }
     });
 
     const host = this.runtimeCfg.config.hub.host;
@@ -331,27 +461,42 @@ export class DaemonServer {
       fetch: async (req, server) => {
         const url = new URL(req.url);
         const boundPort = server.port ?? port;
+        const peerIp = server.requestIP(req)?.address ?? null;
 
-        if (!isAllowedLocalOrigin(req, url, boundPort)) {
+        if (!isAllowedLocalOrigin(req, url, boundPort, peerIp)) {
           return new Response("Forbidden origin/host", { status: 403 });
         }
 
-        if (url.pathname === "/" && req.method === "GET" && url.searchParams.has("token")) {
+        if (
+          (url.pathname === "/" || url.pathname === "/m" || url.pathname.startsWith("/m/")) &&
+          req.method === "GET" &&
+          url.searchParams.has("token")
+        ) {
           const tokenParam = url.searchParams.get("token") ?? "";
           if (!timingSafeStringEqual(tokenParam, this.runtimeCfg.sessionToken)) {
             return new Response("Unauthorized", { status: 401 });
           }
+          const redirectTarget =
+            url.pathname === "/"
+              ? "/"
+              : /^\/m(?:\/[A-Za-z0-9._-]*)*$/.test(url.pathname)
+                ? url.pathname
+                : "/m";
           return new Response(null, {
             status: 302,
             headers: {
               "set-cookie": this.sessionCookieHeader(),
-              location: "/",
+              location: redirectTarget,
             },
           });
         }
 
         if (url.pathname === "/api/auth/status" && req.method === "GET") {
-          return Response.json({ authenticated: this.isAuthenticated(req) });
+          const tailscaleUser = resolveTailscaleIdentity(req, peerIp);
+          return Response.json({
+            authenticated: this.isAuthenticated(req, peerIp),
+            ...(tailscaleUser ? { tailscaleUser } : {}),
+          });
         }
 
         if (url.pathname === "/api/auth/session" && req.method === "POST") {
@@ -383,7 +528,7 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/api/health" && req.method === "GET") {
-          if (!this.isAuthenticated(req)) {
+          if (!this.isAuthenticated(req, peerIp)) {
             return Response.json({
               ok: true,
               host,
@@ -403,7 +548,7 @@ export class DaemonServer {
         }
 
         if (url.pathname === "/ws") {
-          if (!this.isAuthenticated(req)) {
+          if (!this.isAuthenticated(req, peerIp)) {
             return new Response("Unauthorized", { status: 401 });
           }
           const upgraded = server.upgrade(req, {
@@ -415,7 +560,7 @@ export class DaemonServer {
 
         const previewWsMatch = /^\/ws\/preview\/([^/]+)$/.exec(url.pathname);
         if (previewWsMatch) {
-          if (!this.isAuthenticated(req)) {
+          if (!this.isAuthenticated(req, peerIp)) {
             return new Response("Unauthorized", { status: 401 });
           }
           const projectId = safeDecodeParam(expectDefined(previewWsMatch[1]));
@@ -507,14 +652,100 @@ export class DaemonServer {
           }
         }
 
+        if (url.pathname === "/api/remote/telegram/callback" && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
+          let rawBody: Record<string, unknown>;
+          try {
+            const parsed = await req.json();
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              return Response.json({ ok: false, error: "invalid_callback_body" }, { status: 400 });
+            }
+            rawBody = parsed as Record<string, unknown>;
+          } catch {
+            return Response.json({ ok: false, error: "invalid_callback_json" }, { status: 400 });
+          }
+
+          let decidedBy = typeof rawBody.decidedBy === "string" && rawBody.decidedBy.trim() ? rawBody.decidedBy.trim() : "telegram";
+          let verification;
+          if (typeof rawBody.callbackData === "string") {
+            verification = this.telegramNotifier.verifyAndConsumeCallback({ callbackData: rawBody.callbackData });
+          } else if (
+            rawBody.callback_query &&
+            typeof rawBody.callback_query === "object" &&
+            !Array.isArray(rawBody.callback_query)
+          ) {
+            const cq = rawBody.callback_query as { data?: unknown; from?: { username?: unknown; id?: unknown } };
+            if (typeof cq.from?.username === "string" && cq.from.username.trim()) {
+              decidedBy = `telegram:${cq.from.username.trim()}`;
+            } else if (typeof cq.from?.id === "number") {
+              decidedBy = `telegram:${cq.from.id}`;
+            }
+            verification = this.telegramNotifier.verifyAndConsumeCallback({
+              callbackData: typeof cq.data === "string" ? cq.data : "",
+            });
+          } else if (rawBody.payload && typeof rawBody.payload === "object" && !Array.isArray(rawBody.payload)) {
+            const p = rawBody.payload as Record<string, unknown>;
+            verification = this.telegramNotifier.verifyAndConsumeCallback({
+              payload: {
+                escalationId: typeof p.escalationId === "string" ? p.escalationId : "",
+                decision: typeof p.decision === "string" ? p.decision : "",
+                nonce: typeof p.nonce === "string" ? p.nonce : "",
+                expiresAt: typeof p.expiresAt === "number" ? p.expiresAt : Number.NaN,
+              },
+              signature: typeof rawBody.signature === "string" ? rawBody.signature : "",
+            });
+          } else {
+            verification = this.telegramNotifier.verifyAndConsumeCallback({
+              escalationId: typeof rawBody.escalationId === "string" ? rawBody.escalationId : "",
+              decision: typeof rawBody.decision === "string" ? rawBody.decision : "",
+              nonce: typeof rawBody.nonce === "string" ? rawBody.nonce : "",
+              expiresAt: typeof rawBody.expiresAt === "number" ? rawBody.expiresAt : Number.NaN,
+              signature: typeof rawBody.signature === "string" ? rawBody.signature : "",
+            });
+          }
+
+          if (!verification.ok) {
+            return Response.json(
+              { ok: false, error: verification.reason, detail: verification.detail },
+              { status: 403 },
+            );
+          }
+
+          try {
+            const result = this.engine.executeCommand({
+              commandId: newId("cmd"),
+              type: "escalation.respond",
+              escalationId: verification.escalationId,
+              decision: verification.decision,
+              decidedBy,
+              channel: "telegram",
+            });
+            return Response.json({
+              ok: true,
+              escalationId: verification.escalationId,
+              decision: verification.decision,
+              result,
+            });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
         if (url.pathname.startsWith("/api/")) {
-          if (!this.isAuthenticated(req)) {
+          if (!this.isAuthenticated(req, peerIp)) {
             return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
           }
         }
 
         if (url.pathname === "/api/snapshot" && req.method === "GET") {
-          return Response.json(this.engine.getGlobalSnapshot());
+          const snapshot = this.engine.getGlobalSnapshot();
+          const tasks = snapshot.projects.flatMap((project) => this.db.listTasks(project.id));
+          return Response.json({ ...snapshot, tasks });
         }
 
         if (url.pathname === "/api/command" && req.method === "POST") {
@@ -1152,6 +1383,10 @@ export class DaemonServer {
           }
         }
 
+        if (url.pathname === "/manifest.webmanifest" && req.method === "GET") {
+          return this.serveWebManifest();
+        }
+
         if (url.pathname.startsWith("/api/")) {
           return Response.json({ ok: false, error: "not_found" }, { status: 404 });
         }
@@ -1373,6 +1608,32 @@ export class DaemonServer {
         detail: this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
       };
     }
+  }
+
+  private serveWebManifest(): Response {
+    const distManifest = resolve(this.webDistDir, "manifest.webmanifest");
+    const publicManifest = resolve(this.webPublicDir, "manifest.webmanifest");
+    const target = existsSync(distManifest) && statSync(distManifest).isFile()
+      ? distManifest
+      : existsSync(publicManifest) && statSync(publicManifest).isFile()
+        ? publicManifest
+        : null;
+    if (target) {
+      return new Response(Bun.file(target), {
+        headers: {
+          "content-type": "application/manifest+json; charset=utf-8",
+          "cache-control": "no-cache",
+          ...STATIC_SECURITY_HEADERS,
+        },
+      });
+    }
+    return new Response(FALLBACK_WEB_MANIFEST, {
+      headers: {
+        "content-type": "application/manifest+json; charset=utf-8",
+        "cache-control": "no-cache",
+        ...STATIC_SECURITY_HEADERS,
+      },
+    });
   }
 
   private serveStaticUi(pathname: string): Response {

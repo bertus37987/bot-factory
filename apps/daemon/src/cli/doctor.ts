@@ -8,6 +8,8 @@ import {
   type ConfigSourceKind,
   type SecretPresence,
 } from "../config";
+import { StateDatabase } from "../db/database";
+import { runDiagnosticCanaries, type CanaryRunReport } from "../diagnostics/canaryHarness";
 import { isPidAlive as isPidAliveRaw, isWindowsProcessMatchingHint } from "../utils/fsUtil";
 
 const CLI_TOOLS = ["bun", "git", "devin", "opencode", "claude", "codex"] as const;
@@ -51,6 +53,7 @@ export interface DoctorReport {
   database: DbDiagnostics;
   tools: Record<string, string | null>;
   longPathsEnabled: boolean | null;
+  canary?: CanaryRunReport | null;
 }
 
 function inspectWindowsLongPathsEnabled(): boolean | null {
@@ -353,10 +356,86 @@ export function formatDoctorReport(report: DoctorReport): string {
     const found = report.tools[cmd];
     lines.push(`    * ${cmd}: ${found ? `found (${found})` : "not found"}`);
   }
+  if (report.canary) {
+    const passedCount = report.canary.results.filter((r) => r.passed).length;
+    lines.push(
+      `- Diagnostic Canaries  : ${report.canary.ok ? "PASS" : "FAIL"} (${passedCount}/${report.canary.results.length}, trace=${report.canary.traceId})`,
+    );
+    for (const check of report.canary.results) {
+      lines.push(
+        `    * ${check.name}: ${check.passed ? "PASS" : "FAIL"} (${check.durationMs}ms) — ${check.detail}`,
+      );
+    }
+  }
   return lines.join("\n");
 }
 
+async function executeDoctorCanaries(report: DoctorReport, explicitDbPath?: string): Promise<CanaryRunReport> {
+  const canUseDirectDb =
+    Boolean(explicitDbPath) && !report.writerLock.pidAlive && !report.database.error;
+
+  if (canUseDirectDb && explicitDbPath) {
+    const db = new StateDatabase(explicitDbPath);
+    try {
+      return await runDiagnosticCanaries({ db, rootDir: report.rootDir });
+    } finally {
+      db.close();
+    }
+  }
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "bf-doctor-canary-"));
+  let db: StateDatabase | null = null;
+  try {
+    const base = basename(report.database.dbPath) || "state.db";
+    const canaryDbPath = join(tmpDir, base);
+    if (report.database.exists && existsSync(report.database.dbPath)) {
+      copyFileSync(report.database.dbPath, canaryDbPath);
+      if (report.database.walExists && existsSync(`${report.database.dbPath}-wal`)) {
+        copyFileSync(`${report.database.dbPath}-wal`, `${canaryDbPath}-wal`);
+      }
+      if (report.database.shmExists && existsSync(`${report.database.dbPath}-shm`)) {
+        copyFileSync(`${report.database.dbPath}-shm`, `${canaryDbPath}-shm`);
+      }
+    }
+    db = new StateDatabase(canaryDbPath);
+    return await runDiagnosticCanaries({ db, rootDir: report.rootDir });
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close failure during temp cleanup
+    }
+    try {
+      rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore Windows handle release delay
+    }
+  }
+}
+
+export async function runDoctorChecks(overrides?: {
+  configPath?: string;
+  rootDir?: string;
+  dbPath?: string;
+  canary?: boolean;
+}): Promise<DoctorReport> {
+  const report = collectDoctorReport(overrides);
+  if (!overrides?.canary) {
+    return report;
+  }
+  const canary = await executeDoctorCanaries(report, overrides.dbPath);
+  return {
+    ...report,
+    canary,
+  };
+}
+
 if (import.meta.main) {
-  const report = collectDoctorReport();
+  const args = new Set(process.argv.slice(2));
+  const includeCanary = args.has("--canary");
+  const report = await runDoctorChecks({ canary: includeCanary });
   console.log(formatDoctorReport(report));
+  if (report.canary && !report.canary.ok) {
+    process.exitCode = 1;
+  }
 }
