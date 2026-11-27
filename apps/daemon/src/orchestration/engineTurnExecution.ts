@@ -582,7 +582,11 @@ export async function runAgentTurn(
     }
     const memoryContext = recalled || ctx.memory.prefetch(opts.namespace);
     const projectSummary = opts.projectId ? ctx.buildConciseProjectSummary(opts.projectId) : "";
-    const ephemeralContext = [projectSummary, memoryContext].filter(Boolean).join("\n\n");
+    const skillMatch = ctx.skillMatcher.matchForTurn({
+      userText,
+      taskSpec: activeTask ? `${activeTask.title}\n${activeTask.specMd}` : undefined,
+    });
+    const ephemeralContext = [projectSummary, memoryContext, skillMatch.contextBlock].filter(Boolean).join("\n\n");
 
     let turnTools: ToolDefinition[] | undefined;
     let turnToolExecutor: ToolCallExecutor | undefined;

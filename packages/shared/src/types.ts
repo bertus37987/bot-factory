@@ -52,6 +52,57 @@ export interface L1FileSpec {
   maxChars: number;
 }
 
+export interface SkillIndexCaps {
+  maxEntries: number;
+  maxDescChars: number;
+  maxTotalBytes: number;
+}
+
+export type SkillSource = "local" | "forge" | "builtin" | "remote";
+
+export interface SkillRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  contentMd: string;
+  source: SkillSource;
+  enabled: boolean;
+  metadata: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SkillEventRecord {
+  id: string;
+  skillId: string;
+  eventType: string;
+  projectId?: string | null;
+  agentId?: string | null;
+  taskId?: string | null;
+  detail: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface SkillScanFinding {
+  code: string;
+  severity: "error" | "warn";
+  message: string;
+  line?: number;
+}
+
+export interface SkillScanResult {
+  safe: boolean;
+  findings: SkillScanFinding[];
+  frontmatter?: {
+    name: string;
+    description: string;
+    category?: string;
+    version?: string;
+  };
+}
+
 export interface HubConfig {
   version: string;
   hub: {
@@ -106,6 +157,7 @@ export interface HubConfig {
     redactSecretsInLogsAndMemory: boolean;
     selfModRequiresStagingAndVerifier: boolean;
   };
+  skillIndexCaps?: SkillIndexCaps;
 }
 
 // --- Core Domain Models ---
@@ -1291,6 +1343,61 @@ export type RpcCommand =
       edit: ElementGroundedEdit;
       instruction?: string;
       agentId?: string;
+    }
+  | {
+      commandId: string;
+      type: "skill.list";
+      category?: string;
+      enabledOnly?: boolean;
+      query?: string;
+    }
+  | {
+      commandId: string;
+      type: "skill.create";
+      slug?: string;
+      name?: string;
+      description?: string;
+      category?: string;
+      contentMd: string;
+      source?: SkillSource;
+      enabled?: boolean;
+      metadata?: Record<string, unknown>;
+    }
+  | {
+      commandId: string;
+      type: "skill.update";
+      idOrSlug: string;
+      name?: string;
+      description?: string;
+      category?: string;
+      contentMd?: string;
+      enabled?: boolean;
+      metadata?: Record<string, unknown>;
+    }
+  | {
+      commandId: string;
+      type: "skill.toggle";
+      idOrSlug: string;
+      enabled: boolean;
+    }
+  | {
+      commandId: string;
+      type: "skill.delete";
+      idOrSlug: string;
+    }
+  | {
+      commandId: string;
+      type: "skill.forge_from_task";
+      taskId: string;
+      slug?: string;
+      autoPromote?: boolean;
+      authorAgentId?: string;
+    }
+  | {
+      commandId: string;
+      type: "skill.scan";
+      contentMd: string;
+      slug?: string;
     };
 
 export type WsClientMessage =

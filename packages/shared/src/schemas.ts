@@ -72,6 +72,59 @@ export const L1FileSpecSchema = z.object({
   maxChars: z.number().int().positive().max(32_000),
 });
 
+export const SkillIndexCapsSchema = z.object({
+  maxEntries: z.number().int().min(1).max(500).default(100),
+  maxDescChars: z.number().int().min(16).max(2000).default(200),
+  maxTotalBytes: z.number().int().min(256).max(65_536).default(8192),
+});
+
+export const SkillSourceSchema = z.enum(["local", "forge", "builtin", "remote"]);
+
+export const SkillRecordSchema = z.object({
+  id: z.string().min(1),
+  slug: z.string().min(1).max(128),
+  name: z.string().min(1).max(200),
+  description: z.string().max(2000),
+  category: z.string().min(1).max(128).default("general"),
+  contentMd: z.string(),
+  source: SkillSourceSchema.default("local"),
+  enabled: z.boolean().default(true),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+
+export const SkillEventRecordSchema = z.object({
+  id: z.string().min(1),
+  skillId: z.string().min(1),
+  eventType: z.string().min(1),
+  projectId: z.string().nullable().optional(),
+  agentId: z.string().nullable().optional(),
+  taskId: z.string().nullable().optional(),
+  detail: z.record(z.string(), z.unknown()).default({}),
+  createdAt: z.number(),
+});
+
+export const SkillScanFindingSchema = z.object({
+  code: z.string(),
+  severity: z.enum(["error", "warn"]),
+  message: z.string(),
+  line: z.number().int().positive().optional(),
+});
+
+export const SkillScanResultSchema = z.object({
+  safe: z.boolean(),
+  findings: z.array(SkillScanFindingSchema),
+  frontmatter: z
+    .object({
+      name: z.string(),
+      description: z.string(),
+      category: z.string().optional(),
+      version: z.string().optional(),
+    })
+    .optional(),
+});
+
 export const HubConfigSchema: z.ZodType<HubConfig> = z.object({
   version: z.string().default("1.0"),
   hub: z.object({
@@ -133,6 +186,11 @@ export const HubConfigSchema: z.ZodType<HubConfig> = z.object({
     acpWorktreeBoundaryEnforced: z.boolean().default(true),
     redactSecretsInLogsAndMemory: z.boolean().default(true),
     selfModRequiresStagingAndVerifier: z.boolean().default(true),
+  }),
+  skillIndexCaps: SkillIndexCapsSchema.default({
+    maxEntries: 100,
+    maxDescChars: 200,
+    maxTotalBytes: 8192,
   }),
 });
 
@@ -1046,5 +1104,60 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     edit: ElementGroundedEditSchema,
     instruction: z.string().max(65_536).optional(),
     agentId: z.string().min(1).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("skill.list"),
+    category: z.string().max(128).optional(),
+    enabledOnly: z.boolean().optional(),
+    query: z.string().max(512).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("skill.create"),
+    slug: z.string().max(128).optional(),
+    name: z.string().max(200).optional(),
+    description: z.string().max(2000).optional(),
+    category: z.string().max(128).optional(),
+    contentMd: z.string().min(1).max(262_144),
+    source: SkillSourceSchema.optional(),
+    enabled: z.boolean().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("skill.update"),
+    idOrSlug: z.string().min(1).max(128),
+    name: z.string().max(200).optional(),
+    description: z.string().max(2000).optional(),
+    category: z.string().max(128).optional(),
+    contentMd: z.string().min(1).max(262_144).optional(),
+    enabled: z.boolean().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("skill.toggle"),
+    idOrSlug: z.string().min(1).max(128),
+    enabled: z.boolean(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("skill.delete"),
+    idOrSlug: z.string().min(1).max(128),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("skill.forge_from_task"),
+    taskId: z.string().min(1).max(128),
+    slug: z.string().max(128).optional(),
+    autoPromote: z.boolean().optional(),
+    authorAgentId: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("skill.scan"),
+    contentMd: z.string().max(262_144),
+    slug: z.string().max(128).optional(),
   }),
 ]);

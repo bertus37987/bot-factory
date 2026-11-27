@@ -1,4 +1,4 @@
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, BookOpen } from "lucide-react";
 import type { JSX } from "react";
 import type { ThemeMode } from "./appUtils";
 import type { BotsSubView } from "./bots/BotsTab";
@@ -19,6 +19,7 @@ interface DestinationRailProps {
   browserOpen: boolean;
   inboxOpen: boolean;
   memoryStudioOpen: boolean;
+  skillStudioOpen?: boolean;
   settingsOpen: boolean;
   theme: ThemeMode;
   runningBots: number;
@@ -33,6 +34,7 @@ interface DestinationRailProps {
   onToggleInbox: () => void;
   onOpenNeedsYou?: () => void;
   onOpenMemoryStudio: () => void;
+  onOpenSkillStudio?: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
 }
@@ -43,6 +45,7 @@ export function DestinationRail({
   browserOpen,
   inboxOpen,
   memoryStudioOpen,
+  skillStudioOpen = false,
   settingsOpen,
   theme,
   runningBots,
@@ -57,6 +60,7 @@ export function DestinationRail({
   onToggleInbox,
   onOpenNeedsYou,
   onOpenMemoryStudio,
+  onOpenSkillStudio,
   onOpenSettings,
   onToggleTheme,
 }: DestinationRailProps): JSX.Element {
@@ -165,6 +169,21 @@ export function DestinationRail({
           <MemoryCoreIcon size={16} />
           <span className="rail-label">Memory</span>
         </button>
+
+        {onOpenSkillStudio && (
+          <button
+            type="button"
+            data-testid="rail-skills-btn"
+            className={`rail-util-btn ${skillStudioOpen ? "active" : ""}`}
+            onClick={onOpenSkillStudio}
+            title="Skill Studio"
+            aria-label="Skill Studio"
+            aria-pressed={skillStudioOpen}
+          >
+            <BookOpen size={16} strokeWidth={1.6} />
+            <span className="rail-label">Skills</span>
+          </button>
+        )}
       </div>
 
       <div className="icon-rail-bottom">

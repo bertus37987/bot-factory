@@ -99,6 +99,9 @@ const SettingsView = lazy(() =>
 const MemoryL1Studio = lazy(() =>
   import("./studio/MemoryL1Studio").then((module) => ({ default: module.MemoryL1Studio })),
 );
+const SkillStudio = lazy(() =>
+  import("./components/SkillStudio").then((module) => ({ default: module.SkillStudio })),
+);
 
 if (typeof document !== "undefined") {
   document.documentElement.dataset.theme = readStoredTheme();
@@ -192,6 +195,7 @@ export function App() {
   const [botSpawnModalOpen, setBotSpawnModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [memoryStudioOpen, setMemoryStudioOpen] = useState(false);
+  const [skillStudioOpen, setSkillStudioOpen] = useState(false);
 
   const [expandedSubagentParents, setExpandedSubagentParents] = useState<Record<string, boolean>>({});
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
@@ -919,6 +923,7 @@ export function App() {
         browserOpen={browserOpen}
         inboxOpen={inboxOpen}
         memoryStudioOpen={memoryStudioOpen}
+        skillStudioOpen={skillStudioOpen}
         settingsOpen={settingsOpen}
         theme={theme}
         runningBots={bf.quietStatus.runningBots}
@@ -953,6 +958,7 @@ export function App() {
             pushToast(err instanceof Error ? err.message : String(err), "error");
           });
         }}
+        onOpenSkillStudio={() => setSkillStudioOpen(true)}
         onOpenSettings={() => {
           setSettingsOpen(true);
           void bf.fetchConfigAndSecrets().catch((err) => {
@@ -1892,6 +1898,18 @@ export function App() {
             l2Facts={bf.l2Facts}
             onRefreshMemory={bf.fetchMemoryStudio}
             onSendCommand={bf.sendCommand}
+          />
+        </Suspense>
+      )}
+
+      {skillStudioOpen && (
+        <Suspense fallback={null}>
+          <SkillStudio
+            open={skillStudioOpen}
+            onClose={() => setSkillStudioOpen(false)}
+            tasks={Object.values(bf.tasksByProject).flat()}
+            onSendCommand={bf.sendCommand}
+            onToast={pushToast}
           />
         </Suspense>
       )}

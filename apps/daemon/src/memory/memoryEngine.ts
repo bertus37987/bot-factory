@@ -293,9 +293,29 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       .filter(Boolean)
       .join("\n\n");
 
+    const maxSkillIndexBytes = this.config.skillIndexCaps?.maxTotalBytes ?? 8192;
+    const boundedSkillsIndex = (() => {
+      const raw = input.skillsIndex?.trim() ?? "";
+      if (!raw) return "";
+      const lines = raw
+        .split(/\r?\n/)
+        .map((line) => line.trimEnd())
+        .filter((line) => line.length > 0);
+      if (lines.length === 0) return "";
+      const kept: string[] = [];
+      let totalBytes = 0;
+      for (const line of lines) {
+        const lineBytes = Buffer.byteLength(kept.length > 0 ? `\n${line}` : line, "utf8");
+        if (totalBytes + lineBytes > maxSkillIndexBytes) break;
+        kept.push(line);
+        totalBytes += lineBytes;
+      }
+      return kept.join("\n");
+    })();
+
     const tier3Volatile = [
       "<!-- TIER:VOLATILE_FROZEN_SNAPSHOT -->",
-      input.skillsIndex ? `## Skills\n${input.skillsIndex}` : "",
+      boundedSkillsIndex ? `## Skills\n${boundedSkillsIndex}` : "",
       `## USER.md ${userL1.gaugeHeader}\n${userL1.content}`,
       `## GLOBAL_MEMORY.md ${globalL1.gaugeHeader}\n${globalL1.content}`,
       projectL1 ? `## PROJECT MEMORY.md ${projectL1.gaugeHeader}\n${projectL1.content}` : "",

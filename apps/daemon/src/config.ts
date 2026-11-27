@@ -315,6 +315,11 @@ function buildInlineDefaultHubConfig(
       redactSecretsInLogsAndMemory: true,
       selfModRequiresStagingAndVerifier: true,
     },
+    skillIndexCaps: {
+      maxEntries: 100,
+      maxDescChars: 200,
+      maxTotalBytes: 8192,
+    },
   };
 }
 

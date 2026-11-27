@@ -37,6 +37,7 @@ import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, RuntimeSessionHandle } from "../runtimes/types";
 import { SchedulerService } from "../scheduler/schedulerService";
+import { SkillForge, SkillMatcher, SkillRegistry } from "../skills";
 import { AutonomyLoop } from "./autonomyLoop";
 import {
   handleAnnotationCreate as handleAnnotationCreateImpl,
@@ -140,6 +141,9 @@ export class OrchestrationEngine {
   private readonly verifier: IndependentVerifier;
   private readonly selfMod: SelfModManager;
   private readonly previewService: PreviewService;
+  private readonly skillRegistry: SkillRegistry;
+  private readonly skillMatcher: SkillMatcher;
+  private readonly skillForge: SkillForge;
   private readonly subagentManager: SubagentManager;
   private readonly autonomyLoop: AutonomyLoop;
   private readonly ops: EngineOperations;
@@ -279,6 +283,9 @@ export class OrchestrationEngine {
 
     this.verifier = new IndependentVerifier(runtimeCfg, db, router, nativeRuntime, acpRuntime, scrubber, cliRuntime);
     this.selfMod = new SelfModManager(runtimeCfg, scrubber);
+    this.skillRegistry = new SkillRegistry(runtimeCfg, db, scrubber);
+    this.skillMatcher = new SkillMatcher(db, scrubber);
+    this.skillForge = new SkillForge(runtimeCfg, db, scrubber, this.skillRegistry);
     this.previewService = new PreviewService(db, scrubber, this.kernel.ctx.fork("previewService"));
     this.kernel.register({
       name: "previewService",
@@ -296,6 +303,7 @@ export class OrchestrationEngine {
       runAgentTurn: (agentId, userText, opts) => this.runAgentTurn(agentId, userText, opts),
       abortAndCloseAgentSession: (agent, mode) => this.abortAndCloseAgentSession(agent, mode),
       revokeMcpTokensForAgent: (agentId) => this.revokeMcpTokensForAgent(agentId),
+      getSkillsIndex: () => this.skillRegistry.renderSkillsIndex(),
     });
     this.autonomyLoop = new AutonomyLoop(db, core, scrubber, {
       getConfig: () => this.runtimeCfg.config,
@@ -376,6 +384,9 @@ export class OrchestrationEngine {
       verifier: this.verifier,
       selfMod: this.selfMod,
       previewService: this.previewService,
+      skillRegistry: this.skillRegistry,
+      skillMatcher: this.skillMatcher,
+      skillForge: this.skillForge,
       subagentManager: this.subagentManager,
       autonomyLoop: this.autonomyLoop,
       metaAgentId: this.metaAgentId,
@@ -447,6 +458,18 @@ export class OrchestrationEngine {
 
   public getTaskLeaseManager(): TaskLeaseManager {
     return this.taskLeaseManager;
+  }
+
+  public getSkillRegistry(): SkillRegistry {
+    return this.skillRegistry;
+  }
+
+  public getSkillMatcher(): SkillMatcher {
+    return this.skillMatcher;
+  }
+
+  public getSkillForge(): SkillForge {
+    return this.skillForge;
   }
 
   public async startKernel(): Promise<void> {
@@ -525,6 +548,7 @@ export class OrchestrationEngine {
     this.acpRuntime.setConfig(newConfig);
     this.cliRuntime?.setConfig(newConfig);
     this.memory.setConfig(newConfig);
+    this.skillRegistry.updateRuntimeConfig(this.runtimeCfg);
     this.reloadSecrets();
   }
 
@@ -624,6 +648,7 @@ export class OrchestrationEngine {
     hash: string;
   } {
     const pluginBlocks = loadActivePluginBlocks(this.runtimeCfg.pluginsDir);
+    const skillsIndex = this.skillRegistry.renderSkillsIndex();
     const modelLabel = `${agent.provider}/${agent.model}`;
     if (agent.scope === "global") {
       const metaSpec = this.getMetaPromptSpec();
@@ -632,6 +657,7 @@ export class OrchestrationEngine {
         toolsBrief: metaSpec.toolsBrief,
         namespace: "global",
         modelLabel,
+        skillsIndex,
         pluginBlocks,
       });
     }
@@ -648,6 +674,7 @@ export class OrchestrationEngine {
         namespace: `project:${slug}`,
         projectRoot: project?.rootPath,
         modelLabel,
+        skillsIndex,
         pluginBlocks,
       });
     }
@@ -660,6 +687,7 @@ export class OrchestrationEngine {
       namespace: `project:${slug}`,
       projectRoot: project?.rootPath,
       modelLabel,
+      skillsIndex,
       pluginBlocks,
     });
   }
@@ -676,6 +704,7 @@ export class OrchestrationEngine {
             toolsBrief: metaSpec.toolsBrief,
             namespace: "global",
             modelLabel: `${existing.provider}/${existing.model}`,
+            skillsIndex: this.skillRegistry.renderSkillsIndex(),
             pluginBlocks: loadActivePluginBlocks(this.runtimeCfg.pluginsDir),
           });
           this.db.runAtomicWrite(() => {
@@ -695,6 +724,7 @@ export class OrchestrationEngine {
       toolsBrief: metaSpec.toolsBrief,
       namespace: "global",
       modelLabel: `${route.provider}/${route.model}`,
+      skillsIndex: this.skillRegistry.renderSkillsIndex(),
       pluginBlocks: loadActivePluginBlocks(this.runtimeCfg.pluginsDir),
     });
 
@@ -952,6 +982,20 @@ export class OrchestrationEngine {
         return this.handlePreviewInspectAt(cmd);
       case "preview.whatif_apply":
         return this.handlePreviewWhatIfApply(cmd);
+      case "skill.list":
+        return this.handleSkillList(cmd);
+      case "skill.create":
+        return this.handleSkillCreate(cmd);
+      case "skill.update":
+        return this.handleSkillUpdate(cmd);
+      case "skill.toggle":
+        return this.handleSkillToggle(cmd);
+      case "skill.delete":
+        return this.handleSkillDelete(cmd);
+      case "skill.forge_from_task":
+        return this.handleSkillForgeFromTask(cmd);
+      case "skill.scan":
+        return this.handleSkillScan(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -1522,6 +1566,117 @@ export class OrchestrationEngine {
           },
         },
       ],
+    }));
+  }
+
+  private handleSkillList(cmd: Extract<RpcCommand, { type: "skill.list" }>) {
+    const skills = this.skillRegistry.listSkills({
+      category: cmd.category,
+      enabledOnly: cmd.enabledOnly,
+      query: cmd.query,
+    });
+    const eventsBySkill = Object.fromEntries(skills.map((s) => [s.id, this.skillRegistry.listEvents(s.id, 30)]));
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { skills, eventsBySkill, caps: this.skillRegistry.getCaps() },
+      applyProjections: () => {},
+      events: [],
+      effects: [],
+    }));
+  }
+
+  private handleSkillCreate(cmd: Extract<RpcCommand, { type: "skill.create" }>) {
+    const created = this.skillRegistry.createSkill({
+      slug: cmd.slug,
+      name: cmd.name,
+      description: cmd.description,
+      category: cmd.category,
+      contentMd: cmd.contentMd,
+      source: cmd.source,
+      enabled: cmd.enabled,
+      metadata: cmd.metadata,
+    });
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: created,
+      applyProjections: () => {
+        this.db.addInboxNotice("info", `Skill created: ${created.skill.slug}`, {});
+      },
+      events: [{ topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() }],
+      effects: [],
+    }));
+  }
+
+  private handleSkillUpdate(cmd: Extract<RpcCommand, { type: "skill.update" }>) {
+    const updated = this.skillRegistry.updateSkill({
+      idOrSlug: cmd.idOrSlug,
+      name: cmd.name,
+      description: cmd.description,
+      category: cmd.category,
+      contentMd: cmd.contentMd,
+      enabled: cmd.enabled,
+      metadata: cmd.metadata,
+    });
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: updated,
+      applyProjections: () => {},
+      events: [{ topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() }],
+      effects: [],
+    }));
+  }
+
+  private handleSkillToggle(cmd: Extract<RpcCommand, { type: "skill.toggle" }>) {
+    const toggled = this.skillRegistry.toggleSkill(cmd.idOrSlug, cmd.enabled);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: toggled,
+      applyProjections: () => {},
+      events: [{ topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() }],
+      effects: [],
+    }));
+  }
+
+  private handleSkillDelete(cmd: Extract<RpcCommand, { type: "skill.delete" }>) {
+    const res = this.skillRegistry.deleteSkill(cmd.idOrSlug);
+    if (!res.deleted) {
+      throw new Error(`skill_not_found:${cmd.idOrSlug}`);
+    }
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: res,
+      applyProjections: () => {},
+      events: [{ topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() }],
+      effects: [],
+    }));
+  }
+
+  private handleSkillForgeFromTask(cmd: Extract<RpcCommand, { type: "skill.forge_from_task" }>) {
+    const forged = this.skillForge.forgeFromTask({
+      taskId: cmd.taskId,
+      slug: cmd.slug,
+      autoPromote: cmd.autoPromote,
+      authorAgentId: cmd.authorAgentId ?? null,
+    });
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: forged,
+      applyProjections: () => {
+        this.db.addInboxNotice(
+          "info",
+          `Forged skill '${forged.skill?.slug ?? forged.proposal.targetId}' from task ${cmd.taskId}`,
+          {},
+        );
+      },
+      events: [
+        { topic: "global:selfmod", eventType: "selfmod.updated", payload: forged.proposal },
+        { topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() },
+      ],
+      effects: [],
+    }));
+  }
+
+  private handleSkillScan(cmd: Extract<RpcCommand, { type: "skill.scan" }>) {
+    const scan = this.skillRegistry.scanContent(cmd.contentMd, cmd.slug);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { scan },
+      applyProjections: () => {},
+      events: [],
+      effects: [],
     }));
   }
 

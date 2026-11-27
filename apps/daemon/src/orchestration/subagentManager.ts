@@ -39,6 +39,7 @@ export interface SubagentEngineCallbacks {
   ) => Promise<{ ok: boolean; text: string; error?: string }>;
   abortAndCloseAgentSession: (agent: AgentRecord, mode: "pause" | "hard_stop") => Promise<void>;
   revokeMcpTokensForAgent: (agentId: string) => void;
+  getSkillsIndex?: () => string;
 }
 
 export type SubagentEnvelopeStatus = "running" | "completed" | "failed" | "stopped" | "paused" | "timed_out";
@@ -291,6 +292,7 @@ export class SubagentManager {
       namespace: `project:${project.slug}`,
       projectRoot: project.rootPath,
       modelLabel: `${route.provider}/${route.model}`,
+      skillsIndex: this.callbacks.getSkillsIndex?.(),
       pluginBlocks: loadActivePluginBlocks(this.runtimeCfg.pluginsDir),
     });
 

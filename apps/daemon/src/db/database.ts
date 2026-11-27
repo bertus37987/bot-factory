@@ -59,6 +59,9 @@ import {
   type SelfModKind,
   type SelfModProposalRecord,
   type SelfModStatus,
+  type SkillEventRecord,
+  type SkillRecord,
+  type SkillSource,
   type TaskRecord,
   type TaskSpecNode,
   type TaskStatus,
@@ -1224,21 +1227,40 @@ export class StateDatabase {
         INSERT INTO facts_fts(facts_fts, rowid, fact_text, entity) VALUES('delete', old.rowid, old.fact_text, old.entity);
         INSERT INTO facts_fts(rowid, fact_text, entity) VALUES (new.rowid, new.fact_text, new.entity);
       END;
+    `);
 
+    const existingSkillsFtsCols = this.db.query("PRAGMA table_info(skills_fts)").all() as Array<{ name: string }>;
+    const needsSkillsFtsUpgrade =
+      existingSkillsFtsCols.length > 0 &&
+      (!existingSkillsFtsCols.some((c) => c.name === "slug") ||
+        !existingSkillsFtsCols.some((c) => c.name === "category"));
+    if (needsSkillsFtsUpgrade) {
+      this.db.exec(`
+        DROP TRIGGER IF EXISTS trg_skills_ai;
+        DROP TRIGGER IF EXISTS trg_skills_ad;
+        DROP TRIGGER IF EXISTS trg_skills_au;
+        DROP TABLE IF EXISTS skills_fts;
+      `);
+    }
+
+    this.db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(
-        name, description, content_md, content='skills', content_rowid='rowid'
+        slug, name, description, category, content_md, content='skills', content_rowid='rowid'
       );
       CREATE TRIGGER IF NOT EXISTS trg_skills_ai AFTER INSERT ON skills BEGIN
-        INSERT INTO skills_fts(rowid, name, description, content_md) VALUES (new.rowid, new.name, new.description, new.content_md);
+        INSERT INTO skills_fts(rowid, slug, name, description, category, content_md) VALUES (new.rowid, new.slug, new.name, new.description, new.category, new.content_md);
       END;
       CREATE TRIGGER IF NOT EXISTS trg_skills_ad AFTER DELETE ON skills BEGIN
-        INSERT INTO skills_fts(skills_fts, rowid, name, description, content_md) VALUES('delete', old.rowid, old.name, old.description, old.content_md);
+        INSERT INTO skills_fts(skills_fts, rowid, slug, name, description, category, content_md) VALUES('delete', old.rowid, old.slug, old.name, old.description, old.category, old.content_md);
       END;
-      CREATE TRIGGER IF NOT EXISTS trg_skills_au AFTER UPDATE OF name, description, content_md ON skills BEGIN
-        INSERT INTO skills_fts(skills_fts, rowid, name, description, content_md) VALUES('delete', old.rowid, old.name, old.description, old.content_md);
-        INSERT INTO skills_fts(rowid, name, description, content_md) VALUES (new.rowid, new.name, new.description, new.content_md);
+      CREATE TRIGGER IF NOT EXISTS trg_skills_au AFTER UPDATE OF slug, name, description, category, content_md ON skills BEGIN
+        INSERT INTO skills_fts(skills_fts, rowid, slug, name, description, category, content_md) VALUES('delete', old.rowid, old.slug, old.name, old.description, old.category, old.content_md);
+        INSERT INTO skills_fts(rowid, slug, name, description, category, content_md) VALUES (new.rowid, new.slug, new.name, new.description, new.category, new.content_md);
       END;
     `);
+    if (needsSkillsFtsUpgrade) {
+      this.db.exec("INSERT INTO skills_fts(skills_fts) VALUES('rebuild');");
+    }
   }
 
   private bumpRuntimeEpoch(): number {
@@ -4047,6 +4069,214 @@ export class StateDatabase {
       )
       .all(now) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTask(r));
+  }
+
+  // --- Wave 4: Native bf-skill Registry & Events ---
+
+  public listSkills(opts?: { category?: string; enabledOnly?: boolean }): SkillRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.category?.trim()) {
+      clauses.push("category = ?");
+      params.push(opts.category.trim());
+    }
+    if (opts?.enabledOnly) {
+      clauses.push("enabled = 1");
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .query(`SELECT * FROM skills ${where} ORDER BY slug ASC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSkill(r));
+  }
+
+  public getSkill(idOrSlug: string): SkillRecord | null {
+    const key = idOrSlug.trim();
+    if (!key) return null;
+    const row = this.db
+      .query("SELECT * FROM skills WHERE id = ? OR slug = ? LIMIT 1")
+      .get(key, key) as Record<string, unknown> | null;
+    return row ? this.mapSkill(row) : null;
+  }
+
+  public getSkillBySlug(slug: string): SkillRecord | null {
+    const key = slug.trim();
+    if (!key) return null;
+    const row = this.db.query("SELECT * FROM skills WHERE slug = ? LIMIT 1").get(key) as Record<string, unknown> | null;
+    return row ? this.mapSkill(row) : null;
+  }
+
+  public upsertSkill(skill: SkillRecord): void {
+    this.assertWritable();
+    this.runAtomicWrite(() => {
+      const metadataJson = JSON.stringify(skill.metadata ?? {});
+      const existingBySlug = this.getSkillBySlug(skill.slug);
+      const effectiveId = existingBySlug && existingBySlug.id !== skill.id ? existingBySlug.id : skill.id;
+      this.db
+        .query(
+          `INSERT INTO skills (id, slug, name, description, category, content_md, source, enabled, metadata_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             slug = excluded.slug,
+             name = excluded.name,
+             description = excluded.description,
+             category = excluded.category,
+             content_md = excluded.content_md,
+             source = excluded.source,
+             enabled = excluded.enabled,
+             metadata_json = excluded.metadata_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          effectiveId,
+          skill.slug,
+          skill.name,
+          skill.description,
+          skill.category,
+          skill.contentMd,
+          skill.source,
+          skill.enabled ? 1 : 0,
+          metadataJson,
+          skill.createdAt,
+          skill.updatedAt,
+        );
+    });
+  }
+
+  public deleteSkill(id: string): void {
+    this.assertWritable();
+    this.runAtomicWrite(() => {
+      const res = this.db.query("DELETE FROM skills WHERE id = ?").run(id);
+      if (res.changes === 0) {
+        this.db.query("DELETE FROM skills WHERE slug = ?").run(id);
+      }
+    });
+  }
+
+  public appendSkillEvent(ev: SkillEventRecord): void {
+    this.assertWritable();
+    this.runAtomicWrite(() => {
+      this.db
+        .query(
+          `INSERT INTO skill_events (id, skill_id, event_type, project_id, agent_id, task_id, detail_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          ev.id,
+          ev.skillId,
+          ev.eventType,
+          ev.projectId ?? null,
+          ev.agentId ?? null,
+          ev.taskId ?? null,
+          JSON.stringify(ev.detail ?? {}),
+          ev.createdAt,
+        );
+    });
+  }
+
+  public listSkillEvents(skillId: string, limit = 50): SkillEventRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+    const rows = this.db
+      .query("SELECT * FROM skill_events WHERE skill_id = ? ORDER BY created_at DESC LIMIT ?")
+      .all(skillId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSkillEvent(r));
+  }
+
+  public searchSkillsFts(query: string, limit = 20): SkillRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+    const q = query.trim();
+    if (!q) {
+      return this.listSkills({ enabledOnly: true }).slice(0, safeLimit);
+    }
+
+    if (!this.ftsStale) {
+      for (const ftsQuery of this.buildFtsMatchQueries(q)) {
+        try {
+          const rows = this.db
+            .query(
+              `SELECT s.* FROM skills_fts f
+               JOIN skills s ON s.rowid = f.rowid
+               WHERE skills_fts MATCH ?
+               ORDER BY bm25(skills_fts), s.slug ASC LIMIT ?`,
+            )
+            .all(ftsQuery, safeLimit) as Array<Record<string, unknown>>;
+          if (rows.length > 0) return rows.map((r) => this.mapSkill(r));
+        } catch {
+          // Safe fallback when FTS query contains syntax characters
+        }
+      }
+    }
+
+    const like = `%${q}%`;
+    const rows = this.db
+      .query(
+        `SELECT * FROM skills
+         WHERE slug LIKE ? OR name LIKE ? OR description LIKE ? OR category LIKE ? OR content_md LIKE ?
+         ORDER BY slug ASC LIMIT ?`,
+      )
+      .all(like, like, like, like, like, safeLimit) as Array<Record<string, unknown>>;
+    if (rows.length > 0) return rows.map((r) => this.mapSkill(r));
+
+    const tokens = q
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+    if (tokens.length === 0) return [];
+    const all = this.listSkills();
+    return all
+      .filter((s) => {
+        const hay = `${s.slug} ${s.name} ${s.description} ${s.category} ${s.contentMd}`.toLowerCase();
+        return tokens.some((tok) => hay.includes(tok));
+      })
+      .slice(0, safeLimit);
+  }
+
+  private mapSkill(r: Record<string, unknown>): SkillRecord {
+    let metadata: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(String(r.metadata_json ?? "{}"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        metadata = parsed as Record<string, unknown>;
+      }
+    } catch {
+      metadata = {};
+    }
+    return {
+      id: String(r.id),
+      slug: String(r.slug),
+      name: String(r.name),
+      description: String(r.description ?? ""),
+      category: String(r.category ?? "general"),
+      contentMd: String(r.content_md ?? ""),
+      source: String(r.source ?? "local") as SkillSource,
+      enabled: Number(r.enabled) === 1,
+      metadata,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  private mapSkillEvent(r: Record<string, unknown>): SkillEventRecord {
+    let detail: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(String(r.detail_json ?? "{}"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        detail = parsed as Record<string, unknown>;
+      }
+    } catch {
+      detail = {};
+    }
+    return {
+      id: String(r.id),
+      skillId: String(r.skill_id),
+      eventType: String(r.event_type),
+      projectId: r.project_id ? String(r.project_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      taskId: r.task_id ? String(r.task_id) : null,
+      detail,
+      createdAt: Number(r.created_at),
+    };
   }
 
   public close(): void {

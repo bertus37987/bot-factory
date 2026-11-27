@@ -269,6 +269,60 @@ export const MCP_TOOLS: McpToolDef[] = [
       required: ["subagentId"],
     },
   },
+  {
+    name: "bf_annotations_list",
+    description: "List annotations for the project (optionally filtered by status). Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", description: "Optional annotation status filter (e.g. open, in_progress, resolved_pending_review)." },
+      },
+    },
+  },
+  {
+    name: "bf_debate_list",
+    description: "List debates for the project, or fetch one debate with its messages when debateId is given. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        debateId: { type: "string", description: "Optional debate ID; returns that debate and its messages." },
+      },
+    },
+  },
+  {
+    name: "bf_skill_list",
+    description: "List available skills (slug, name, description, category). Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: { type: "string", description: "Optional category filter." },
+        enabledOnly: { type: "boolean", description: "Only enabled skills (default true)." },
+      },
+    },
+  },
+  {
+    name: "bf_skill_read",
+    description: "Read the full SKILL.md content of an enabled skill by slug. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: { type: "string", description: "Skill slug." },
+      },
+      required: ["slug"],
+    },
+  },
+  {
+    name: "bf_codemode_query",
+    description:
+      "Run a short confined JavaScript program that composes read-only bf_* tools (tools.bf_task_list, tools.bf_memory_search, tools.bf_annotations_list, tools.bf_debate_list, tools.bf_subagent_status, tools.bf_skill_list, tools.bf_skill_read) in one call. Hard limits: 5s, 32 tool calls, 64KB output. Read-only; cannot mutate state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "Program source; `return` a JSON value. Example: return await tools.bf_task_list({ status: \"ready\" })" },
+      },
+      required: ["code"],
+    },
+  },
 ];
 
 const TOOL_NAMES = new Set(MCP_TOOLS.map((t) => t.name));

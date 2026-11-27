@@ -7,8 +7,23 @@ import {
   type TaskRecord,
 } from "@bot-factory/shared";
 import { writeTaskHandoff } from "../git/worktrees";
+import { executeCodeModeQuery } from "../tools/codeModeGateway";
 import type { EngineOperations } from "./engineContext";
 
+/** Structural view of the skills DAOs (landed by the skills slice); keeps this file compiling regardless. */
+interface SkillRowShape {
+  slug: string;
+  name: string;
+  description: string;
+  category?: string | null;
+  contentMd: string;
+  source?: string;
+  enabled: boolean;
+}
+interface SkillDbShape {
+  listSkills?: (opts?: { category?: string; enabledOnly?: boolean }) => SkillRowShape[];
+  getSkillBySlug?: (slug: string) => SkillRowShape | null;
+}
 
 export async function handleMcpToolCall(
     ctx: EngineOperations,
@@ -274,6 +289,62 @@ export async function handleMcpToolCall(
         } catch (err) {
           return { error: ctx.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
         }
+      }
+      case "bf_annotations_list": {
+        const status = typeof args.status === "string" && args.status.trim() ? args.status.trim() : null;
+        const annotations = ctx.db.listAnnotations(project.id);
+        return { annotations: status ? annotations.filter((a) => a.status === status) : annotations };
+      }
+      case "bf_debate_list": {
+        const debateId = typeof args.debateId === "string" && args.debateId.trim() ? args.debateId.trim() : "";
+        if (debateId) {
+          const debate = ctx.db.getDebate(debateId);
+          if (!debate) return { error: "debate_not_found" };
+          if (debate.projectId !== project.id) return { error: "debate_project_mismatch" };
+          return { debate, messages: ctx.db.listDebateMessages(debate.id) };
+        }
+        return { debates: ctx.db.listDebates(project.id) };
+      }
+      case "bf_skill_list": {
+        const skillDb = ctx.db as unknown as SkillDbShape;
+        if (typeof skillDb.listSkills !== "function") return { error: "skills_unavailable" };
+        const category = typeof args.category === "string" && args.category.trim() ? args.category.trim() : undefined;
+        const enabledOnly = args.enabledOnly === undefined ? true : args.enabledOnly !== false;
+        const skills = skillDb.listSkills({ category, enabledOnly });
+        return {
+          skills: skills.map((s) => ({
+            slug: s.slug,
+            name: s.name,
+            description: ctx.scrubber.scrub(s.description),
+            category: s.category,
+            enabled: s.enabled,
+            source: s.source,
+          })),
+        };
+      }
+      case "bf_skill_read": {
+        const skillDb = ctx.db as unknown as SkillDbShape;
+        if (typeof skillDb.getSkillBySlug !== "function") return { error: "skills_unavailable" };
+        const slug = typeof args.slug === "string" ? args.slug.trim() : "";
+        if (!slug) return { error: "skill_slug_required" };
+        const skill = skillDb.getSkillBySlug(slug);
+        if (!skill) return { error: "skill_not_found" };
+        if (!skill.enabled) return { error: "skill_disabled" };
+        return {
+          skill: {
+            slug: skill.slug,
+            name: skill.name,
+            description: ctx.scrubber.scrub(skill.description),
+            category: skill.category,
+            source: skill.source,
+            contentMd: ctx.scrubber.scrub(skill.contentMd),
+          },
+        };
+      }
+      case "bf_codemode_query": {
+        const code = typeof args.code === "string" ? args.code : "";
+        if (!code.trim()) return { error: "codemode_code_required" };
+        return executeCodeModeQuery(ctx, body, String(args.code ?? ""));
       }
       default:
         return { error: `unknown_mcp_tool:${toolName}` };

@@ -24,6 +24,7 @@ import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, RuntimeSessionHandle } from "../runtimes/types";
 import type { SchedulerService } from "../scheduler/schedulerService";
+import type { SkillForge, SkillMatcher, SkillRegistry } from "../skills";
 import type { AutonomyLoop } from "./autonomyLoop";
 import type { SubagentManager } from "./subagentManager";
 import type { TaskLeaseManager } from "./taskLeaseManager";
@@ -91,6 +92,9 @@ export interface EngineOperations {
   verifier: IndependentVerifier;
   selfMod: SelfModManager;
   previewService: PreviewService;
+  skillRegistry: SkillRegistry;
+  skillMatcher: SkillMatcher;
+  skillForge: SkillForge;
   subagentManager: SubagentManager;
   autonomyLoop: AutonomyLoop;
   metaAgentId: string;

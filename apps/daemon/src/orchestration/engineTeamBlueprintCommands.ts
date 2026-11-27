@@ -304,6 +304,7 @@ function spawnSpecialistFromProfile(params: {
     namespace: `project:${project.slug}`,
     projectRoot: project.rootPath,
     modelLabel: `${route.provider}/${route.model}`,
+    skillsIndex: ctx.skillRegistry.renderSkillsIndex(),
     pluginBlocks: loadActivePluginBlocks(ctx.runtimeCfg.pluginsDir),
   });
 

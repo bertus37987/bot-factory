@@ -5,6 +5,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import type { Server, ServerWebSocket } from "bun";
 import {
   ElementGroundedEditSchema,
+  newId,
   RpcCommandSchema,
   type ProjectRecord,
   type SubscriptionTopic,
@@ -665,6 +666,81 @@ export class DaemonServer {
             forgetReason: f.forgetReason ? this.scrubber.scrub(f.forgetReason) : null,
           }));
           return Response.json({ facts, total: facts.length });
+        }
+
+        if (url.pathname === "/api/skills" && req.method === "GET") {
+          const category = url.searchParams.get("category")?.trim() || undefined;
+          const enabledOnlyRaw = url.searchParams.get("enabledOnly");
+          const enabledOnly = enabledOnlyRaw === "1" || enabledOnlyRaw === "true";
+          const query = url.searchParams.get("query")?.trim() || undefined;
+          const registry = this.engine.getSkillRegistry();
+          const skills = registry.listSkills({ category, enabledOnly, query });
+          const eventsBySkill = Object.fromEntries(skills.map((s) => [s.id, registry.listEvents(s.id, 30)]));
+          return Response.json({
+            skills,
+            eventsBySkill,
+            caps: registry.getCaps(),
+          });
+        }
+
+        if (url.pathname === "/api/skills/scan" && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
+          let body: { contentMd?: unknown; slug?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_skill_scan_body" }, { status: 400 });
+            }
+            body = raw as { contentMd?: unknown; slug?: unknown };
+          } catch {
+            return Response.json({ ok: false, error: "invalid_skill_scan_json" }, { status: 400 });
+          }
+          if (typeof body.contentMd !== "string") {
+            return Response.json({ ok: false, error: "missing_content_md" }, { status: 400 });
+          }
+          const slug = typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : undefined;
+          const scan = this.engine.getSkillRegistry().scanContent(body.contentMd, slug);
+          return Response.json({ ok: true, scan, ...scan });
+        }
+
+        if (url.pathname === "/api/skills/forge" && req.method === "POST") {
+          if (!isJsonContentType(req)) {
+            return Response.json({ ok: false, error: "unsupported_content_type" }, { status: 415 });
+          }
+          let body: { taskId?: unknown; slug?: unknown; autoPromote?: unknown; authorAgentId?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_skill_forge_body" }, { status: 400 });
+            }
+            body = raw as { taskId?: unknown; slug?: unknown; autoPromote?: unknown; authorAgentId?: unknown };
+          } catch {
+            return Response.json({ ok: false, error: "invalid_skill_forge_json" }, { status: 400 });
+          }
+          const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
+          if (!taskId) {
+            return Response.json({ ok: false, error: "missing_task_id" }, { status: 400 });
+          }
+          try {
+            const result = this.engine.executeCommand({
+              commandId: newId("cmd"),
+              type: "skill.forge_from_task",
+              taskId,
+              ...(typeof body.slug === "string" && body.slug.trim() ? { slug: body.slug.trim() } : {}),
+              ...(typeof body.autoPromote === "boolean" ? { autoPromote: body.autoPromote } : {}),
+              ...(typeof body.authorAgentId === "string" && body.authorAgentId.trim()
+                ? { authorAgentId: body.authorAgentId.trim() }
+                : {}),
+            });
+            return Response.json({ ok: true, ...(result as Record<string, unknown>) });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
         }
 
         const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);

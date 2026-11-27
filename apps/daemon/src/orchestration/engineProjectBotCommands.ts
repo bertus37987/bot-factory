@@ -100,6 +100,7 @@ export function handleProjectCreate(ctx: EngineOperations, cmd: Extract<RpcComma
       namespace: `project:${slug}`,
       projectRoot: provisioned.rootPath,
       modelLabel: `${pmRoute.provider}/${pmRoute.model}`,
+      skillsIndex: ctx.skillRegistry.renderSkillsIndex(),
       pluginBlocks: loadActivePluginBlocks(ctx.runtimeCfg.pluginsDir),
     });
 
@@ -267,6 +268,7 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       namespace: `project:${project.slug}`,
       projectRoot: project.rootPath,
       modelLabel: `${route.provider}/${route.model}`,
+      skillsIndex: ctx.skillRegistry.renderSkillsIndex(),
       pluginBlocks: loadActivePluginBlocks(ctx.runtimeCfg.pluginsDir),
     });
 
