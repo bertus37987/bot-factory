@@ -38,10 +38,6 @@ def assert_topology_b_glass_restraint(page, context_label: str) -> None:
             return out;
         }"""
     )
-    if len(glass_els) == 0:
-        raise AssertionError(
-            f"Expected active Leica Glass backdrop-filter layers in {context_label}, got 0"
-        )
     if len(glass_els) > 3:
         raise AssertionError(
             f"Topology B glass restraint violated in {context_label}: expected <= 3 backdrop-filter elements, got {len(glass_els)}: {glass_els}"
@@ -418,17 +414,17 @@ def main() -> int:
         expect(page.locator(".auth-gate-backdrop")).to_have_count(0)
         expect(page.locator(".ws-banner")).to_have_count(0)
 
-        # 1b. Vanta Obsidian (#080b0f / #000000) -> Light Alabaster (#f7fafd / #ffffff) -> Vanta round-trip
+        # 1b. Vanta Monochrome (#09090b) -> Pure White Light (#ffffff) -> Vanta round-trip
         html_el = page.locator("html")
         backdrop_el = page.get_by_test_id("wallpaper-backdrop")
         chat_root_el = page.locator(".chat-root")
         expect(html_el).to_have_attribute("data-theme", "vanta")
         vanta_obsidian_bg = chat_root_el.evaluate("el => getComputedStyle(el).backgroundColor")
         vanta_black_bg = backdrop_el.evaluate("el => getComputedStyle(el).backgroundColor")
-        if vanta_obsidian_bg != "rgb(8, 11, 15)":
-            raise AssertionError(f"Expected Vanta Obsidian plate rgb(8, 11, 15), got {vanta_obsidian_bg}")
-        if vanta_black_bg != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected Vanta Black backdrop rgb(0, 0, 0), got {vanta_black_bg}")
+        if vanta_obsidian_bg != "rgb(9, 9, 11)":
+            raise AssertionError(f"Expected Vanta dark canvas rgb(9, 9, 11), got {vanta_obsidian_bg}")
+        if vanta_black_bg != "rgb(9, 9, 11)":
+            raise AssertionError(f"Expected Vanta dark backdrop rgb(9, 9, 11), got {vanta_black_bg}")
         assert_zero_purple_neon(page)
         assert_topology_b_glass_restraint(page, "Main Studio (vanta)")
 
@@ -440,8 +436,8 @@ def main() -> int:
         light_elevated_token = page.evaluate(
             "() => getComputedStyle(document.documentElement).getPropertyValue('--bg-elevated').trim().toLowerCase()"
         )
-        if light_alabaster_bg != "rgb(247, 250, 253)":
-            raise AssertionError(f"Expected Light Alabaster canvas rgb(247, 250, 253), got {light_alabaster_bg}")
+        if light_alabaster_bg != "rgb(255, 255, 255)":
+            raise AssertionError(f"Expected Light canvas rgb(255, 255, 255), got {light_alabaster_bg}")
         if light_elevated_token != "#ffffff":
             raise AssertionError(f"Expected Light elevated token #ffffff, got {light_elevated_token}")
         assert_zero_purple_neon(page)
@@ -450,8 +446,8 @@ def main() -> int:
         expect(html_el).to_have_attribute("data-theme", "vanta")
         restored_bg = chat_root_el.evaluate("el => getComputedStyle(el).backgroundColor")
         restored_black = backdrop_el.evaluate("el => getComputedStyle(el).backgroundColor")
-        if restored_bg != "rgb(8, 11, 15)" or restored_black != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected restored Vanta theme (#080b0f/#000000), got {restored_bg}/{restored_black}")
+        if restored_bg != "rgb(9, 9, 11)" or restored_black != "rgb(9, 9, 11)":
+            raise AssertionError(f"Expected restored Vanta theme (#09090b/#09090b), got {restored_bg}/{restored_black}")
 
         # 1c. BotSeal SVGs (>=24px floor) + zero broken images
         assert_seals_and_images_healthy(page, require_seal=True)
@@ -549,11 +545,11 @@ def main() -> int:
         expect(assistant_row.locator(".bf-seal .bf-seal-ring")).to_have_css("animation-name", "none")
         assert_seals_and_images_healthy(page, require_seal=True)
         expect(assistant_turn).to_have_css("background-color", "rgba(0, 0, 0, 0)")
-        expect(assistant_turn).to_have_css("border-left-color", "rgb(8, 71, 196)")
+        expect(assistant_turn).to_have_css("border-left-color", "rgb(255, 255, 255)")
         capture_studio(page, "main-agent-vanta")
         theme_toggle_btn.click()
         expect(assistant_turn).to_have_css("background-color", "rgba(0, 0, 0, 0)")
-        expect(assistant_turn).to_have_css("border-left-color", "rgb(8, 71, 196)")
+        expect(assistant_turn).to_have_css("border-left-color", "rgb(9, 9, 11)")
         capture_studio(page, "main-agent-light")
         theme_toggle_btn.click()
 

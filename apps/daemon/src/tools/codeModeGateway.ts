@@ -2,7 +2,7 @@ import { CodeMode, Tool } from "@opencode/codemode";
 import { Effect } from "effect";
 import type { EngineOperations } from "../orchestration/engineContext";
 import { handleMcpToolCall } from "../orchestration/engineMcpTools";
-import { toolRegistry } from "./toolRegistry";
+import { getToolRegistryForScope, type ToolRegistry } from "./toolRegistry";
 
 export const CODEMODE_HARD_LIMITS = {
   timeoutMs: 5000,
@@ -20,8 +20,28 @@ export interface CodeModeLimits {
 }
 
 export interface CodeModeBody {
-  projectId: string;
+  projectId: string | null;
   agentId: string;
+}
+
+interface ProfileLookupDb {
+  getBotProfile?: (id: string) => { allowedTools?: string[] } | null;
+}
+
+interface TraceServiceLike {
+  withSpan?: <T>(
+    opts: {
+      projectId?: string | null;
+      agentId?: string | null;
+      sessionId?: string | null;
+      profileId?: string | null;
+      engagementId?: string | null;
+      name: string;
+      kind?: string;
+      attributes?: Record<string, unknown>;
+    },
+    fn: () => Promise<T> | T,
+  ) => Promise<T>;
 }
 
 export interface CodeModeQueryResult {
@@ -67,8 +87,8 @@ function scrubError(ctx: EngineOperations, err: unknown): string {
   return ctx.scrubber.scrub(err instanceof Error ? err.message : String(err));
 }
 
-function toolInputSchema(name: string): Record<string, unknown> {
-  return (toolRegistry.getEntry(name)?.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>;
+function toolInputSchema(registry: ToolRegistry, name: string): Record<string, unknown> {
+  return (registry.getEntry(name)?.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>;
 }
 
 /**
@@ -79,16 +99,18 @@ function buildTools(
   ctx: EngineOperations,
   body: CodeModeBody,
   limits: Required<CodeModeLimits>,
+  registry: ToolRegistry,
+  allowedTools?: string[],
 ): Record<string, Tool.Tool<never>> {
   let calls = 0;
   let totalBytes = 0;
   const tools: Record<string, Tool.Tool<never>> = {};
-  for (const entry of toolRegistry.listReadOnly()) {
+  for (const entry of registry.listReadOnly(allowedTools)) {
     const toolName = entry.name;
     tools[toolName] = Tool.make({
       description: entry.description,
       // biome-ignore lint/suspicious/noExplicitAny: render-only JSON Schema document
-      input: toolInputSchema(toolName) as any,
+      input: toolInputSchema(registry, toolName) as any,
       output: { type: "object", additionalProperties: true },
       execute: (input: unknown) =>
         Effect.gen(function* () {
@@ -134,40 +156,77 @@ export async function executeCodeModeQuery(
     return { ok: false, error: { kind: "ParseError", message: "code_required" }, toolCalls: [] };
   }
   const limits = clampCodeModeLimits(limitsOverride);
-  try {
-    const tools = buildTools(ctx, body, limits);
-    const res = await Effect.runPromise(CodeMode.execute({ tools, code, limits }));
-    const logs = (res.logs ?? []).map((l) => ctx.scrubber.scrub(l));
-    const toolCalls = res.toolCalls.map((c) => ({ name: c.name }));
-    if (res.ok === false) {
+  const agent = ctx.db.getAgent(body.agentId);
+  const scope = agent?.scope ?? "peer";
+  const profileDb = ctx.db as unknown as ProfileLookupDb;
+  const profile =
+    agent?.profileId && typeof profileDb.getBotProfile === "function"
+      ? profileDb.getBotProfile(agent.profileId)
+      : null;
+  const allowedTools =
+    profile && Array.isArray(profile.allowedTools) && profile.allowedTools.length > 0
+      ? profile.allowedTools
+      : undefined;
+  const scopedRegistry = getToolRegistryForScope(scope);
+
+  const run = async (): Promise<CodeModeQueryResult> => {
+    try {
+      const tools = buildTools(ctx, body, limits, scopedRegistry, allowedTools);
+      const res = await Effect.runPromise(CodeMode.execute({ tools, code, limits }));
+      const logs = (res.logs ?? []).map((l) => ctx.scrubber.scrub(l));
+      const toolCalls = res.toolCalls.map((c) => ({ name: c.name }));
+      if (res.ok === false) {
+        return {
+          ok: false,
+          error: deepScrub(ctx, res.error),
+          logs,
+          ...(res.truncated ? { truncated: true } : {}),
+          toolCalls,
+        };
+      }
+      let value = deepScrub(ctx, res.value);
+      let truncated = res.truncated === true;
+      const serialized = JSON.stringify(value) ?? "null";
+      if (byteLength(serialized) > limits.maxOutputBytes) {
+        value = `${serialized.slice(0, limits.maxOutputBytes >> 1)}…[truncated]`;
+        truncated = true;
+      }
       return {
-        ok: false,
-        error: deepScrub(ctx, res.error),
+        ok: true,
+        value,
         logs,
-        ...(res.truncated ? { truncated: true } : {}),
+        ...(res.warnings ? { warnings: res.warnings.map((w) => deepScrub(ctx, w)) } : {}),
+        ...(truncated ? { truncated: true } : {}),
         toolCalls,
       };
+    } catch (err) {
+      return {
+        ok: false,
+        error: { kind: "ExecutionFailure", message: scrubError(ctx, err) },
+        toolCalls: [],
+      };
     }
-    let value = deepScrub(ctx, res.value);
-    let truncated = res.truncated === true;
-    const serialized = JSON.stringify(value) ?? "null";
-    if (byteLength(serialized) > limits.maxOutputBytes) {
-      value = `${serialized.slice(0, limits.maxOutputBytes >> 1)}…[truncated]`;
-      truncated = true;
-    }
-    return {
-      ok: true,
-      value,
-      logs,
-      ...(res.warnings ? { warnings: res.warnings.map((w) => deepScrub(ctx, w)) } : {}),
-      ...(truncated ? { truncated: true } : {}),
-      toolCalls,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: { kind: "ExecutionFailure", message: scrubError(ctx, err) },
-      toolCalls: [],
-    };
+  };
+
+  const traceService = (ctx as unknown as { traceService?: TraceServiceLike }).traceService;
+  if (traceService && typeof traceService.withSpan === "function") {
+    return await traceService.withSpan(
+      {
+        projectId: body.projectId ?? agent?.projectId ?? null,
+        agentId: body.agentId,
+        sessionId: agent?.activeSessionId ?? null,
+        profileId: agent?.profileId ?? null,
+        engagementId: agent?.engagementId ?? null,
+        name: "codemode.query",
+        kind: "tool",
+        attributes: {
+          scope,
+          maxToolCalls: limits.maxToolCalls,
+          timeoutMs: limits.timeoutMs,
+        },
+      },
+      () => run(),
+    );
   }
+  return await run();
 }

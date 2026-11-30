@@ -1,8 +1,15 @@
-import type { AgentRecord, ProjectRecord, TaskRecord, TeamGoalRecord, VerificationReportRecord } from "@bot-factory/shared";
+import type {
+  AgentRecord,
+  ProjectEngagementRecord,
+  ProjectRecord,
+  TaskRecord,
+  TeamGoalRecord,
+  VerificationReportRecord,
+} from "@bot-factory/shared";
 
 export type TodoViewMode = "all" | "by_bot" | "by_status";
 export type TodoFilterMode = "all" | "active" | "review" | "done";
-export type PendingTaskOp = "dispatch" | "verify" | "merge";
+export type PendingTaskOp = "dispatch" | "verify" | "merge" | "triage";
 
 export interface TodoCreateInput {
   title: string;
@@ -10,6 +17,7 @@ export interface TodoCreateInput {
   priority: number;
   dependsOn: string[];
   assignedAgentId?: string;
+  engagementId?: string;
 }
 
 export interface TodoBoardViewProps {
@@ -18,11 +26,19 @@ export interface TodoBoardViewProps {
   agents: AgentRecord[];
   goals: TeamGoalRecord[];
   verifications: VerificationReportRecord[];
+  activeEngagementId?: string | null;
+  activeEngagement?: ProjectEngagementRecord | null;
   busyAction?: boolean;
   onCreateTask: (input: TodoCreateInput) => Promise<void>;
   onDispatchTask: (taskId: string, agentId?: string) => Promise<void>;
   onVerifyTask: (taskId: string) => Promise<void>;
   onMergeTask: (taskId: string) => Promise<void>;
+  onTriageTask?: (
+    taskId: string,
+    decision: "approved" | "rejected",
+    assignAgentId?: string,
+    triageNote?: string,
+  ) => Promise<void>;
   onSelectBot?: (agentId: string) => void;
   onOpenBrowserItem?: (
     projectId: string,

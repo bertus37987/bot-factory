@@ -547,6 +547,8 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
       projectId: projA.id,
       agentId: peer1.id,
       sessionId: peer1.activeSessionId,
+      scope: "peer",
+      engagementId: null,
     });
 
     // Attempting to spoof projectId or agentId returns 403 mcp_scope_forbidden
@@ -1148,12 +1150,12 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
       const firstRec = migrated.recoverAfterRestart();
       expect(firstRec.retiredEffects).toBeGreaterThanOrEqual(0);
 
-      expect(CURRENT_SCHEMA_VERSION).toBe(6);
+      expect(CURRENT_SCHEMA_VERSION).toBe(7);
       const postMeta = migrated.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
       expect(postMeta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
-      expect(postMeta.schema_version).toBe(6);
+      expect(postMeta.schema_version).toBe(7);
 
       const tables = new Set(
         (migrated.db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
@@ -1394,7 +1396,7 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
         schema_version: number;
       };
       expect(postMeta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
-      expect(postMeta.schema_version).toBe(6);
+      expect(postMeta.schema_version).toBe(7);
 
       const tables = new Set(
         (migrated.db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(

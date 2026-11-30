@@ -75,6 +75,7 @@ export function handleProjectCreate(ctx: EngineOperations, cmd: Extract<RpcComma
     });
 
     const projectId = newId("prj");
+    const primaryEngagementId = newId("eng");
     const pmId = newId("bot");
     const pmSessionId = newId("ses");
     const pmRoute = ctx.router.resolveIntent("project_manager");
@@ -119,6 +120,7 @@ export function handleProjectCreate(ctx: EngineOperations, cmd: Extract<RpcComma
       pid: null,
       activeSessionId: pmSessionId,
       lastSummary: `Project workspace ready at ${provisioned.rootPath}`,
+      engagementId: primaryEngagementId,
       updatedAt: now,
     };
 
@@ -135,6 +137,7 @@ export function handleProjectCreate(ctx: EngineOperations, cmd: Extract<RpcComma
       worktreeBranch: null,
       handoffPath: null,
       retryCount: 0,
+      engagementId: primaryEngagementId,
       createdAt: now,
       updatedAt: now,
     };
@@ -144,6 +147,19 @@ export function handleProjectCreate(ctx: EngineOperations, cmd: Extract<RpcComma
       applyProjections: () => {
         ctx.db.insertProject(project);
         ctx.db.upsertAgent(pmAgent);
+        ctx.db.upsertProjectEngagement({
+          id: primaryEngagementId,
+          projectId,
+          crewId: null,
+          name: "Primary Team",
+          role: "primary",
+          leadAgentId: pmId,
+          status: "active",
+          worktreePrefix: null,
+          allowPeerDirectComplete: false,
+          createdAt: now,
+          updatedAt: now,
+        });
         ctx.db.createSession({
           id: pmSessionId,
           agentId: pmId,
@@ -210,8 +226,20 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
     if (cmd.scope === "sidekick") {
       throw new Error("sidekick_must_use_subagent_manager");
     }
-    if (cmd.scope === "project" && existingAgents.some((a) => a.scope === "project" && a.status !== "stopped")) {
-      throw new Error("duplicate_project_agent");
+    if (cmd.scope === "project") {
+      const hasDuplicatePm = cmd.engagementId
+        ? existingAgents.some(
+            (a) => a.scope === "project" && a.engagementId === cmd.engagementId && a.status !== "stopped",
+          )
+        : existingAgents.some((a) => a.scope === "project" && a.status !== "stopped");
+      if (hasDuplicatePm) {
+        throw new Error("duplicate_project_agent");
+      }
+    }
+
+    const profile = cmd.profileId ? ctx.db.getBotProfile(cmd.profileId) : null;
+    if (cmd.profileId && !profile) {
+      throw new Error(`bot_profile_not_found:${cmd.profileId}`);
     }
 
     const existingPeers = existingAgents.filter((a) => a.scope === "peer" && a.status !== "stopped");
@@ -226,10 +254,12 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       uniqueBotName = `${cmd.name}-${nameSuffix++}`;
     }
 
-    const intent = cmd.scope === "verifier" ? "verifier_default" : "coding_parallel";
+    const intent = cmd.scope === "verifier" ? "verifier_default" : cmd.scope === "project" ? "project_manager" : "coding_parallel";
+    const resolvedProvider = cmd.provider ?? profile?.defaultProvider ?? undefined;
+    const resolvedModel = cmd.model ?? profile?.defaultModel ?? undefined;
     const route =
-      cmd.provider && cmd.model
-        ? ctx.router.resolveTarget({ provider: cmd.provider, model: cmd.model })
+      resolvedProvider && resolvedModel
+        ? ctx.router.resolveTarget({ provider: resolvedProvider, model: resolvedModel })
         : ctx.router.resolveIntent(intent, { projectOverrides: project.routingOverrides });
 
     const agentId = newId("bot");
@@ -253,6 +283,9 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
     }
 
     const pm =
+      (cmd.engagementId
+        ? existingAgents.find((a) => a.scope === "project" && a.engagementId === cmd.engagementId && a.status !== "stopped")
+        : undefined) ??
       existingAgents.find((a) => a.scope === "project" && a.status !== "stopped") ??
       existingAgents.find((a) => a.scope === "project");
     let parentAgentId: string | null = pm?.id ?? null;
@@ -260,22 +293,25 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       parentAgentId = ctx.metaAgentId;
     }
 
-    const { systemPrompt, hash } = ctx.memory.buildFrozenSystemPrompt({
-      identity: `You are autonomous ${cmd.scope} bot '${uniqueBotName}' working on project '${project.name}'.`,
-      toolsBrief: "Work cleanly inside your isolated Git worktree, produce concise handoffs, and avoid unrelated changes.",
-      projectContext: `Project: ${project.name} (${project.slug})`,
+    const effectiveEngagementId = cmd.engagementId ?? (cmd.scope !== "project" ? pm?.engagementId : undefined) ?? null;
+
+    const { systemPrompt, hash } = ctx.buildAgentSystemPrompt({
+      scope: cmd.scope,
+      name: uniqueBotName,
+      projectId: project.id,
       worktreePath,
-      namespace: `project:${project.slug}`,
-      projectRoot: project.rootPath,
-      modelLabel: `${route.provider}/${route.model}`,
-      skillsIndex: ctx.skillRegistry.renderSkillsIndex(),
-      pluginBlocks: loadActivePluginBlocks(ctx.runtimeCfg.pluginsDir),
+      provider: route.provider,
+      model: route.model,
+      profileId: profile?.id ?? null,
+      engagementId: effectiveEngagementId,
     });
 
-    if (cmd.autonomyLevel || cmd.reasoningEffort) {
+    const effectiveAutonomy = cmd.autonomyLevel ?? profile?.autonomyLevel;
+    const effectiveReasoning = cmd.reasoningEffort ?? profile?.reasoningEffort;
+    if (effectiveAutonomy || effectiveReasoning) {
       ctx.agentTurnPrefs.set(agentId, {
-        autonomyLevel: cmd.autonomyLevel,
-        reasoningEffort: cmd.reasoningEffort,
+        autonomyLevel: effectiveAutonomy,
+        reasoningEffort: effectiveReasoning,
       });
     }
 
@@ -294,8 +330,10 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       pid: null,
       activeSessionId: sessionId,
       lastSummary: `Worktree ready (${worktreeBranch})`,
-      autonomyLevel: cmd.autonomyLevel,
-      reasoningEffort: cmd.reasoningEffort,
+      ...(effectiveAutonomy ? { autonomyLevel: effectiveAutonomy } : {}),
+      ...(effectiveReasoning ? { reasoningEffort: effectiveReasoning } : {}),
+      ...(profile ? { profileId: profile.id, sealOrder: profile.sealOrder, sealSvgPath: profile.sealSvgPath ?? null } : {}),
+      ...(effectiveEngagementId ? { engagementId: effectiveEngagementId } : {}),
       updatedAt: now,
     };
 

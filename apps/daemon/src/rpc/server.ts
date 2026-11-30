@@ -604,38 +604,52 @@ export class DaemonServer {
             return Response.json({ error: "invalid_mcp_json" }, { status: 400 });
           }
 
-          let projectId: string;
-          let agentId: string;
-          let scoped: boolean;
-          if (bound) {
-            if (
-              (body.projectId !== undefined && typeof body.projectId !== "string") ||
-              (body.agentId !== undefined && typeof body.agentId !== "string")
-            ) {
-              return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
-            }
-            if (typeof body.projectId === "string" && body.projectId !== "" && body.projectId !== bound.projectId) {
-              return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
-            }
-            if (typeof body.agentId === "string" && body.agentId !== "" && body.agentId !== bound.agentId) {
-              return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
-            }
-            projectId = bound.projectId;
-            agentId = bound.agentId;
-            scoped = true;
-          } else {
-            if (typeof body.projectId !== "string" || typeof body.agentId !== "string") {
-              return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
-            }
-            projectId = body.projectId;
-            agentId = body.agentId;
-            scoped = false;
-          }
-
           const args =
             body.args && typeof body.args === "object" && !Array.isArray(body.args)
               ? (body.args as Record<string, unknown>)
               : undefined;
+
+          let projectId: string | null;
+          let agentId: string;
+          let scoped: boolean;
+          if (bound) {
+            if (
+              (body.projectId !== undefined && body.projectId !== null && typeof body.projectId !== "string") ||
+              (body.agentId !== undefined && typeof body.agentId !== "string")
+            ) {
+              return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
+            }
+            if (bound.scope !== "global") {
+              if (typeof body.projectId === "string" && body.projectId !== "" && body.projectId !== bound.projectId) {
+                return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
+              }
+            }
+            if (typeof body.agentId === "string" && body.agentId !== "" && body.agentId !== bound.agentId) {
+              return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
+            }
+            if (bound.scope === "global") {
+              const bodyPid = typeof body.projectId === "string" && body.projectId.trim() ? body.projectId.trim() : null;
+              const argPid = typeof args?.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+              projectId = bodyPid ?? argPid ?? bound.projectId ?? "";
+            } else {
+              projectId = bound.projectId;
+            }
+            agentId = bound.agentId;
+            scoped = true;
+          } else {
+            if (
+              (body.projectId !== undefined && body.projectId !== null && typeof body.projectId !== "string") ||
+              typeof body.agentId !== "string"
+            ) {
+              return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
+            }
+            const bodyPid = typeof body.projectId === "string" ? body.projectId : null;
+            const argPid = typeof args?.projectId === "string" ? args.projectId : "";
+            projectId = bodyPid ?? argPid;
+            agentId = body.agentId;
+            scoped = false;
+          }
+
           try {
             const result = await this.engine.handleMcpToolCall(toolName, {
               projectId,
@@ -972,6 +986,111 @@ export class DaemonServer {
               { status: 400 },
             );
           }
+        }
+
+        if (url.pathname === "/api/profiles" && req.method === "GET") {
+          const botMemory = this.engine.getBotMemoryService();
+          const profiles = this.db.listBotProfiles().map((p) => ({
+            ...p,
+            memoryFilePath: botMemory.getMemoryPath(p.id),
+          }));
+          return Response.json({ ok: true, profiles });
+        }
+
+        const profileMemoryMatch = /^\/api\/profiles\/([^/]+)\/memory$/.exec(url.pathname);
+        if (profileMemoryMatch && req.method === "GET") {
+          const profileId = safeDecodeParam(expectDefined(profileMemoryMatch[1]));
+          if (!profileId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          const profile = this.db.getBotProfile(profileId);
+          if (!profile) {
+            return Response.json({ ok: false, error: "bot_profile_not_found" }, { status: 404 });
+          }
+          const botMemory = this.engine.getBotMemoryService();
+          const path = botMemory.getMemoryPath(profileId);
+          const content = botMemory.readMemoryMd(profileId);
+          const facts = this.db.listLiveMemoryFacts(`bot:${profileId}`, { limit: 100 }).map((f) => ({
+            ...f,
+            factText: this.scrubber.scrub(f.factText),
+          }));
+          return Response.json({ ok: true, profileId, path, content, facts });
+        }
+
+        const profileMetricsMatch = /^\/api\/profiles\/([^/]+)\/metrics$/.exec(url.pathname);
+        if (profileMetricsMatch && req.method === "GET") {
+          const profileId = safeDecodeParam(expectDefined(profileMetricsMatch[1]));
+          if (!profileId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          const profile = this.db.getBotProfile(profileId);
+          if (!profile) {
+            return Response.json({ ok: false, error: "bot_profile_not_found" }, { status: 404 });
+          }
+          const sinceRaw = url.searchParams.get("sinceTs");
+          const sinceNum = sinceRaw !== null ? Number(sinceRaw) : Number.NaN;
+          const sinceTs = Number.isFinite(sinceNum) && sinceNum >= 0 ? Math.trunc(sinceNum) : undefined;
+          const metrics = this.engine.getTraceService().getProfileMetrics(profileId, sinceTs);
+          return Response.json({ ok: true, profileId, metrics });
+        }
+
+        const profileEvolutionMatch = /^\/api\/profiles\/([^/]+)\/evolution$/.exec(url.pathname);
+        if (profileEvolutionMatch && req.method === "GET") {
+          const profileId = safeDecodeParam(expectDefined(profileEvolutionMatch[1]));
+          if (!profileId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          const profile = this.db.getBotProfile(profileId);
+          if (!profile) {
+            return Response.json({ ok: false, error: "bot_profile_not_found" }, { status: 404 });
+          }
+          const rawLimit = Number(url.searchParams.get("limit") ?? 50);
+          const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.trunc(rawLimit))) : 50;
+          const evolutions = this.db.listBotEvolutions(profileId, limit);
+          const feedback = this.db.listBotFeedback(profileId, limit);
+          return Response.json({ ok: true, profileId, evolutions, feedback });
+        }
+
+        if (url.pathname === "/api/crews" && req.method === "GET") {
+          const projectId = url.searchParams.get("projectId")?.trim() || undefined;
+          if (projectId && !this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const crews = this.db.listCrews(projectId);
+          return Response.json({ ok: true, crews });
+        }
+
+        const projectEngagementsMatch = /^\/api\/projects\/([^/]+)\/engagements$/.exec(url.pathname);
+        if (projectEngagementsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(expectDefined(projectEngagementsMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const engagements = this.db.listProjectEngagements(projectId);
+          return Response.json({ ok: true, projectId, engagements });
+        }
+
+        const projectAuditsMatch = /^\/api\/projects\/([^/]+)\/audits$/.exec(url.pathname);
+        if (projectAuditsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(expectDefined(projectAuditsMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const audits = this.db.listCrossTeamAudits(projectId);
+          return Response.json({ ok: true, projectId, audits });
+        }
+
+        if (url.pathname === "/api/traces" && req.method === "GET") {
+          const projectId = url.searchParams.get("projectId")?.trim() || undefined;
+          const profileId = url.searchParams.get("profileId")?.trim() || undefined;
+          const rawLimit = Number(url.searchParams.get("limit") ?? 50);
+          const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.trunc(rawLimit))) : 50;
+          const traces = this.engine.getTraceService().listTraces({ projectId, profileId, limit });
+          return Response.json({ ok: true, traces });
+        }
+
+        const traceSpansMatch = /^\/api\/traces\/([^/]+)$/.exec(url.pathname);
+        if (traceSpansMatch && req.method === "GET") {
+          const traceId = safeDecodeParam(expectDefined(traceSpansMatch[1]));
+          if (!traceId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          const spans = this.engine.getTraceService().getTraceSpans(traceId);
+          return Response.json({ ok: true, traceId, spans });
         }
 
         const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);

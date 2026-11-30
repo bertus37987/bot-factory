@@ -62,16 +62,29 @@ export class SkillMatcher {
     taskSpec?: string;
     maxSkills?: number;
     maxCharsPerSkill?: number;
+    profileId?: string;
   }): SkillMatchResult {
     const limit = Math.max(1, Math.min(3, Math.trunc(input.maxSkills ?? 3)));
     const maxCharsPerSkill = Math.max(256, Math.trunc(input.maxCharsPerSkill ?? 4000));
     const querySource = [input.userText, input.taskSpec ?? ""].filter(Boolean).join("\n").trim();
-    if (!querySource) {
+
+    const boundRank = new Map<string, number>();
+    if (input.profileId?.trim()) {
+      const boundIds = this.db.listProfileSkillIds(input.profileId.trim());
+      for (let i = 0; i < boundIds.length; i += 1) {
+        const id = boundIds[i];
+        if (id && !boundRank.has(id)) boundRank.set(id, i);
+      }
+    }
+
+    if (!querySource && boundRank.size === 0) {
       return { matched: [], contextBlock: "" };
     }
 
-    const queryTokens = tokenize(querySource);
-    const ftsCandidates = this.db.searchSkillsFts(querySource.slice(0, 400), 15).filter((s) => s.enabled);
+    const queryTokens = querySource ? tokenize(querySource) : new Set<string>();
+    const ftsCandidates = querySource
+      ? this.db.searchSkillsFts(querySource.slice(0, 400), 15).filter((s) => s.enabled)
+      : [];
     const allEnabled = this.db.listSkills({ enabledOnly: true });
 
     const ftsSet = new Set(ftsCandidates.map((s) => s.id));
@@ -95,17 +108,23 @@ export class SkillMatcher {
         else if (bodyTokens.has(tok)) overlap += 1;
       }
 
-      const explicitMention = lowerQuery.includes(skill.slug.toLowerCase()) ? 8 : 0;
+      const explicitMention =
+        lowerQuery.length > 0 && lowerQuery.includes(skill.slug.toLowerCase()) ? 8 : 0;
       const ftsBonus = ftsSet.has(skill.id) ? 2 : 0;
-      const total = overlap + explicitMention + ftsBonus;
+      const isBound = boundRank.has(skill.id) || boundRank.has(skill.slug);
+      const boundBonus = isBound ? 5 : 0;
+      const total = overlap + explicitMention + ftsBonus + boundBonus;
 
-      if (overlap > 0 || explicitMention > 0 || ftsBonus > 0) {
+      if (overlap > 0 || explicitMention > 0 || ftsBonus > 0 || isBound) {
         scored.push({ skill, score: total });
       }
     }
 
     scored.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
+      const rankA = boundRank.get(a.skill.id) ?? boundRank.get(a.skill.slug) ?? Number.MAX_SAFE_INTEGER;
+      const rankB = boundRank.get(b.skill.id) ?? boundRank.get(b.skill.slug) ?? Number.MAX_SAFE_INTEGER;
+      if (rankA !== rankB) return rankA - rankB;
       return a.skill.slug.localeCompare(b.skill.slug);
     });
 

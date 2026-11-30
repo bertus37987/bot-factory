@@ -452,12 +452,28 @@ export class SkillRegistry {
 
   /**
    * Render a deterministic sorted skills index strictly bounded by SkillIndexCaps.
+   * When `profileId` is supplied, bound skills are prioritized first by binding order.
    */
-  public renderSkillsIndex(): string {
+  public renderSkillsIndex(opts?: { profileId?: string }): string {
     const caps = this.getCaps();
+    const boundRank = new Map<string, number>();
+    if (opts?.profileId?.trim()) {
+      const boundIds = this.db.listProfileSkillIds(opts.profileId.trim());
+      for (let i = 0; i < boundIds.length; i += 1) {
+        const id = boundIds[i];
+        if (id && !boundRank.has(id)) boundRank.set(id, i);
+      }
+    }
     const enabledSkills = this.db
       .listSkills({ enabledOnly: true })
-      .sort((a, b) => a.slug.localeCompare(b.slug));
+      .sort((a, b) => {
+        if (boundRank.size > 0) {
+          const rankA = boundRank.get(a.id) ?? boundRank.get(a.slug) ?? Number.MAX_SAFE_INTEGER;
+          const rankB = boundRank.get(b.id) ?? boundRank.get(b.slug) ?? Number.MAX_SAFE_INTEGER;
+          if (rankA !== rankB) return rankA - rankB;
+        }
+        return a.slug.localeCompare(b.slug);
+      });
     if (enabledSkills.length === 0) return "";
 
     const lines: string[] = [];

@@ -237,6 +237,94 @@ export function handleBotUpdateModel(ctx: EngineOperations, cmd: Extract<RpcComm
   return committed;
 }
 
+export function handleBotNewContext(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "bot.new_context" }>) {
+  const agent = ctx.db.getAgent(cmd.agentId);
+  if (!agent) {
+    throw new Error(`Agent not found: ${cmd.agentId}`);
+  }
+
+  const prevSessionId = agent.activeSessionId;
+  const prevSession = prevSessionId ? ctx.db.getSession(prevSessionId) : null;
+  const nextGen = (prevSession?.generation ?? 0) + 1;
+  const newSessionId = newId("ses");
+  const now = Date.now();
+
+  // Bump control gen so any in-flight turn on the old session aborts cleanly
+  ctx.agentControlGen.set(agent.id, (ctx.agentControlGen.get(agent.id) ?? 0) + 1);
+
+  const rebuilt = ctx.buildAgentSystemPrompt(agent);
+  const cleanReason = cmd.reason?.trim() ? ctx.scrubber.scrub(cmd.reason.trim()) : null;
+  const nextSummary =
+    cmd.preserveSummary && agent.lastSummary
+      ? agent.lastSummary
+      : cleanReason
+        ? `Fresh context: ${cleanReason.slice(0, 70)}`
+        : "Fresh context started (memory preserved)";
+
+  const resetPayload = {
+    agentId: agent.id,
+    previousSessionId: prevSessionId,
+    sessionId: newSessionId,
+    generation: nextGen,
+    systemPromptHash: rebuilt.hash,
+    reason: cleanReason,
+    resetAt: now,
+  };
+
+  const boardEvt = agent.projectId
+    ? {
+        topic: `project:${agent.projectId}:board` as SubscriptionTopic,
+        eventType: "board.updated",
+        payload: null as unknown,
+      }
+    : null;
+  const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
+
+  const prevAgentSnapshot: AgentRecord = { ...agent };
+
+  const committed = ctx.core.commitCommand(cmd.commandId, cmd.type, () => ({
+    result: resetPayload,
+    applyProjections: () => {
+      ctx.db.createSession({
+        id: newSessionId,
+        agentId: agent.id,
+        parentSessionId: prevSessionId,
+        systemPrompt: rebuilt.systemPrompt,
+        systemPromptHash: rebuilt.hash,
+        generation: nextGen,
+        tokenIn: 0,
+        tokenOut: 0,
+        status: "active",
+        createdAt: now,
+        updatedAt: now,
+      });
+      ctx.db.upsertAgent({
+        ...agent,
+        activeSessionId: newSessionId,
+        status: agent.status === "stopped" ? "stopped" : "idle",
+        pid: null,
+        lastSummary: nextSummary,
+        updatedAt: now,
+      });
+      if (boardEvt && agent.projectId) {
+        boardEvt.payload = ctx.getProjectBoardSnapshot(agent.projectId);
+      }
+      statusEvt.payload = ctx.getQuietStatusProjection();
+    },
+    events: [
+      { topic: `bot:${agent.id}:timeline`, eventType: "bot.context_reset", payload: resetPayload },
+      { topic: "global:status", eventType: "bot.context_reset", payload: resetPayload },
+      ...(boardEvt ? [boardEvt] : []),
+      statusEvt,
+    ],
+    effects: [],
+  }));
+
+  void ctx.abortAndCloseAgentSession(prevAgentSnapshot, "hard_stop").catch(() => {});
+
+  return committed;
+}
+
 export function handleBotMessage(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "bot.message" }>) {
   const project = ctx.db.getProject(cmd.projectId);
   if (!project) throw new Error(`Project not found: ${cmd.projectId}`);

@@ -28,6 +28,7 @@ export interface GoalContext {
   taskIds: string[];
   reported: boolean;
   crewId?: string | null;
+  engagementId?: string | null;
   lane?: "quick" | "crew";
   scheduleId?: string | null;
   budgetUsd?: number | null;
@@ -45,6 +46,7 @@ export interface AutonomyLoopCallbacks {
     projectId: string;
     name: string;
     taskId?: string;
+    engagementId?: string;
     autonomyLevel?: AutonomyLevel;
     reasoningEffort?: ReasoningEffort;
   }) => AgentRecord;
@@ -72,6 +74,12 @@ export interface AutonomyLoopCallbacks {
     verifiedTaskIds: string[];
     blockedReasons: string[];
   }) => Promise<void>;
+  onTaskVerified?: (params: {
+    projectId: string;
+    task: TaskRecord;
+    author: AgentRecord;
+    report: VerificationReportRecord;
+  }) => void;
 }
 
 const MAX_SPEC_RETRY_CHARS = 12_000;
@@ -165,6 +173,7 @@ function rowToGoalContext(row: PersistedTeamGoalRow): GoalContext {
     taskIds: [...row.taskIds],
     reported: row.reported,
     crewId: row.crewId,
+    engagementId: row.engagementId,
     lane: row.lane,
     scheduleId: row.scheduleId,
     budgetUsd: row.budgetUsd,
@@ -196,6 +205,7 @@ export class AutonomyLoop {
       taskIds: [...ctx.taskIds],
       reported: ctx.reported,
       ...(ctx.crewId !== undefined ? { crewId: ctx.crewId } : {}),
+      ...(ctx.engagementId !== undefined ? { engagementId: ctx.engagementId } : {}),
       ...(ctx.lane !== undefined ? { lane: ctx.lane } : {}),
       ...(ctx.scheduleId !== undefined ? { scheduleId: ctx.scheduleId } : {}),
       ...(ctx.budgetUsd !== undefined ? { budgetUsd: ctx.budgetUsd } : {}),
@@ -212,6 +222,7 @@ export class AutonomyLoop {
     autonomyLevel?: AutonomyLevel;
     reasoningEffort?: ReasoningEffort;
     crewId?: string | null;
+    engagementId?: string | null;
     lane?: "quick" | "crew";
     scheduleId?: string | null;
     budgetUsd?: number | null;
@@ -229,6 +240,7 @@ export class AutonomyLoop {
       taskIds: [],
       reported: false,
       crewId: params.crewId,
+      engagementId: params.engagementId,
       lane: params.lane,
       scheduleId: params.scheduleId,
       budgetUsd: params.budgetUsd,
@@ -262,6 +274,7 @@ export class AutonomyLoop {
       status: g.status,
       taskIds: [...g.taskIds],
       ...(g.crewId !== undefined ? { crewId: g.crewId } : {}),
+      ...(g.engagementId !== undefined ? { engagementId: g.engagementId } : {}),
       ...(g.lane !== undefined ? { lane: g.lane } : {}),
       ...(g.scheduleId !== undefined ? { scheduleId: g.scheduleId } : {}),
       ...(g.budgetUsd !== undefined ? { budgetUsd: g.budgetUsd } : {}),
@@ -433,9 +446,15 @@ export class AutonomyLoop {
   }
 
   public onVerificationCompleted(projectId: string, taskId: string, report: VerificationReportRecord): void {
+    const task = this.db.getTask(taskId);
+    if (report.verdict === "pass" && task?.assignedAgentId) {
+      const author = this.db.getAgent(task.assignedAgentId);
+      if (author?.profileId) {
+        this.callbacks.onTaskVerified?.({ projectId, task, author, report });
+      }
+    }
     if (!this.isAutonomousTask(taskId)) return;
 
-    const task = this.db.getTask(taskId);
     const goal = this.findGoalForTask(taskId, projectId) ?? this.getActiveGoalForProject(projectId);
 
     if (report.verdict === "pass") {
@@ -624,7 +643,10 @@ export class AutonomyLoop {
           (t.status === "claimed" || t.status === "in_review" || t.status === "verified" || t.status === "awaiting_human"),
       );
 
-    const cleanIdle = idlePeers.find((a) => !hasUnmergedWork(a.id));
+    const cleanIdle =
+      (task.engagementId
+        ? idlePeers.find((a) => a.engagementId === task.engagementId && !hasUnmergedWork(a.id))
+        : undefined) ?? idlePeers.find((a) => !hasUnmergedWork(a.id));
     if (cleanIdle) return cleanIdle;
 
     if (activePeers.length < maxConcurrent) {
@@ -632,6 +654,7 @@ export class AutonomyLoop {
         projectId,
         name: `Auto-Peer-${activePeers.length + 1}`,
         taskId: task.id,
+        ...(task.engagementId ? { engagementId: task.engagementId } : {}),
         autonomyLevel: "high",
       });
     }
@@ -674,7 +697,12 @@ export class AutonomyLoop {
   ): void {
     const key = `${goalId}:${outcome}:${taskId ?? ""}`;
     if (this.pendingCheckKeys.has(key)) return;
-    const pm = this.db.listAgents(projectId).find((a) => a.scope === "project" && a.status !== "stopped");
+    const taskEngId = taskId ? this.db.getTask(taskId)?.engagementId : null;
+    const goalEngId = this.getGoal(goalId)?.engagementId ?? null;
+    const targetEngagementId = taskEngId ?? goalEngId ?? null;
+    const projectPms = this.db.listAgents(projectId).filter((a) => a.scope === "project" && a.status !== "stopped");
+    const pm =
+      (targetEngagementId ? projectPms.find((a) => a.engagementId === targetEngagementId) : undefined) ?? projectPms[0];
     if (!pm) return;
 
     this.pendingCheckKeys.add(key);

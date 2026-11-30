@@ -179,10 +179,11 @@ export type TaskStatus =
   | "ready"
   | "claimed"
   | "in_review"
-  | "awaiting_human"
+  | "completed"
   | "verified"
   | "merged"
-  | "blocked";
+  | "blocked"
+  | "awaiting_human";
 
 export type SealOrder = "nous" | "octal" | "round" | "draft";
 
@@ -362,6 +363,7 @@ export interface AgentRecord {
   reasoningEffort?: ReasoningEffort;
   profileId?: string | null;
   missionId?: string | null;
+  engagementId?: string | null;
   sealSvgPath?: string | null;
   sealOrder?: SealOrder;
   updatedAt: number;
@@ -383,6 +385,10 @@ export interface TaskRecord {
   dependsOn?: string[];
   autoRetryCount?: number;
   missionId?: string | null;
+  engagementId?: string | null;
+  requestedByAgentId?: string | null;
+  requestStatus?: "approved" | "pending_triage" | "rejected" | null;
+  triageNote?: string | null;
   leaseOwnerAgentId?: string | null;
   leaseToken?: string | null;
   leaseExpiresAt?: number | null;
@@ -786,6 +792,7 @@ export interface BotProfileRecord {
   name: string;
   role: string;
   description: string;
+  purpose?: string;
   scope: AgentScope;
   defaultProvider?: string | null;
   defaultModel?: string | null;
@@ -793,6 +800,10 @@ export interface BotProfileRecord {
   reasoningEffort?: ReasoningEffort;
   systemPromptSuffix?: string | null;
   allowedTools?: string[];
+  boundSkillIds?: string[];
+  tasksCompleted?: number;
+  evolutionCount?: number;
+  memoryFilePath?: string | null;
   sealOrder: SealOrder;
   sealSvgPath?: string | null;
   createdAt: number;
@@ -864,12 +875,124 @@ export interface TeamGoalRecord {
   status: TeamGoalStatus;
   taskIds: string[];
   crewId?: string | null;
+  engagementId?: string | null;
   lane?: "quick" | "crew";
   scheduleId?: string | null;
   budgetUsd?: number | null;
   failurePolicy?: FailurePolicy;
   completedAt?: number | null;
   updatedAt: number;
+}
+
+export type EngagementRole = "primary" | "reviewer" | "parallel";
+
+export type ProjectEngagementStatus = "active" | "completed" | "archived";
+
+export interface ProjectEngagementRecord {
+  id: string;
+  projectId: string;
+  crewId: string | null;
+  name: string;
+  role: EngagementRole;
+  leadAgentId: string | null;
+  status: ProjectEngagementStatus;
+  worktreePrefix: string | null;
+  allowPeerDirectComplete: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type BotFeedbackSourceRole = "user" | "main_agent" | "project_manager" | "cross_team";
+
+export type BotFeedbackRating = "positive" | "constructive" | "corrective";
+
+export interface BotFeedbackRecord {
+  id: string;
+  profileId: string;
+  agentId: string | null;
+  projectId: string | null;
+  engagementId: string | null;
+  taskId: string | null;
+  sourceRole: BotFeedbackSourceRole;
+  sourceAgentId: string | null;
+  rating: BotFeedbackRating;
+  feedbackMd: string;
+  appliedEvolutionId: string | null;
+  createdAt: number;
+}
+
+export interface BotEvolutionSnapshot {
+  botMemoryMd: string;
+  systemPromptSuffix: string | null;
+  boundSkillIds: string[];
+}
+
+export type BotEvolutionTriggerKind = "task_completed" | "feedback" | "rollback";
+
+export interface BotEvolutionRecord {
+  id: string;
+  profileId: string;
+  triggerKind: BotEvolutionTriggerKind;
+  triggerRefId: string | null;
+  summary: string;
+  prevSnapshot: BotEvolutionSnapshot;
+  nextSnapshot: BotEvolutionSnapshot;
+  scannerSafe: boolean;
+  regressionFlagged: boolean;
+  rolledBackAt: number | null;
+  createdAt: number;
+}
+
+export type CrossTeamAuditStatus = "queued" | "running" | "passed" | "changes_requested";
+
+export interface CrossTeamAuditRecord {
+  id: string;
+  projectId: string;
+  builderEngagementId: string;
+  reviewerEngagementId: string;
+  scopeSummary: string;
+  status: CrossTeamAuditStatus;
+  verdict: string | null;
+  findingsMd: string;
+  feedbackDispatched: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HtirSpanRecord {
+  id: string;
+  traceId: string;
+  parentSpanId: string | null;
+  projectId: string | null;
+  missionId: string | null;
+  taskId: string | null;
+  agentId: string | null;
+  sessionId: string | null;
+  profileId: string | null;
+  engagementId: string | null;
+  evolutionId: string | null;
+  name: string;
+  kind: string;
+  status: string;
+  startTs: number;
+  endTs: number | null;
+  attributes: Record<string, unknown>;
+}
+
+export interface BotPerformanceMetrics {
+  profileId: string;
+  totalTasks: number;
+  completedTasks: number;
+  verifiedPassCount: number;
+  verifiedFailCount: number;
+  verifiedPassRate: number;
+  avgRetries: number;
+  totalToolCalls: number;
+  failedToolCalls: number;
+  toolErrorRate: number;
+  avgTurnLatencyMs: number;
+  totalCostUsd: number;
+  recentFailurePatterns: string[];
 }
 
 export interface QuietStatusProjection {
@@ -947,6 +1070,8 @@ export type RpcCommand =
       model?: string;
       taskId?: string;
       parentAgentId?: string;
+      profileId?: string;
+      engagementId?: string;
       autonomyLevel?: AutonomyLevel;
       reasoningEffort?: ReasoningEffort;
     }
@@ -1003,6 +1128,7 @@ export type RpcCommand =
       specMd: string;
       priority: number;
       dependsOn?: string[];
+      engagementId?: string;
     }
   | {
       commandId: string;
@@ -1239,6 +1365,7 @@ export type RpcCommand =
       name: string;
       role: string;
       description?: string;
+      purpose?: string;
       scope?: AgentScope;
       defaultProvider?: string;
       defaultModel?: string;
@@ -1246,12 +1373,82 @@ export type RpcCommand =
       reasoningEffort?: ReasoningEffort;
       systemPromptSuffix?: string;
       allowedTools?: string[];
+      boundSkillIds?: string[];
       sealOrder?: SealOrder;
       sealSvgPath?: string;
     }
   | {
       commandId: string;
       type: "profile.list";
+    }
+  | {
+      commandId: string;
+      type: "profile.update";
+      profileId: string;
+      name?: string;
+      role?: string;
+      description?: string;
+      purpose?: string;
+      scope?: AgentScope;
+      defaultProvider?: string | null;
+      defaultModel?: string | null;
+      autonomyLevel?: AutonomyLevel;
+      reasoningEffort?: ReasoningEffort;
+      systemPromptSuffix?: string | null;
+      allowedTools?: string[] | null;
+      boundSkillIds?: string[];
+      sealOrder?: SealOrder;
+      sealSvgPath?: string | null;
+    }
+  | {
+      commandId: string;
+      type: "profile.delete";
+      profileId: string;
+    }
+  | {
+      commandId: string;
+      type: "profile.bind_skill";
+      profileId: string;
+      skillId: string;
+      priority?: number;
+    }
+  | {
+      commandId: string;
+      type: "profile.unbind_skill";
+      profileId: string;
+      skillId: string;
+    }
+  | {
+      commandId: string;
+      type: "profile.get_memory";
+      profileId: string;
+    }
+  | {
+      commandId: string;
+      type: "profile.update_memory";
+      profileId: string;
+      content: string;
+    }
+  | {
+      commandId: string;
+      type: "profile.feedback";
+      profileId: string;
+      agentId?: string;
+      projectId?: string;
+      engagementId?: string;
+      taskId?: string;
+      sourceRole?: BotFeedbackSourceRole;
+      sourceAgentId?: string;
+      rating: BotFeedbackRating;
+      feedbackMd: string;
+      applyEvolution?: boolean;
+    }
+  | {
+      commandId: string;
+      type: "profile.rollback_evolution";
+      profileId: string;
+      evolutionId: string;
+      reason?: string;
     }
   | {
       commandId: string;
@@ -1271,10 +1468,95 @@ export type RpcCommand =
     }
   | {
       commandId: string;
+      type: "crew.update";
+      crewId: string;
+      projectId?: string | null;
+      name?: string;
+      description?: string;
+      leadProfileId?: string | null;
+      members?: CrewMemberSpec[];
+      defaultFailurePolicy?: FailurePolicy;
+      defaultBudgetUsd?: number | null;
+    }
+  | {
+      commandId: string;
+      type: "crew.delete";
+      crewId: string;
+    }
+  | {
+      commandId: string;
+      type: "engagement.assign";
+      projectId: string;
+      engagementId?: string;
+      crewId?: string | null;
+      name: string;
+      role?: EngagementRole;
+      leadAgentId?: string | null;
+      worktreePrefix?: string | null;
+      allowPeerDirectComplete?: boolean;
+    }
+  | {
+      commandId: string;
+      type: "engagement.list";
+      projectId?: string;
+    }
+  | {
+      commandId: string;
+      type: "engagement.complete";
+      engagementId: string;
+      status?: "completed" | "archived";
+    }
+  | {
+      commandId: string;
+      type: "engagement.cross_check";
+      projectId: string;
+      builderEngagementId: string;
+      reviewerEngagementId?: string;
+      scopeSummary?: string;
+    }
+  | {
+      commandId: string;
+      type: "bot.new_context";
+      agentId: string;
+      preserveSummary?: boolean;
+      reason?: string;
+    }
+  | {
+      commandId: string;
+      type: "task.request";
+      projectId: string;
+      engagementId?: string;
+      requestedByAgentId: string;
+      title: string;
+      specMd?: string;
+      priority?: number;
+      dependsOn?: string[];
+    }
+  | {
+      commandId: string;
+      type: "task.triage_request";
+      projectId: string;
+      taskId: string;
+      decision: "approved" | "rejected";
+      triageNote?: string;
+      assignAgentId?: string;
+    }
+  | {
+      commandId: string;
+      type: "task.complete";
+      projectId: string;
+      taskId: string;
+      agentId?: string;
+      summary?: string;
+      handoffPath?: string;
+    }
+  | {
+      commandId: string;
       type: "mission.quick_run";
       projectId: string;
       goal: string;
       profileId?: string;
+      engagementId?: string;
       provider?: string;
       model?: string;
       autonomyLevel?: AutonomyLevel;
@@ -1287,6 +1569,7 @@ export type RpcCommand =
       projectId: string;
       blueprintId?: string;
       crewId?: string;
+      engagementId?: string;
       goal: string;
       tasks?: TaskSpecNode[];
       budgetUsd?: number;

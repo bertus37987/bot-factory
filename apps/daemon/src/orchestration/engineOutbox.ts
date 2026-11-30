@@ -590,4 +590,25 @@ export function registerOutboxHandlers(ctx: EngineOperations): void {
     },
     { lane: "work", concurrencyKey: (eff) => `preview:${String(eff.payload.projectId ?? eff.id)}` },
   );
+
+  ctx.core.registerEffectHandler(
+    "engagement.cross_check.run",
+    async (eff) => {
+      await ctx.executeEngagementCrossCheck({
+        auditId: String(eff.payload.auditId ?? ""),
+        projectId: String(eff.payload.projectId ?? ""),
+        builderEngagementId: String(eff.payload.builderEngagementId ?? ""),
+        reviewerEngagementId: String(eff.payload.reviewerEngagementId ?? ""),
+      });
+    },
+    { lane: "work", concurrencyKey: (eff) => `audit:${String(eff.payload.auditId ?? eff.id)}` },
+  );
+
+  ctx.core.registerEffectHandler(
+    "bot.evolution.run",
+    async (eff) => {
+      await ctx.executeBotEvolution(eff.payload);
+    },
+    { lane: "work", concurrencyKey: (eff) => `evo:${String(eff.payload.profileId ?? eff.id)}` },
+  );
 }

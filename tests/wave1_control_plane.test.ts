@@ -1333,7 +1333,7 @@ describe("Wave 1 — Control-Plane Kernel, Budgets, Escalations, Scheduler, Leas
   });
 
   it("7. Schema v6 migration & RpcCommandSchema validation for all Wave 1 tables, columns & commands", () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(6);
+    expect(CURRENT_SCHEMA_VERSION).toBe(7);
 
     const dir = makeTempDir("bf-w1-v6-");
     const db = makeOpenDb(dir);
@@ -1441,6 +1441,6 @@ describe("Wave 1 — Control-Plane Kernel, Budgets, Escalations, Scheduler, Leas
     const meta = upgraded.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
       schema_version: number;
     };
-    expect(meta.schema_version).toBe(6);
+    expect(meta.schema_version).toBe(7);
   });
 });

@@ -177,6 +177,11 @@ export function BotSeal({
     </svg>
   );
 
+  const statusDot =
+    !decorative && state !== "idle" ? (
+      <span className="bf-seal-status-dot" data-state={state} aria-hidden="true" />
+    ) : null;
+
   const classes = `bf-seal ${className ?? ""}`.trim();
   const style = { width: clampedSize, height: clampedSize };
 
@@ -193,6 +198,7 @@ export function BotSeal({
         onClick={onClick}
       >
         {svg}
+        {statusDot}
       </button>
     );
   }
@@ -222,6 +228,7 @@ export function BotSeal({
       title={label}
     >
       {svg}
+      {statusDot}
     </span>
   );
 }

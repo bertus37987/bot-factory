@@ -1,238 +1,171 @@
 /* ==========================================================================
-   Nous Glass Tokens — Engraved Vanta Plate & Floating Leica Glass (Topology B)
-   Zero Purple/Amethyst Neon · EB Garamond (>=18px / 15px italic) · Oswald · Mona Sans · Geist Mono
+   Monochrome SaaS Compatibility Tokens (Zero Cobalt / Zero Heavy Glass Blur)
+   Inter + Geist Mono · Vercel × Linear Black & White
    ========================================================================== */
 
 :root,
 [data-theme="vanta"] {
-  /* Core Vanta Obsidian & Slate Plates */
-  --nous-vanta: #000000;
-  --nous-obsidian: #080b0f;
-  --nous-slate-1: #12151b;
-  --nous-slate-2: #1a1a1a;
-  --nous-slate-3: #222730;
+  /* Core Dark Monochrome Plates */
+  --nous-vanta: #09090b;
+  --nous-obsidian: #09090b;
+  --nous-slate-1: #111113;
+  --nous-slate-2: #18181b;
+  --nous-slate-3: #27272a;
 
-  /* Alabaster & Cool Mist Ink Scale */
-  --nous-alabaster: #f7fafd;
-  --nous-alabaster-muted: #d0deeb;
-  --nous-mist: #a9c6dc;
-  --nous-ink-muted: #8b9db0;
-  --nous-ink-faint: #667788;
+  /* Monochrome Ink Scale */
+  --nous-alabaster: #fafafa;
+  --nous-alabaster-muted: #d4d4d8;
+  --nous-mist: #a1a1aa;
+  --nous-ink-muted: #a1a1aa;
+  --nous-ink-faint: #71717a;
 
-  /* Restrained Nous Cobalt */
-  --nous-cobalt: #0847c4;
-  --nous-cobalt-hover: #0e56e5;
-  --nous-cobalt-deep: #023750;
-  --nous-cobalt-ice: #6eddff;
-  --nous-cobalt-soft: rgba(8, 71, 196, 0.16);
-  --nous-cobalt-border: rgba(110, 221, 255, 0.32);
+  /* Monochrome Neutral Accent Aliases (zero cobalt/blue) */
+  --nous-cobalt: #ffffff;
+  --nous-cobalt-hover: #e4e4e7;
+  --nous-cobalt-deep: #27272a;
+  --nous-cobalt-ice: #fafafa;
+  --nous-cobalt-soft: rgba(255, 255, 255, 0.08);
+  --nous-cobalt-border: #3f3f46;
 
-  /* Semantic Telemetry Accents */
-  --nous-amber: #ffcd42;
-  --nous-amber-soft: rgba(255, 205, 66, 0.12);
-  --nous-amber-border: rgba(255, 205, 66, 0.36);
+  /* Semantic Telemetry Accents (status dots & subtle badges only) */
+  --nous-amber: #f59e0b;
+  --nous-amber-soft: rgba(245, 158, 11, 0.1);
+  --nous-amber-border: rgba(245, 158, 11, 0.3);
 
-  /* Needs-You Escalations ONLY */
-  --nous-vermilion: #ff8442;
-  --nous-vermilion-soft: rgba(255, 132, 66, 0.14);
-  --nous-vermilion-border: rgba(255, 132, 66, 0.45);
+  --nous-vermilion: #ef4444;
+  --nous-vermilion-soft: rgba(239, 68, 68, 0.1);
+  --nous-vermilion-border: rgba(239, 68, 68, 0.32);
 
-  /* Small Verified Dots */
-  --nous-mint: #6effd6;
-  --nous-mint-soft: rgba(110, 255, 214, 0.1);
-  --nous-mint-border: rgba(110, 255, 214, 0.32);
+  --nous-mint: #22c55e;
+  --nous-mint-soft: rgba(34, 197, 94, 0.1);
+  --nous-mint-border: rgba(34, 197, 94, 0.28);
 
-  /* Architectural 1px Hairlines */
-  --nous-hairline-color: rgba(169, 198, 220, 0.1);
-  --nous-hairline-strong-color: rgba(169, 198, 220, 0.22);
+  /* Clean 1px Hairlines */
+  --nous-hairline-color: #27272a;
+  --nous-hairline-strong-color: #3f3f46;
   --nous-hairline: 1px solid var(--nous-hairline-color);
   --nous-hairline-strong: 1px solid var(--nous-hairline-strong-color);
 
-  /* Leica Glass Tiers — Strictly <= 3 active backdrop-filter layers in Topology B:
-     glass-1: .icon-rail
-     glass-2: docked .browser-workspace-shell
-     glass-3: .pc-card (with 135deg specular rim) */
-  --glass-1-bg: rgba(8, 11, 15, 0.72);
-  --glass-1-blur: blur(18px) saturate(135%);
-  --glass-1-border: rgba(169, 198, 220, 0.12);
+  /* Crisp Solid Surface Elevation (Zero heavy backdrop blur) */
+  --glass-1-bg: #111113;
+  --glass-1-blur: none;
+  --glass-1-border: #27272a;
 
-  --glass-2-bg: rgba(10, 14, 20, 0.78);
-  --glass-2-blur: blur(22px) saturate(140%);
-  --glass-2-border: rgba(169, 198, 220, 0.14);
+  --glass-2-bg: #111113;
+  --glass-2-blur: none;
+  --glass-2-border: #27272a;
 
-  --glass-3-bg: rgba(14, 18, 25, 0.8);
-  --glass-3-blur: blur(26px) saturate(150%);
-  --glass-3-border: rgba(208, 222, 235, 0.16);
-  --glass-3-rim: linear-gradient(
-    135deg,
-    rgba(247, 250, 253, 0.26) 0%,
-    rgba(169, 198, 220, 0.08) 38%,
-    rgba(8, 71, 196, 0.18) 100%
-  );
-  --glass-3-shadow: 0 18px 42px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(247, 250, 253, 0.12);
+  --glass-3-bg: #18181b;
+  --glass-3-blur: none;
+  --glass-3-border: #27272a;
+  --glass-3-rim: none;
+  --glass-3-shadow: 0 4px 20px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.04);
 
   /* Typography Families */
-  --font-serif: "EB Garamond", Georgia, "Times New Roman", serif;
-  --font-display: "Oswald", "Mona Sans Variable", sans-serif;
-  --font-sans: "Mona Sans Variable", "Mona Sans", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-serif: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display-condensed: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-editorial: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* Strict Scale Gate Tokens */
-  --text-ceremonial: clamp(1.125rem, 1.35vw, 1.375rem); /* >= 18px */
-  --text-routine-italic: 0.9375rem; /* 15px italic */
-  --tracking-oswald: 0.11em;
+  /* Scale Tokens */
+  --text-ceremonial: clamp(1.125rem, 1.35vw, 1.375rem);
+  --text-routine-italic: 0.875rem;
+  --tracking-oswald: -0.01em;
 
-  /* Static Optical Light-Fold Wallpaper Tokens (Dark) */
-  --wp-base: #000000;
-  --wp-fold-a: #080c12;
-  --wp-fold-b: #162233;
-  --wp-fold-c: #22354c;
-  --wp-fold-edge: rgba(208, 222, 235, 0.2);
-  --wp-cobalt-fold: rgba(8, 71, 196, 0.32);
-  --wp-cobalt-mist: rgba(110, 221, 255, 0.12);
-  --wp-vignette: rgba(0, 0, 0, 0.48);
+  /* Solid Canvas Backdrop */
+  --wp-base: #09090b;
 }
 
 [data-theme="vanta"] [data-wallpaper-preset="vanta-field"] {
-  --wp-base: #000000;
-  --wp-fold-a: #05080c;
-  --wp-fold-b: #0d1522;
-  --wp-fold-c: #142236;
-  --wp-fold-edge: rgba(169, 198, 220, 0.13);
-  --wp-cobalt-fold: rgba(2, 55, 80, 0.36);
-  --wp-cobalt-mist: rgba(8, 71, 196, 0.1);
-  --wp-vignette: rgba(0, 0, 0, 0.64);
+  --wp-base: #09090b;
 }
 
 [data-theme="light"] {
-  --nous-vanta: #f7fafd;
-  --nous-obsidian: #f7fafd;
-  --nous-slate-1: #eef3f8;
-  --nous-slate-2: #e4ecf4;
-  --nous-slate-3: #d6e2ee;
+  --nous-vanta: #ffffff;
+  --nous-obsidian: #ffffff;
+  --nous-slate-1: #fafafa;
+  --nous-slate-2: #f4f4f5;
+  --nous-slate-3: #e4e4e7;
 
-  --nous-alabaster: #080b0f;
-  --nous-alabaster-muted: #293544;
-  --nous-mist: #46586d;
-  --nous-ink-muted: #516377;
-  --nous-ink-faint: #66788d;
+  --nous-alabaster: #09090b;
+  --nous-alabaster-muted: #3f3f46;
+  --nous-mist: #71717a;
+  --nous-ink-muted: #71717a;
+  --nous-ink-faint: #a1a1aa;
 
-  --nous-cobalt: #0847c4;
-  --nous-cobalt-hover: #0639a0;
-  --nous-cobalt-deep: #023750;
-  --nous-cobalt-ice: #0847c4;
-  --nous-cobalt-soft: rgba(8, 71, 196, 0.09);
-  --nous-cobalt-border: rgba(8, 71, 196, 0.34);
+  --nous-cobalt: #09090b;
+  --nous-cobalt-hover: #27272a;
+  --nous-cobalt-deep: #3f3f46;
+  --nous-cobalt-ice: #09090b;
+  --nous-cobalt-soft: rgba(9, 9, 11, 0.06);
+  --nous-cobalt-border: #d4d4d8;
 
-  --nous-amber: #9e6b00;
-  --nous-amber-soft: rgba(255, 205, 66, 0.2);
-  --nous-amber-border: rgba(158, 107, 0, 0.35);
+  --nous-amber: #d97706;
+  --nous-amber-soft: rgba(245, 158, 11, 0.12);
+  --nous-amber-border: rgba(245, 158, 11, 0.32);
 
-  --nous-vermilion: #c94d10;
-  --nous-vermilion-soft: rgba(255, 132, 66, 0.14);
-  --nous-vermilion-border: rgba(201, 77, 16, 0.42);
+  --nous-vermilion: #dc2626;
+  --nous-vermilion-soft: rgba(239, 68, 68, 0.1);
+  --nous-vermilion-border: rgba(239, 68, 68, 0.3);
 
-  --nous-mint: #0e7c61;
-  --nous-mint-soft: rgba(110, 255, 214, 0.2);
-  --nous-mint-border: rgba(14, 124, 97, 0.34);
+  --nous-mint: #16a34a;
+  --nous-mint-soft: rgba(34, 197, 94, 0.1);
+  --nous-mint-border: rgba(34, 197, 94, 0.28);
 
-  --nous-hairline-color: rgba(8, 11, 15, 0.1);
-  --nous-hairline-strong-color: rgba(8, 11, 15, 0.2);
+  --nous-hairline-color: #e4e4e7;
+  --nous-hairline-strong-color: #d4d4d8;
 
-  --glass-1-bg: rgba(247, 250, 253, 0.8);
-  --glass-1-blur: blur(18px) saturate(125%);
-  --glass-1-border: rgba(8, 11, 15, 0.1);
+  --glass-1-bg: #fafafa;
+  --glass-1-blur: none;
+  --glass-1-border: #e4e4e7;
 
-  --glass-2-bg: rgba(244, 248, 252, 0.84);
-  --glass-2-blur: blur(22px) saturate(130%);
-  --glass-2-border: rgba(8, 11, 15, 0.12);
+  --glass-2-bg: #fafafa;
+  --glass-2-blur: none;
+  --glass-2-border: #e4e4e7;
 
-  --glass-3-bg: rgba(255, 255, 255, 0.86);
-  --glass-3-blur: blur(26px) saturate(135%);
-  --glass-3-border: rgba(8, 11, 15, 0.14);
-  --glass-3-rim: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.9) 0%,
-    rgba(169, 198, 220, 0.28) 45%,
-    rgba(8, 71, 196, 0.2) 100%
-  );
-  --glass-3-shadow: 0 14px 34px rgba(8, 11, 15, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --glass-3-bg: #ffffff;
+  --glass-3-blur: none;
+  --glass-3-border: #e4e4e7;
+  --glass-3-rim: none;
+  --glass-3-shadow: 0 4px 18px rgba(9, 9, 11, 0.06), 0 0 0 1px rgba(9, 9, 11, 0.04);
 
-  /* Light Alabaster Paper Optical Light-Fold Tokens */
-  --wp-base: #f7fafd;
-  --wp-fold-a: #edf3f9;
-  --wp-fold-b: #dde7f2;
-  --wp-fold-c: #cedbe9;
-  --wp-fold-edge: rgba(255, 255, 255, 0.72);
-  --wp-cobalt-fold: rgba(8, 71, 196, 0.08);
-  --wp-cobalt-mist: rgba(2, 55, 80, 0.06);
-  --wp-vignette: rgba(247, 250, 253, 0.35);
+  --wp-base: #ffffff;
 }
 
 [data-theme="light"] [data-wallpaper-preset="vanta-field"] {
-  --wp-base: #eef3f8;
-  --wp-fold-a: #e3ebf4;
-  --wp-fold-b: #d0deeb;
-  --wp-fold-c: #bccdde;
-  --wp-fold-edge: rgba(255, 255, 255, 0.52);
-  --wp-cobalt-fold: rgba(8, 71, 196, 0.11);
-  --wp-cobalt-mist: rgba(2, 55, 80, 0.08);
-  --wp-vignette: rgba(238, 243, 248, 0.45);
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  :root,
-  [data-theme="vanta"] {
-    --glass-1-bg: #080b0f;
-    --glass-1-blur: none;
-    --glass-2-bg: #080b0f;
-    --glass-2-blur: none;
-    --glass-3-bg: #12151b;
-    --glass-3-blur: none;
-  }
-
-  [data-theme="light"] {
-    --glass-1-bg: #eef3f8;
-    --glass-1-blur: none;
-    --glass-2-bg: #f7fafd;
-    --glass-2-blur: none;
-    --glass-3-bg: #ffffff;
-    --glass-3-blur: none;
-  }
-
-  .nous-wallpaper-backdrop svg {
-    display: none;
-  }
+  --wp-base: #ffffff;
 }
 
 /* ==========================================================================
-   Strict Typographic Role Helpers
+   Clean Typographic Role Helpers
    ========================================================================== */
 
 .nous-ceremonial-title {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   font-size: max(18px, var(--text-ceremonial));
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.25;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   color: var(--ink-primary);
 }
 
 .nous-routine-title {
-  font-family: var(--font-serif);
-  font-style: italic;
-  font-size: 15px;
-  font-weight: 400;
+  font-family: var(--font-sans);
+  font-style: normal;
+  font-size: 14px;
+  font-weight: 500;
   line-height: 1.35;
   color: var(--ink-primary);
 }
 
 .nous-eyebrow {
-  font-family: var(--font-display);
+  font-family: var(--font-sans);
   font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-oswald);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--ink-muted);
 }
 
 .nous-mono-telemetry {
@@ -242,19 +175,13 @@
 
 .nous-glass-1 {
   background: var(--glass-1-bg);
-  backdrop-filter: var(--glass-1-blur);
-  -webkit-backdrop-filter: var(--glass-1-blur);
 }
 
 .nous-glass-2 {
   background: var(--glass-2-bg);
-  backdrop-filter: var(--glass-2-blur);
-  -webkit-backdrop-filter: var(--glass-2-blur);
 }
 
 .nous-glass-3 {
   background: var(--glass-3-bg);
-  backdrop-filter: var(--glass-3-blur);
-  -webkit-backdrop-filter: var(--glass-3-blur);
   box-shadow: var(--glass-3-shadow);
 }

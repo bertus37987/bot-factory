@@ -4,11 +4,16 @@ import {
   type AnnotationRecord,
   type ArtifactEntry,
   type AutonomyLevel,
+  type BotFeedbackRating,
+  type BotFeedbackRecord,
+  type BotFeedbackSourceRole,
+  type CrossTeamAuditRecord,
   type DebateMessageRecord,
   type DebateRecord,
   type DecisionSecondOpinion,
   type HubConfig,
   type PermissionRequestRecord,
+  type ProjectEngagementRecord,
   type ProjectRecord,
   type QuietStatusProjection,
   type ReasoningEffort,
@@ -20,10 +25,12 @@ import {
   type TimelineItem,
   type VerificationReportRecord,
 } from "@bot-factory/shared";
+import { BotEvolutionService, BotMemoryService } from "../bots";
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
 import { CostLedgerService } from "../cost/costLedgerService";
 import type { StateDatabase } from "../db/database";
+import { TraceService } from "../diagnostics/traceService";
 import { EscalationService } from "../escalations/escalationService";
 import { captureCheckpoint } from "../git/worktrees";
 import { DaemonKernel } from "../kernel";
@@ -45,6 +52,7 @@ import {
 } from "./engineAnnotationCommands";
 import {
   handleBotMessage as handleBotMessageImpl,
+  handleBotNewContext as handleBotNewContextImpl,
   handleBotResume as handleBotResumeImpl,
   handleBotUpdateModel as handleBotUpdateModelImpl,
   handlePermissionRespond as handlePermissionRespondImpl,
@@ -56,6 +64,23 @@ import {
   handleRoutingSetOverride as handleRoutingSetOverrideImpl,
 } from "./engineConfigMemoryCommands";
 import type { EngineOperations } from "./engineContext";
+import {
+  executeEngagementCrossCheck as executeEngagementCrossCheckImpl,
+  handleCrewDelete as handleCrewDeleteImpl,
+  handleCrewUpdate as handleCrewUpdateImpl,
+  handleEngagementAssign as handleEngagementAssignImpl,
+  handleEngagementComplete as handleEngagementCompleteImpl,
+  handleEngagementCrossCheck as handleEngagementCrossCheckImpl,
+  handleEngagementList as handleEngagementListImpl,
+  handleProfileBindSkill as handleProfileBindSkillImpl,
+  handleProfileDelete as handleProfileDeleteImpl,
+  handleProfileFeedback as handleProfileFeedbackImpl,
+  handleProfileGetMemory as handleProfileGetMemoryImpl,
+  handleProfileRollbackEvolution as handleProfileRollbackEvolutionImpl,
+  handleProfileUnbindSkill as handleProfileUnbindSkillImpl,
+  handleProfileUpdate as handleProfileUpdateImpl,
+  handleProfileUpdateMemory as handleProfileUpdateMemoryImpl,
+} from "./engineEngagementCommands";
 import {
   cleanupUnusedWorktreeOnHardStop as cleanupUnusedWorktreeOnHardStopImpl,
   executeCheckpointRollback as executeCheckpointRollbackImpl,
@@ -96,6 +121,11 @@ import {
   reloadLiveConfigFromDisk as reloadLiveConfigFromDiskImpl,
 } from "./engineSelfModCommands";
 import {
+  handleTaskComplete as handleTaskCompleteImpl,
+  handleTaskRequest as handleTaskRequestImpl,
+  handleTaskTriageRequest as handleTaskTriageRequestImpl,
+} from "./engineTaskCommands";
+import {
   handleResolveUnknownAdmission as handleResolveUnknownAdmissionImpl,
   handleSteerSubmit as handleSteerSubmitImpl,
   handleTaskCreate as handleTaskCreateImpl,
@@ -128,7 +158,16 @@ import { TaskLeaseManager } from "./taskLeaseManager";
 export class OrchestrationEngine {
   public readonly metaAgentId = "agent_meta_orchestrator";
   private readonly sessionHandles = new Map<string, RuntimeSessionHandle>();
-  private readonly mcpTokens = new Map<string, { projectId: string; agentId: string; sessionId: string }>();
+  private readonly mcpTokens = new Map<
+    string,
+    {
+      projectId: string | null;
+      agentId: string;
+      sessionId: string;
+      scope: AgentRecord["scope"];
+      engagementId: string | null;
+    }
+  >();
   private readonly agentTurnPrefs = new Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>();
   private readonly agentControlGen = new Map<string, number>();
   private readonly activeAgentTurns = new Map<string, number>();
@@ -144,6 +183,9 @@ export class OrchestrationEngine {
   private readonly skillRegistry: SkillRegistry;
   private readonly skillMatcher: SkillMatcher;
   private readonly skillForge: SkillForge;
+  private readonly traceService: TraceService;
+  private readonly botMemoryService: BotMemoryService;
+  private readonly botEvolutionService: BotEvolutionService;
   private readonly subagentManager: SubagentManager;
   private readonly autonomyLoop: AutonomyLoop;
   private readonly ops: EngineOperations;
@@ -286,6 +328,15 @@ export class OrchestrationEngine {
     this.skillRegistry = new SkillRegistry(runtimeCfg, db, scrubber);
     this.skillMatcher = new SkillMatcher(db, scrubber);
     this.skillForge = new SkillForge(runtimeCfg, db, scrubber, this.skillRegistry);
+    this.traceService = new TraceService(db, scrubber);
+    this.botMemoryService = new BotMemoryService(runtimeCfg, db, memory, scrubber);
+    this.botEvolutionService = new BotEvolutionService({
+      db,
+      scrubber,
+      botMemory: this.botMemoryService,
+      skillRegistry: this.skillRegistry,
+      traceService: this.traceService,
+    });
     this.previewService = new PreviewService(db, scrubber, this.kernel.ctx.fork("previewService"));
     this.kernel.register({
       name: "previewService",
@@ -309,7 +360,7 @@ export class OrchestrationEngine {
       getConfig: () => this.runtimeCfg.config,
       getQuietStatusProjection: () => this.getQuietStatusProjection(),
       getProjectBoardSnapshot: (projectId) => this.getProjectBoardSnapshot(projectId),
-      spawnPeerBot: ({ projectId, name, taskId, autonomyLevel, reasoningEffort }) =>
+      spawnPeerBot: ({ projectId, name, taskId, engagementId, autonomyLevel, reasoningEffort }) =>
         (
           this.handleBotSpawn({
             commandId: newId("cmd"),
@@ -318,6 +369,7 @@ export class OrchestrationEngine {
             name,
             scope: "peer",
             taskId,
+            ...(engagementId ? { engagementId } : {}),
             autonomyLevel,
             reasoningEffort,
           }) as { agent: AgentRecord }
@@ -334,7 +386,13 @@ export class OrchestrationEngine {
       },
       runAgentTurn: (agentId, userText, opts) => this.runAgentTurn(agentId, userText, opts),
       onGoalReportFallback: async ({ project, goal, status, summary, verifiedTaskIds, blockedReasons }) => {
-        const pm = this.db.listAgents(project.id).find((a) => a.scope === "project");
+        const projectPms = this.db.listAgents(project.id).filter((a) => a.scope === "project");
+        const pm =
+          (goal.engagementId
+            ? projectPms.find((a) => a.engagementId === goal.engagementId && a.status !== "stopped")
+            : undefined) ??
+          projectPms.find((a) => a.status !== "stopped") ??
+          projectPms[0];
         if (!pm) return;
         this.autonomyLoop.markGoalReported(project.id, status, goal.goalId);
         const reportPayload = {
@@ -365,6 +423,30 @@ export class OrchestrationEngine {
           effects: [{ effectType: "meta.team_report", payload: reportPayload }],
         }));
       },
+      onTaskVerified: ({ projectId, task, author, report }) => {
+        if (!author.profileId) return;
+        const engagementId = task.engagementId ?? author.engagementId ?? null;
+        this.core.commitCommand(newId("cmd"), "bot.evolution.enqueue_verified", () => ({
+          result: { queued: true, taskId: task.id, profileId: author.profileId },
+          applyProjections: () => {},
+          events: [],
+          effects: [
+            {
+              effectType: "bot.evolution.run",
+              payload: {
+                kind: "task_completed",
+                profileId: author.profileId,
+                agentId: author.id,
+                projectId,
+                ...(engagementId ? { engagementId } : {}),
+                taskId: task.id,
+                taskTitle: task.title,
+                summary: report.summary,
+              },
+            },
+          ],
+        }));
+      },
     });
     this.ops = {
       runtimeCfg: this.runtimeCfg,
@@ -387,6 +469,9 @@ export class OrchestrationEngine {
       skillRegistry: this.skillRegistry,
       skillMatcher: this.skillMatcher,
       skillForge: this.skillForge,
+      traceService: this.traceService,
+      botMemoryService: this.botMemoryService,
+      botEvolutionService: this.botEvolutionService,
       subagentManager: this.subagentManager,
       autonomyLoop: this.autonomyLoop,
       metaAgentId: this.metaAgentId,
@@ -396,7 +481,8 @@ export class OrchestrationEngine {
       activeAgentEffectIds: this.activeAgentEffectIds,
       getBoundPort: () => this.boundPort,
       getDaemonUrl: () => this.getDaemonUrl(),
-      mintMcpToken: (projectId, agentId, sessionId) => this.mintMcpToken(projectId, agentId, sessionId),
+      mintMcpToken: (projectId, agentId, sessionId, scope, engagementId) =>
+        this.mintMcpToken(projectId, agentId, sessionId, scope, engagementId),
       revokeMcpTokensForAgent: (agentId) => this.revokeMcpTokensForAgent(agentId),
       getRuntime: (kind) => this.getRuntime(kind),
       toPermissionRequestRecord: (req) => this.toPermissionRequestRecord(req),
@@ -421,6 +507,8 @@ export class OrchestrationEngine {
         this.executeCheckpointRollback(projectId, agentId, currentCwd, checkpointId),
       executeTaskMerge: (params) => this.executeTaskMerge(params),
       executeQuickRun: (params) => executeQuickRunImpl(this.ops, params),
+      executeEngagementCrossCheck: (params) => executeEngagementCrossCheckImpl(this.ops, params),
+      executeBotEvolution: (payload) => this.executeBotEvolution(payload),
       executeScheduleDispatch: (params) => this.executeScheduleDispatch(params),
       executeEscalationSecondOpinion: (params) => this.executeEscalationSecondOpinion(params),
       handleBotSpawn: (cmd) => this.handleBotSpawn(cmd),
@@ -470,6 +558,18 @@ export class OrchestrationEngine {
 
   public getSkillForge(): SkillForge {
     return this.skillForge;
+  }
+
+  public getTraceService(): TraceService {
+    return this.traceService;
+  }
+
+  public getBotMemoryService(): BotMemoryService {
+    return this.botMemoryService;
+  }
+
+  public getBotEvolutionService(): BotEvolutionService {
+    return this.botEvolutionService;
   }
 
   public async startKernel(): Promise<void> {
@@ -549,6 +649,7 @@ export class OrchestrationEngine {
     this.cliRuntime?.setConfig(newConfig);
     this.memory.setConfig(newConfig);
     this.skillRegistry.updateRuntimeConfig(this.runtimeCfg);
+    this.botMemoryService.updateRuntimeConfig(this.runtimeCfg);
     this.reloadSecrets();
   }
 
@@ -561,13 +662,25 @@ export class OrchestrationEngine {
     return `http://${this.runtimeCfg.config.hub.host}:${port}`;
   }
 
-  public mintMcpToken(projectId: string, agentId: string, sessionId: string): string {
+  public mintMcpToken(
+    projectId: string | null,
+    agentId: string,
+    sessionId: string,
+    scope: AgentRecord["scope"] = "peer",
+    engagementId: string | null = null,
+  ): string {
     const token = `bfmcp_${crypto.randomUUID().replace(/-/g, "")}`;
-    this.mcpTokens.set(token, { projectId, agentId, sessionId });
+    this.mcpTokens.set(token, { projectId, agentId, sessionId, scope, engagementId });
     return token;
   }
 
-  public resolveMcpToken(token: string): { projectId: string; agentId: string; sessionId: string } | null {
+  public resolveMcpToken(token: string): {
+    projectId: string | null;
+    agentId: string;
+    sessionId: string;
+    scope: AgentRecord["scope"];
+    engagementId: string | null;
+  } | null {
     if (!token) return null;
     return this.mcpTokens.get(token) ?? null;
   }
@@ -643,12 +756,31 @@ export class OrchestrationEngine {
     };
   }
 
-  private buildAgentSystemPrompt(agent: Pick<AgentRecord, "scope" | "name" | "projectId" | "worktreePath" | "provider" | "model">): {
+  private buildAgentSystemPrompt(
+    agent: Pick<
+      AgentRecord,
+      "scope" | "name" | "projectId" | "worktreePath" | "provider" | "model" | "profileId" | "engagementId"
+    >,
+  ): {
     systemPrompt: string;
     hash: string;
   } {
     const pluginBlocks = loadActivePluginBlocks(this.runtimeCfg.pluginsDir);
-    const skillsIndex = this.skillRegistry.renderSkillsIndex();
+    const profile = agent.profileId ? this.db.getBotProfile(agent.profileId) : null;
+    const skillsIndex = this.skillRegistry.renderSkillsIndex(profile ? { profileId: profile.id } : undefined);
+    const botIdentityBrief = profile
+      ? [
+          `Profile: ${profile.name} (${profile.role})`,
+          profile.purpose?.trim() ? `Purpose: ${profile.purpose.trim()}` : "",
+          profile.systemPromptSuffix?.trim() ? `Directives:\n${profile.systemPromptSuffix.trim()}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : undefined;
+    const botMemoryL1 = profile ? this.botMemoryService.readMemoryMd(profile.id) : undefined;
+    const botProfileFacts = profile
+      ? this.db.listLiveMemoryFacts(`bot:${profile.id}`, { isStatic: true, limit: 12 }).map((f) => f.factText)
+      : undefined;
     const modelLabel = `${agent.provider}/${agent.model}`;
     if (agent.scope === "global") {
       const metaSpec = this.getMetaPromptSpec();
@@ -659,36 +791,47 @@ export class OrchestrationEngine {
         modelLabel,
         skillsIndex,
         pluginBlocks,
+        botIdentityBrief,
+        botMemoryL1,
+        botProfileFacts,
       });
     }
 
     const project = agent.projectId ? this.db.getProject(agent.projectId) : null;
     const slug = project?.slug ?? "unknown";
     const projectName = project?.name ?? slug;
+    const engagement = agent.engagementId ? this.db.getProjectEngagement(agent.engagementId) : null;
+    const engagementLine = engagement ? `\nEngagement: ${engagement.name} (${engagement.role}, ${engagement.id})` : "";
     if (agent.scope === "project") {
       return this.memory.buildFrozenSystemPrompt({
         identity: `You are the Project Manager for '${projectName}' (${slug}). You own plans/, the Task Board, operator Steers, and Preview Annotations.`,
         toolsBrief: "Break goals into crisp tasks, translate steers/annotations into targeted fix tasks, and coordinate peer bots cleanly.",
-        projectContext: `Project slug: ${slug}\nPlans dir: plans/\nArtifacts dir: artifacts/`,
+        projectContext: `Project slug: ${slug}\nPlans dir: plans/\nArtifacts dir: artifacts/${engagementLine}`,
         worktreePath: agent.worktreePath ?? project?.repoPath,
         namespace: `project:${slug}`,
         projectRoot: project?.rootPath,
         modelLabel,
         skillsIndex,
         pluginBlocks,
+        botIdentityBrief,
+        botMemoryL1,
+        botProfileFacts,
       });
     }
 
     return this.memory.buildFrozenSystemPrompt({
       identity: `You are autonomous ${agent.scope} bot '${agent.name}' working on project '${projectName}'.`,
       toolsBrief: "Work cleanly inside your isolated Git worktree, produce concise handoffs, and avoid unrelated changes.",
-      projectContext: `Project: ${projectName} (${slug})`,
+      projectContext: `Project: ${projectName} (${slug})${engagementLine}`,
       worktreePath: agent.worktreePath,
       namespace: `project:${slug}`,
       projectRoot: project?.rootPath,
       modelLabel,
       skillsIndex,
       pluginBlocks,
+      botIdentityBrief,
+      botMemoryL1,
+      botProfileFacts,
     });
   }
 
@@ -962,10 +1105,46 @@ export class OrchestrationEngine {
         return handleProfileCreateImpl(this.ops, cmd);
       case "profile.list":
         return handleProfileListImpl(this.ops, cmd);
+      case "profile.update":
+        return handleProfileUpdateImpl(this.ops, cmd);
+      case "profile.delete":
+        return handleProfileDeleteImpl(this.ops, cmd);
+      case "profile.bind_skill":
+        return handleProfileBindSkillImpl(this.ops, cmd);
+      case "profile.unbind_skill":
+        return handleProfileUnbindSkillImpl(this.ops, cmd);
+      case "profile.get_memory":
+        return handleProfileGetMemoryImpl(this.ops, cmd);
+      case "profile.update_memory":
+        return handleProfileUpdateMemoryImpl(this.ops, cmd);
+      case "profile.feedback":
+        return handleProfileFeedbackImpl(this.ops, cmd);
+      case "profile.rollback_evolution":
+        return handleProfileRollbackEvolutionImpl(this.ops, cmd);
       case "crew.create":
         return handleCrewCreateImpl(this.ops, cmd);
       case "crew.list":
         return handleCrewListImpl(this.ops, cmd);
+      case "crew.update":
+        return handleCrewUpdateImpl(this.ops, cmd);
+      case "crew.delete":
+        return handleCrewDeleteImpl(this.ops, cmd);
+      case "engagement.assign":
+        return handleEngagementAssignImpl(this.ops, cmd);
+      case "engagement.list":
+        return handleEngagementListImpl(this.ops, cmd);
+      case "engagement.complete":
+        return handleEngagementCompleteImpl(this.ops, cmd);
+      case "engagement.cross_check":
+        return handleEngagementCrossCheckImpl(this.ops, cmd);
+      case "bot.new_context":
+        return handleBotNewContextImpl(this.ops, cmd);
+      case "task.request":
+        return handleTaskRequestImpl(this.ops, cmd);
+      case "task.triage_request":
+        return handleTaskTriageRequestImpl(this.ops, cmd);
+      case "task.complete":
+        return handleTaskCompleteImpl(this.ops, cmd);
       case "mission.quick_run":
         return handleMissionQuickRunImpl(this.ops, cmd);
       case "mission.blueprint_spawn":
@@ -1409,9 +1588,59 @@ export class OrchestrationEngine {
 
   public async handleMcpToolCall(
     toolName: string,
-    body: { projectId: string; agentId: string; args?: Record<string, unknown>; scoped?: boolean },
+    body: { projectId: string | null; agentId: string; args?: Record<string, unknown>; scoped?: boolean },
   ) {
     return handleMcpToolCallImpl(this.ops, toolName, body);
+  }
+
+  private async executeBotEvolution(payload: Record<string, unknown>): Promise<void> {
+    const kind = String(payload.kind ?? "");
+    const profileId = typeof payload.profileId === "string" ? payload.profileId : "";
+    const projectId = typeof payload.projectId === "string" && payload.projectId ? payload.projectId : null;
+    if (!profileId) return;
+
+    try {
+      if (kind === "task_completed") {
+        await this.botEvolutionService.onTaskCompleted({
+          profileId,
+          agentId: typeof payload.agentId === "string" ? payload.agentId : null,
+          projectId,
+          engagementId: typeof payload.engagementId === "string" ? payload.engagementId : null,
+          taskId: typeof payload.taskId === "string" ? payload.taskId : null,
+          taskTitle: String(payload.taskTitle ?? "Task completed"),
+          summary: typeof payload.summary === "string" ? payload.summary : undefined,
+          handoffMd: typeof payload.handoffMd === "string" ? payload.handoffMd : undefined,
+        });
+      } else if (kind === "feedback") {
+        await this.botEvolutionService.applyFeedback({
+          profileId,
+          agentId: typeof payload.agentId === "string" ? payload.agentId : null,
+          projectId,
+          engagementId: typeof payload.engagementId === "string" ? payload.engagementId : null,
+          taskId: typeof payload.taskId === "string" ? payload.taskId : null,
+          sourceRole: (typeof payload.sourceRole === "string"
+            ? payload.sourceRole
+            : "user") as BotFeedbackSourceRole,
+          sourceAgentId: typeof payload.sourceAgentId === "string" ? payload.sourceAgentId : null,
+          rating: (typeof payload.rating === "string" ? payload.rating : "constructive") as BotFeedbackRating,
+          feedbackMd: String(payload.feedbackMd ?? ""),
+          applyEvolution: typeof payload.applyEvolution === "boolean" ? payload.applyEvolution : true,
+        });
+      } else if (kind === "rollback") {
+        const evolutionId = typeof payload.evolutionId === "string" ? payload.evolutionId : "";
+        if (!evolutionId) return;
+        await this.botEvolutionService.rollbackEvolution(
+          profileId,
+          evolutionId,
+          typeof payload.reason === "string" ? payload.reason : undefined,
+        );
+      }
+    } finally {
+      if (projectId) {
+        this.core.emitDirectEvent(`project:${projectId}:board`, "board.updated", this.getProjectBoardSnapshot(projectId));
+      }
+      this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+    }
   }
 
   // --- Phase 3: Conflict Debates, Independent Verifier & Self-Modification ---
@@ -1822,6 +2051,9 @@ export class OrchestrationEngine {
     agents: AgentRecord[];
     tasks: TaskRecord[];
     goals: TeamGoalRecord[];
+    engagements: ProjectEngagementRecord[];
+    crossTeamAudits: CrossTeamAuditRecord[];
+    botFeedback: BotFeedbackRecord[];
   } {
     return getProjectBoardSnapshotImpl(this.ops, projectId);
   }

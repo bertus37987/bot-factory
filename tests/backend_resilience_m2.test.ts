@@ -172,7 +172,7 @@ describe("Milestone M2 — Backend Persistence, DAG & Runtime Resilience", () =>
     const dbDir = makeTempDir("bf-db-idx-");
     const db = new StateDatabase(join(dbDir, "state.db"));
     try {
-      expect(CURRENT_SCHEMA_VERSION).toBe(6);
+      expect(CURRENT_SCHEMA_VERSION).toBe(7);
       const idxs = new Set(
         (db.db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map(
           (r) => r.name,

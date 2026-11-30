@@ -156,15 +156,15 @@
 
 .attachment-fix-now.btn {
   min-height: 30px;
-  border-radius: 0px;
-  background: var(--nous-cobalt, #0847c4);
-  border-color: var(--nous-cobalt-border, rgba(110, 221, 255, 0.32));
-  color: #f7fafd;
+  border-radius: var(--studio-row-radius, 6px);
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .attachment-fix-now.btn:hover:not(:disabled) {
-  background: var(--nous-cobalt-hover, #0e56e5);
-  border-color: var(--nous-cobalt-ice, #6eddff);
+  background: var(--action-primary-hover);
+  border-color: var(--action-primary-hover);
 }
 
 /* ==========================================================================

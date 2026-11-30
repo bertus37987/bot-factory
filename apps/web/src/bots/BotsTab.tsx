@@ -1,14 +1,20 @@
 import type {
   AgentRecord,
   ArtifactEntry,
+  BotProfileRecord,
   BudgetSummaryProjection,
   CheckpointRecord,
+  CrewRecord,
+  CrossTeamAuditRecord,
   DebateMessageRecord,
   DebateRecord,
   GitDiffResponse,
+  HtirSpanRecord,
+  ProjectEngagementRecord,
   ProjectRecord,
   SelfModKind,
   SelfModProposalRecord,
+  SkillRecord,
   TaskRecord,
   TeamGoalRecord,
   TimelineItem,
@@ -25,7 +31,13 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { createPortal } from "react-dom";
-import type { MergeFailureNotice, ProviderSummary, RpcCommandInput, StreamingStore } from "../client/useBotFactory";
+import type {
+  MergeFailureNotice,
+  ProviderSummary,
+  RpcCommandInput,
+  StreamingStore,
+  TraceSummary,
+} from "../client/useBotFactory";
 import {
   PrecisionComposer,
   type AutonomyLevel,
@@ -35,15 +47,25 @@ import {
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
 import { BotChatStream, resolveSingleMentionTarget } from "./BotChatStream";
+import { CrossTeamAuditPanel } from "./CrossTeamAuditPanel";
+import { RosterCrewsView } from "./RosterCrewsView";
 import { TeamOperationsDeck } from "./TeamOperationsDeck";
 import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
+import { TraceInspectorView } from "./TraceInspectorView";
 import "./BotsInbox.css";
 
 const SelfModPanel = lazy(() =>
   import("../phase3/Phase3Panels").then((module) => ({ default: module.SelfModPanel })),
 );
 
-export type BotsSubView = "chat_group" | "chat_single" | "board" | "checkpoints" | "selfmod";
+export type BotsSubView =
+  | "chat_group"
+  | "chat_single"
+  | "board"
+  | "checkpoints"
+  | "selfmod"
+  | "roster"
+  | "traces";
 
 export interface BotsTabProps {
   isVisible: boolean;
@@ -54,6 +76,14 @@ export interface BotsTabProps {
   providers: ProviderSummary[];
   tasks: TaskRecord[];
   goals: TeamGoalRecord[];
+  profiles?: BotProfileRecord[];
+  crews?: CrewRecord[];
+  engagements?: ProjectEngagementRecord[];
+  activeEngagementId?: string | null;
+  onSelectEngagement?: (engagementId: string | null) => void;
+  crossTeamAudits?: CrossTeamAuditRecord[];
+  traces?: TraceSummary[];
+  skillsCatalog?: SkillRecord[];
   timelinesByAgent: Record<string, TimelineItem[]>;
   streamingStore?: StreamingStore;
   streamingBotTextByAgent?: Record<string, string>;
@@ -90,6 +120,7 @@ export interface BotsTabProps {
   }) => Promise<void>;
   costLabel?: string;
   onInspectBot?: (agent: AgentRecord) => void;
+  onInspectProfile?: (profile: BotProfileRecord, linkedAgent?: AgentRecord | null) => void;
   onFocusPane?: () => void;
   onSelectSubView: (view: BotsSubView, agentId?: string | null) => void;
   onOpenProjectModal: () => void;
@@ -103,6 +134,9 @@ export interface BotsTabProps {
   ) => void;
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
   onFetchCheckpoints: (projectId: string, agentId?: string) => Promise<CheckpointRecord[]>;
+  onRefreshRoster?: () => Promise<void>;
+  onFetchTraces?: (opts?: { projectId?: string; profileId?: string; limit?: number }) => Promise<TraceSummary[]>;
+  onFetchTraceSpans?: (traceId: string) => Promise<HtirSpanRecord[]>;
   onNotifyError: (msg: string) => void;
 }
 
@@ -116,6 +150,14 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     providers,
     tasks,
     goals,
+    profiles = [],
+    crews = [],
+    engagements = [],
+    activeEngagementId = null,
+    onSelectEngagement,
+    crossTeamAudits = [],
+    traces = [],
+    skillsCatalog = [],
     timelinesByAgent,
     streamingStore,
     streamingBotTextByAgent,
@@ -146,6 +188,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     onCreateSchedule,
     costLabel,
     onInspectBot,
+    onInspectProfile,
     onFocusPane,
     onSelectSubView,
     onOpenProjectModal,
@@ -153,8 +196,13 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     onOpenBrowserItem,
     onSendCommand,
     onFetchCheckpoints,
+    onRefreshRoster,
+    onFetchTraces,
+    onFetchTraceSpans,
     onNotifyError,
   } = props;
+
+  const [auditPanelOpen, setAuditPanelOpen] = useState(false);
 
   const [effort, setEffort] = useState<ReasoningEffort>("high");
   const [autonomy, setAutonomy] = useState<AutonomyLevel>("medium");
@@ -182,10 +230,34 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
   const [stopConfirmAgentId, setStopConfirmAgentId] = useState<string | null>(null);
   const stopConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const projectAgents = useMemo(
+  const allProjectAgents = useMemo(
     () => (activeProject ? agents.filter((a) => a.projectId === activeProject.id) : []),
     [agents, activeProject],
   );
+
+  const activeEngagement = useMemo(
+    () => (activeEngagementId ? engagements.find((e) => e.id === activeEngagementId) ?? null : null),
+    [engagements, activeEngagementId],
+  );
+
+  const projectAgents = useMemo(() => {
+    if (!activeEngagementId) return allProjectAgents;
+    const scoped = allProjectAgents.filter(
+      (a) => a.engagementId === activeEngagementId || (activeEngagement?.leadAgentId && a.id === activeEngagement.leadAgentId),
+    );
+    return scoped.length > 0 ? scoped : allProjectAgents;
+  }, [allProjectAgents, activeEngagementId, activeEngagement]);
+
+  const scopedTasks = useMemo(
+    () => (activeEngagementId ? tasks.filter((t) => t.engagementId === activeEngagementId) : tasks),
+    [tasks, activeEngagementId],
+  );
+
+  const scopedGoals = useMemo(() => {
+    if (!activeEngagementId) return goals;
+    const matched = goals.filter((g) => g.engagementId === activeEngagementId);
+    return matched.length > 0 ? matched : goals;
+  }, [goals, activeEngagementId]);
 
   const teamLead = useMemo(
     () => projectAgents.find((a) => a.scope === "project") ?? null,
@@ -303,8 +375,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
   }, [activeSubView, activeAgent, projectAgents, timelinesByAgent]);
 
   const activeGoal = useMemo(
-    () => goals.find((g) => g.status === "active") ?? goals[0] ?? null,
-    [goals],
+    () => scopedGoals.find((g) => g.status === "active") ?? scopedGoals[0] ?? null,
+    [scopedGoals],
   );
 
   const activeModelLabel = useMemo(() => {
@@ -351,6 +423,11 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
         specMd: input.specMd,
         priority: input.priority,
         ...(input.dependsOn.length > 0 ? { dependsOn: input.dependsOn } : {}),
+        ...(input.engagementId
+          ? { engagementId: input.engagementId }
+          : activeEngagementId
+            ? { engagementId: activeEngagementId }
+            : {}),
       });
       if (input.assignedAgentId && created?.task?.id) {
         await onSendCommand({
@@ -545,10 +622,16 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
         <TeamOperationsDeck
           project={activeProject}
           agents={projectAgents}
-          tasks={tasks}
+          tasks={scopedTasks}
           activeGoal={activeGoal}
           activeSubView={activeSubView}
           activeAgentId={activeAgent?.id ?? null}
+          engagements={engagements}
+          activeEngagementId={activeEngagementId}
+          onSelectEngagement={onSelectEngagement}
+          auditPanelOpen={auditPanelOpen}
+          onToggleAuditPanel={() => setAuditPanelOpen((v) => !v)}
+          auditsCount={crossTeamAudits.length}
           costSummary={costSummary}
           monogramMode={monogramMode}
           onSelectSubView={onSelectSubView}
@@ -579,7 +662,31 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           </div>
         )}
 
-        {!activeProject && activeSubView !== "selfmod" && (
+        {activeProject &&
+          activeSubView !== "roster" &&
+          activeSubView !== "traces" &&
+          activeSubView !== "selfmod" &&
+          (engagements.filter((e) => e.status === "active").length >= 2 || auditPanelOpen) && (
+            <div style={{ padding: "12px 18px 0" }}>
+              <CrossTeamAuditPanel
+                project={activeProject}
+                engagements={engagements}
+                audits={crossTeamAudits}
+                onSendCommand={onSendCommand}
+                onNotifyError={onNotifyError}
+                onClose={
+                  engagements.filter((e) => e.status === "active").length < 2
+                    ? () => setAuditPanelOpen(false)
+                    : undefined
+                }
+              />
+            </div>
+          )}
+
+        {!activeProject &&
+          activeSubView !== "selfmod" &&
+          activeSubView !== "roster" &&
+          activeSubView !== "traces" && (
           <div className="bots-empty-state">
             <div className="bots-empty-title">No Project Team Active</div>
             <p className="bots-empty-sub">
@@ -605,7 +712,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             streamingStore={streamingStore}
             streamingBotTextByAgent={streamingBotTextByAgent}
             streamingBotThoughtByAgent={streamingBotThoughtByAgent}
-            tasks={tasks}
+            tasks={scopedTasks}
             debates={debates}
             debateMessages={debateMessagesByDebate}
             verifications={verifications}
@@ -641,9 +748,11 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           <TodoBoardView
             project={activeProject}
             tasks={tasks}
-            agents={projectAgents}
-            goals={goals}
+            agents={allProjectAgents}
+            goals={scopedGoals}
             verifications={verifications}
+            activeEngagementId={activeEngagementId}
+            activeEngagement={activeEngagement}
             busyAction={boardBusy}
             onCreateTask={handleCreateTodoTask}
             onDispatchTask={(taskId, agentId) =>
@@ -675,9 +784,57 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 }),
               )
             }
+            onTriageTask={(taskId, decision, assignAgentId, triageNote) =>
+              runSafe(`board:triage:${taskId}`, () =>
+                onSendCommand({
+                  type: "task.triage_request",
+                  projectId: activeProject.id,
+                  taskId,
+                  decision,
+                  ...(assignAgentId ? { assignAgentId } : {}),
+                  ...(triageNote ? { triageNote } : {}),
+                }),
+              )
+            }
             onSelectBot={(agentId) => onSelectSubView("chat_single", agentId)}
             onOpenBrowserItem={onOpenBrowserItem}
           />
+        )}
+
+        {activeSubView === "roster" && (
+          <div className="bots-workbench-pad">
+            <RosterCrewsView
+              profiles={profiles}
+              crews={crews}
+              agents={agents}
+              providers={providers}
+              activeProject={activeProject}
+              skillsCatalog={skillsCatalog}
+              onSendCommand={onSendCommand}
+              onRefresh={onRefreshRoster}
+              onInspectProfile={onInspectProfile}
+              onEngagementAssigned={(eng) => {
+                onSelectEngagement?.(eng.id);
+                onSelectSubView("chat_group", eng.leadAgentId ?? null);
+              }}
+              onNotifyError={onNotifyError}
+            />
+          </div>
+        )}
+
+        {activeSubView === "traces" && (
+          <div className="bots-workbench-pad">
+            <TraceInspectorView
+              projects={projects}
+              profiles={profiles}
+              agents={agents}
+              activeProjectId={activeProject?.id ?? null}
+              initialTraces={traces}
+              onFetchTraces={onFetchTraces ?? (async () => traces)}
+              onFetchTraceSpans={onFetchTraceSpans ?? (async () => [])}
+              onNotifyError={onNotifyError}
+            />
+          </div>
         )}
 
         {activeSubView === "checkpoints" && (

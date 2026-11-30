@@ -28,6 +28,9 @@ export interface FrozenPromptInput {
   worktreePath?: string | null;
   skillsIndex?: string;
   pluginBlocks?: Array<{ id: string; content: string }>;
+  botIdentityBrief?: string;
+  botMemoryL1?: string;
+  botProfileFacts?: string[];
   namespace: string;
   projectRoot?: string;
   modelLabel: string;
@@ -313,12 +316,28 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       return kept.join("\n");
     })();
 
+    const botIdentityBlock = input.botIdentityBrief?.trim()
+      ? `## Bot Identity\n${input.botIdentityBrief.trim()}`
+      : "";
+    const botMemoryL1Block = input.botMemoryL1?.trim()
+      ? `## BOT_MEMORY.md\n${input.botMemoryL1.trim().slice(0, 4000)}`
+      : "";
+    const botProfileFactsLines = (input.botProfileFacts ?? [])
+      .map((fact) => fact.trim())
+      .filter(Boolean)
+      .map((fact) => (fact.startsWith("- ") ? fact : `- ${fact}`));
+    const botProfileFactsBlock =
+      botProfileFactsLines.length > 0 ? `## Bot Profile Memory\n${botProfileFactsLines.join("\n")}` : "";
+
     const tier3Volatile = [
       "<!-- TIER:VOLATILE_FROZEN_SNAPSHOT -->",
       boundedSkillsIndex ? `## Skills\n${boundedSkillsIndex}` : "",
       `## USER.md ${userL1.gaugeHeader}\n${userL1.content}`,
       `## GLOBAL_MEMORY.md ${globalL1.gaugeHeader}\n${globalL1.content}`,
       projectL1 ? `## PROJECT MEMORY.md ${projectL1.gaugeHeader}\n${projectL1.content}` : "",
+      botIdentityBlock,
+      botMemoryL1Block,
+      botProfileFactsBlock,
       profileLines.length > 0 ? `## Always-On Profile (${input.namespace})\n${profileLines.join("\n")}` : "",
       renderedPlugins.length > 0 ? `## Plugins\n${renderedPlugins.join("\n\n")}` : "",
       `Runtime Model: ${input.modelLabel}`,

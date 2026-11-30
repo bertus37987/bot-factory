@@ -1,20 +1,19 @@
 /* ==========================================================================
-   Nous Obsidian Theme & Topology B Overrides
-   Zero Purple Neon · Strictly <= 3 Blur Layers (.icon-rail, docked browser, .pc-card)
+   Monochrome Vercel × Linear SaaS Theme Overrides
+   Zero Cobalt · Zero Purple · Zero Heavy Backdrop Blur · Crisp SaaS Radii
    ========================================================================== */
 
 .bf-pixel-icon {
   display: inline-block;
   flex-shrink: 0;
-  image-rendering: pixelated;
 }
 
-/* Global razor-sharp architectural geometry across both themes */
+/* Crisp SaaS Radii Mapping */
 :is(
   .rail-mode-btn,
   .rail-util-btn,
   .rail-needs-you-pin,
-  .rail-badge,
+  .rail-collapse-btn,
   .drawer-close-btn,
   .drawer-new-btn,
   .drawer-proj-title,
@@ -24,142 +23,114 @@
   .subagent-node,
   .bot-roster-row,
   .btn,
-  .pill,
-  .mono-tag,
-  .kbd-chip,
   .field-input,
   .field-textarea,
   .field-select,
-  .inline-error,
-  .pc-card,
-  .pc-diff-tray,
-  .pc-diff-btn,
-  .pc-diff-close,
   .pc-btn,
   .pc-autonomy,
   .pc-model-btn,
   .pc-model-static,
   .pc-context-ring,
-  .pc-send,
-  .pc-sending,
-  .pc-pop,
-  .pc-pop.pc-model-pop,
   .pc-pop-item,
   .pc-pop-slash .pc-pop-item,
   .pc-model-search,
   .pc-model-option,
-  .pc-model-radio,
-  .pc-model-runtime,
-  .pc-model-type,
   .pc-chip,
   .pc-att-chip,
-  .pc-att-thumb,
-  .pc-att-icon,
-  .pc-att-remove,
-  .pc-resize-grip-bar,
-  .pc-command-token,
+  .pc-diff-btn,
+  .pc-diff-close,
   .bf-effort-trigger,
-  .bf-effort-dot-pill,
-  .bf-effort-popover,
-  .bf-effort-track-bg,
-  .bf-effort-track-fill,
-  .bf-effort-stop-dot,
-  .bf-effort-thumb,
-  .chat-bubble-human,
-  .chat-prose-assistant,
-  .chat-memory-badge,
-  .chat-thought-pill,
-  .chat-thinking-row,
-  .chat-jump-latest.btn,
-  .inline-preview-card,
-  .inline-preview-icon,
-  .delivery-card,
-  .bcs-bubble,
-  .bcs-bubble.bot,
-  .bcs-bubble.human,
-  .bcs-time-sep > span,
-  .bcs-msg-eyebrow,
-  .bcs-trace-head,
-  .bcs-trace-diff,
-  .bcs-artifact,
-  .bcs-verify-chip,
-  .bcs-verify-tag,
-  .bcs-progress,
-  .bcs-task,
-  .bcs-task-status,
-  .bcs-task-btn,
-  .bcs-team-pill,
-  .bots-team-trigger,
-  .bots-team-pop,
-  .bots-team-pop input,
-  .bots-team-pop [role="option"],
-  .bots-jump-slot button,
-  .kanban-col,
-  .task-card,
-  .debate-msg,
-  .subview-tabs,
   .subview-tab,
   .browser-tab,
   .browser-tab-close,
   .browser-omnibox,
+  .iab-image-tool,
+  .palette-item,
+  .todo-board-tab,
+  .todo-board-select,
+  .todo-board-btn,
+  .todo-board-textarea,
+  .todo-board-chevron-btn,
+  .bcs-task,
+  .bcs-task-btn,
+  .bcs-team-pill,
+  .bots-team-trigger,
+  .bots-team-pop [role="option"],
+  .bots-jump-slot button,
+  .attachment-action.btn,
+  .agent-profile-trigger,
+  .chat-jump-latest.btn
+) {
+  border-radius: var(--studio-row-radius, 6px);
+}
+
+:is(
+  .inline-error,
+  .pc-diff-tray,
+  .pc-pop,
+  .pc-pop.pc-model-pop,
+  .bf-effort-popover,
+  .inline-preview-card,
+  .delivery-card,
+  .bcs-trace-body,
+  .bcs-artifact,
+  .bcs-progress,
+  .kanban-col,
+  .task-card,
+  .debate-msg,
+  .subview-tabs,
   .image-zoom-toolbar,
   .iab-image-toolbar,
-  .iab-image-tool,
   .modal-card,
   .settings-tabs,
   .memory-studio-tabs,
   .secret-row,
   .checkpoint-row,
-  .memory-gauge,
-  .memory-gauge-fill,
   .palette-card,
   .palette-search-row,
-  .palette-item,
   .auth-gate-card,
   .escalation-inbox,
   .escalation-card,
   .escalation-cmd,
   .toast-item,
-  .skeleton-bar,
-  .agent-profile-trigger,
   .agent-profile-card,
-  .attachment-action.btn,
-  .reply-quote-bar,
-  .mention-chip,
-  .bf-job-pill,
+  .bots-team-pop,
   .todo-board-error,
   .todo-board-header,
-  .todo-board-goal-chip,
-  .todo-board-pct,
-  .todo-board-progress-track,
-  .todo-board-progress-fill,
   .todo-board-segmented,
-  .todo-board-tab,
-  .todo-board-filter-pill,
   .todo-board-quickadd,
-  .todo-board-quickadd-icon,
-  .todo-board-select,
-  .todo-board-btn,
-  .todo-board-textarea,
-  .todo-board-dag-chip,
-  .todo-board-section-toggle,
-  .todo-board-section-count,
-  .todo-board-group-bot-btn,
   .todo-board-rows-card,
-  .todo-board-chevron-btn,
-  .todo-board-pill,
-  .todo-board-priority,
-  .todo-board-bot-pill,
   .todo-board-spec-box,
-  .todo-board-dep-btn,
   .todo-board-verify-box,
-  .todo-board-branch-tag,
-  .todo-board-empty
+  .todo-board-empty,
+  .nyr-shell
 ) {
-  border-radius: 0px;
+  border-radius: var(--studio-panel-radius, 8px);
 }
 
-/* Oswald condensed uppercase micro-labels & eyebrows */
+:is(
+  .chat-bubble-human,
+  .chat-prose-assistant,
+  .bcs-bubble,
+  .bcs-bubble.bot,
+  .bcs-bubble.human
+) {
+  border-radius: var(--studio-message-radius, 8px);
+}
+
+:is(.pc-card, .chat-root .pc-card, .bots-center-shell .pc-card) {
+  border-radius: var(--studio-composer-radius, 12px);
+}
+
+:is(.rail-badge, .pill, .bf-job-pill, .todo-board-pill, .todo-board-filter-pill) {
+  border-radius: var(--radius-pill, 9999px);
+}
+
+:is(.mono-tag, .kbd-chip, .pc-att-thumb, .pc-att-icon, .pc-command-token, .pc-model-runtime, .pc-model-type, .bcs-verify-chip, .bcs-verify-tag, .bcs-task-status) {
+  border-radius: var(--radius-xs, 4px);
+}
+
+/* Normal-Case Clean Inter Typography (No Uppercase Display Banners / No Serif) */
 .rail-label,
 .drawer-title,
 .drawer-proj-title,
@@ -169,42 +140,46 @@
 .todo-board-tab,
 .todo-board-filter-pill,
 .bf-job-pill,
-.pill {
-  font-family: var(--font-display);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-oswald);
+.pill,
+.center-header-title,
+.modal-title,
+.chat-empty-title,
+.team-ops-goal-title,
+.bots-empty-title,
+.bcs-empty-title,
+.rangefinder-title,
+.nyr-title,
+.routine-title,
+.pc-pop-sec {
+  font-family: var(--font-sans);
+  text-transform: none;
+  font-style: normal;
 }
 
-.rail-label {
-  font-size: 9.5px;
+.center-header-title,
+.modal-title,
+.chat-empty-title,
+.team-ops-goal-title,
+.bots-empty-title,
+.bcs-empty-title,
+.rangefinder-title,
+.nyr-title {
+  letter-spacing: -0.02em;
+  font-weight: 600;
 }
 
 .drawer-title {
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
-/* Active navigation & selection — Restrained Nous Cobalt */
+/* Active Navigation & Selection — Monochrome Zinc Fill */
 .rail-mode-btn.active,
 .rail-util-btn.active {
-  background: var(--studio-selected);
+  background: var(--bg-active);
   color: var(--ink-primary);
-  border-color: var(--accent-cobalt-border);
-  box-shadow: inset 2px 0 0 var(--nous-cobalt);
-}
-
-.rail-badge {
-  background: var(--nous-cobalt);
-  color: var(--nous-alabaster);
-  border: 1px solid var(--nous-cobalt-border);
-}
-
-[data-theme="vanta"] .rail-badge.danger,
-[data-theme="vanta"] .rail-needs-you-pin .rail-badge,
-[data-theme="light"] .rail-badge.danger,
-[data-theme="light"] .rail-needs-you-pin .rail-badge {
-  background: var(--nous-vermilion);
-  color: #080b0f;
-  border-color: var(--nous-vermilion-border);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .drawer-item.active,
@@ -212,100 +187,240 @@
 .bot-roster-row.active,
 .subagent-node.active,
 .bots-inbox-drawer :is(.bot-roster-row, .subagent-node)[aria-current="true"] {
-  background: var(--studio-selected);
+  background: var(--bg-active);
   border-color: transparent;
-  box-shadow: inset 2px 0 0 var(--nous-cobalt);
+  box-shadow: none;
+  color: var(--ink-primary);
 }
 
-/* Primary & Accent CTAs — Restrained Nous Cobalt */
+/* Primary & Accent CTAs — Solid Inverted Black & White */
 :is([data-theme="vanta"], [data-theme="light"]) .btn.primary,
 :is([data-theme="vanta"], [data-theme="light"]) .btn.accent,
 :is([data-theme="vanta"], [data-theme="light"]) .todo-board-btn.is-primary,
-:is([data-theme="vanta"], [data-theme="light"]) .todo-board-btn.is-accent {
-  background: var(--nous-cobalt);
-  border-color: var(--nous-cobalt-border);
-  color: #f7fafd;
+:is([data-theme="vanta"], [data-theme="light"]) .todo-board-btn.is-accent,
+:is([data-theme="vanta"], [data-theme="light"]) .attachment-fix-now.btn {
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-fg);
   box-shadow: none;
 }
 
 :is([data-theme="vanta"], [data-theme="light"]) .btn.primary:hover:not(:disabled),
 :is([data-theme="vanta"], [data-theme="light"]) .btn.accent:hover:not(:disabled),
 :is([data-theme="vanta"], [data-theme="light"]) .todo-board-btn.is-primary:hover:not(:disabled),
-:is([data-theme="vanta"], [data-theme="light"]) .todo-board-btn.is-accent:hover:not(:disabled) {
-  background: var(--nous-cobalt-hover);
-  border-color: var(--nous-cobalt-ice);
+:is([data-theme="vanta"], [data-theme="light"]) .todo-board-btn.is-accent:hover:not(:disabled),
+:is([data-theme="vanta"], [data-theme="light"]) .attachment-fix-now.btn:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+  border-color: var(--action-primary-hover);
   box-shadow: none;
 }
 
-.pc-send:not(:disabled) {
-  background: var(--nous-cobalt);
-  border: 1px solid var(--nous-cobalt-border);
-  color: #f7fafd;
+/* PrecisionComposer Solid Inverted B&W Overrides (supersedes PrecisionComposer.css) */
+:is(:root, [data-theme]) .pc-root .pc-card {
+  border-radius: var(--studio-composer-radius, 12px);
+  background: var(--bg-elevated);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--glass-3-shadow);
+}
+
+:is(:root, [data-theme]) .pc-root .pc-card::before {
+  display: none;
+}
+
+:is(:root, [data-theme]) .pc-root .pc-card:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: var(--focus-ring), var(--glass-3-shadow);
+}
+
+:is(:root, [data-theme]) .pc-root .pc-card.has-escalations {
+  border-top-color: var(--status-warning-ink);
+  box-shadow:
+    inset 0 2px 0 var(--status-warning-ink),
+    var(--glass-3-shadow);
+}
+
+.pc-root .pc-needs-you-tab {
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-ink);
+  font-family: var(--font-sans);
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+.pc-root .pc-resize-grip:hover .pc-resize-grip-bar,
+.pc-root .pc-resize-grip[data-dragging="true"] .pc-resize-grip-bar {
+  background: var(--ink-primary);
+}
+
+.pc-root .pc-att-icon {
+  color: var(--ink-secondary);
+}
+
+.pc-root .pc-input-layer .pc-input::selection {
+  background: var(--bg-active);
+}
+
+.pc-root .pc-command-token {
+  background: var(--bg-active);
+  box-shadow: 0 0 0 2px var(--bg-active);
+  color: var(--ink-primary);
+}
+
+.pc-root .pc-pop-slash .pc-pi-cmd {
+  color: var(--ink-primary);
+}
+
+:is(:root, [data-theme]) .pc-root .pc-card .pc-send.pc-send-capsule {
+  border-radius: var(--studio-row-radius, 6px);
+  background: var(--action-primary-bg);
+  border: 1px solid var(--action-primary-bg);
+  color: var(--action-primary-fg);
   box-shadow: none;
 }
 
-.pc-send:hover:not(:disabled) {
-  background: var(--nous-cobalt-hover);
-  border-color: var(--nous-cobalt-ice);
+:is(:root, [data-theme]) .pc-root .pc-card .pc-send.pc-send-capsule:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+  border-color: var(--action-primary-hover);
   box-shadow: none;
 }
 
+:is(:root, [data-theme]) .pc-root .pc-card .pc-send.pc-send-capsule:disabled {
+  background: var(--bg-surface-subtle);
+  border-color: var(--border-hairline);
+  color: var(--ink-faint);
+  box-shadow: none;
+}
+
+.pc-root .pc-model-option.on {
+  background: var(--bg-active);
+  box-shadow: none;
+}
+
+.pc-root .pc-model-option.focused {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.pc-root .pc-model-check,
+.pc-root .pc-model-footnote {
+  color: var(--ink-primary);
+}
+
+.pc-root .pc-model-option.on .pc-model-runtime {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-subtle);
+  color: var(--ink-primary);
+}
+
+.pc-root .pc-sched-input:focus,
+.pc-root .pc-sched-textarea:focus,
+.pc-root .pc-model-search:focus,
+.pc-root .pc-sched-preset.on,
+.pc-root .pc-sched-preset:hover {
+  border-color: var(--border-strong);
+}
+
+.pc-root .pc-sched-kind-btn.on {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.pc-root .pc-sched-submit {
+  border-radius: var(--studio-row-radius, 6px);
+  border: 1px solid var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
+}
+
+.nyr-shell {
+  background: var(--bg-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--status-warning-border);
+  box-shadow: var(--shadow-modal);
+}
+
+.nyr-option-card.selected {
+  border-color: var(--ink-primary);
+  background: var(--bg-active);
+  box-shadow: none;
+}
+
+.nyr-option-kicker {
+  color: var(--ink-primary);
+}
+
+.nyr-ship-btn.primary {
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
+}
+
+.nyr-ship-btn.primary:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+}
+
+/* Effort Slider Monochrome */
 .bf-effort-track-fill,
 .todo-board-progress-fill:not(.is-complete),
 .memory-gauge-fill {
-  background: linear-gradient(90deg, var(--nous-cobalt-deep) 0%, var(--nous-cobalt) 70%, var(--nous-cobalt-ice) 100%);
+  background: var(--ink-primary);
   box-shadow: none;
 }
 
 .bf-effort-thumb {
   background: var(--bg-canvas);
-  border: 2px solid var(--nous-cobalt-ice);
+  border: 2px solid var(--ink-primary);
   box-shadow: none;
 }
 
 /* ==========================================================================
-   Vanta Obsidian Theme Overrides ([data-theme="vanta"])
+   Dark & Light Theme Surface Consistency
    ========================================================================== */
 
-[data-theme="vanta"] .app-shell-v3 {
-  background: transparent;
+[data-theme="vanta"] .app-shell-v3,
+[data-theme="light"] .app-shell-v3 {
+  background: var(--bg-canvas);
 }
 
-[data-theme="vanta"] .icon-rail {
-  background: var(--glass-1-bg);
-  border-right-color: var(--glass-1-border);
+[data-theme="vanta"] .icon-rail,
+[data-theme="light"] .icon-rail {
+  background: var(--bg-surface);
+  border-right-color: var(--border-subtle);
 }
 
 [data-theme="vanta"] .side-drawer,
 [data-theme="vanta"] .modal-header,
 [data-theme="vanta"] .modal-footer,
-[data-theme="vanta"] .escalation-header {
-  background: var(--nous-obsidian);
-  border-color: var(--nous-hairline-color);
+[data-theme="vanta"] .escalation-header,
+[data-theme="light"] .side-drawer,
+[data-theme="light"] .modal-header,
+[data-theme="light"] .modal-footer,
+[data-theme="light"] .escalation-header {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
 }
 
-[data-theme="vanta"] .browser-chrome-tabs,
-[data-theme="vanta"] .browser-chrome-nav {
-  background: transparent;
-  border-color: var(--nous-hairline-color);
-}
-
-[data-theme="vanta"] .center-header {
-  background: var(--nous-obsidian);
-  border-bottom: var(--nous-hairline);
-}
-
+[data-theme="vanta"] .center-header,
 [data-theme="vanta"] .chat-root,
-[data-theme="vanta"] .bots-center-shell {
-  background: var(--nous-obsidian);
+[data-theme="vanta"] .bots-center-shell,
+[data-theme="light"] .center-header,
+[data-theme="light"] .chat-root,
+[data-theme="light"] .bots-center-shell {
+  background: var(--bg-canvas);
 }
 
-[data-theme="vanta"] .iab-shell {
-  background: transparent;
+[data-theme="vanta"] .center-header,
+[data-theme="light"] .center-header {
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 [data-theme="vanta"] .chat-empty,
-[data-theme="vanta"] .bots-empty-state {
+[data-theme="vanta"] .bots-empty-state,
+[data-theme="light"] .chat-empty,
+[data-theme="light"] .bots-empty-state {
   border: none;
   background: transparent;
   box-shadow: none;
@@ -319,126 +434,83 @@
   .debate-msg,
   .subview-tabs,
   .delivery-card
+),
+[data-theme="light"] :is(
+  .drawer-new-btn,
+  .goal-banner,
+  .kanban-col,
+  .task-card,
+  .debate-msg,
+  .subview-tabs,
+  .delivery-card
 ) {
-  background: var(--nous-slate-1);
-  border-color: var(--nous-hairline-color);
-}
-
-[data-theme="vanta"] :is(.chat-thinking-row, .chat-memory-badge, .chat-thought-pill) {
-  background: transparent;
-  border-color: var(--nous-hairline-color);
+  background: var(--bg-surface);
+  border-color: var(--border-hairline);
 }
 
 [data-theme="vanta"] .browser-tab.active,
 [data-theme="vanta"] .subview-tab.active,
-[data-theme="vanta"] .todo-board-tab.is-active {
-  background: var(--studio-selected);
-  border-color: var(--accent-cobalt-border);
+[data-theme="vanta"] .todo-board-tab.is-active,
+[data-theme="light"] .browser-tab.active,
+[data-theme="light"] .subview-tab.active,
+[data-theme="light"] .todo-board-tab.is-active {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
   color: var(--ink-primary);
-  box-shadow: inset 0 -2px 0 var(--nous-cobalt);
-}
-
-[data-theme="vanta"] :is(
-  .drawer-item:hover,
-  .drawer-thread-item:hover,
-  .bot-roster-row:hover,
-  .browser-tab:hover,
-  .rail-mode-btn:hover,
-  .rail-util-btn:hover
-) {
-  background: var(--bg-hover);
-  border-color: var(--nous-hairline-color);
-}
-
-[data-theme="vanta"] .drawer-item,
-[data-theme="vanta"] .drawer-thread-item,
-[data-theme="vanta"] .browser-tab {
-  border-color: transparent;
-}
-
-[data-theme="vanta"] .pc-diff-tray {
-  background: var(--nous-slate-1);
-  border: var(--nous-hairline);
-  border-bottom: none;
   box-shadow: none;
 }
 
-/* Preserve Leica Glass-3 on .pc-card */
-[data-theme="vanta"] .pc-card,
-[data-theme="vanta"] .chat-root .pc-card,
-[data-theme="vanta"] .bots-center-shell .pc-card {
-  background: var(--glass-3-bg);
-  backdrop-filter: var(--glass-3-blur);
-  -webkit-backdrop-filter: var(--glass-3-blur);
-  border: 1px solid var(--glass-3-border);
-  box-shadow: var(--glass-3-shadow);
-}
-
-[data-theme="vanta"] .pc-card:focus-within {
-  border-color: var(--accent-cobalt-border);
-  box-shadow: var(--focus-ring), var(--glass-3-shadow);
-}
-
-/* Floating overlays/popovers/modals: Matte Obsidian Slate, ZERO backdrop-filter */
+/* Floating Overlays & Popovers — Solid Elevated Monochrome, Zero Blur */
 [data-theme="vanta"] .pc-pop,
 [data-theme="vanta"] .palette-card,
 [data-theme="vanta"] .modal-card,
 [data-theme="vanta"] .escalation-inbox,
 [data-theme="vanta"] .bots-team-pop,
 [data-theme="vanta"] .bf-effort-popover,
-[data-theme="vanta"] .agent-profile-card {
-  background: var(--nous-slate-1);
-  border: var(--nous-hairline-strong);
+[data-theme="vanta"] .agent-profile-card,
+[data-theme="light"] .pc-pop,
+[data-theme="light"] .palette-card,
+[data-theme="light"] .modal-card,
+[data-theme="light"] .escalation-inbox,
+[data-theme="light"] .bots-team-pop,
+[data-theme="light"] .bf-effort-popover,
+[data-theme="light"] .agent-profile-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-modal);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-[data-theme="vanta"] .bots-topbar .bots-team-pop {
-  background: var(--nous-slate-1);
-  border: var(--nous-hairline-strong);
-  box-shadow: var(--shadow-modal);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-[data-theme="vanta"] .pc-model-btn,
-[data-theme="vanta"] .pc-btn,
-[data-theme="vanta"] .pc-context-ring,
-[data-theme="vanta"] .pc-diff-btn,
-[data-theme="vanta"] .btn:not(.primary):not(.accent):not(.danger):not(.ghost):not(.active-outline),
-[data-theme="vanta"] .pc-model-search,
-[data-theme="vanta"] .field-input,
-[data-theme="vanta"] .field-textarea,
-[data-theme="vanta"] .field-select {
-  background: transparent;
-  border: var(--nous-hairline);
-}
-
-[data-theme="vanta"] .pc-model-btn:hover:not(:disabled),
-[data-theme="vanta"] .pc-btn:hover:not(:disabled),
-[data-theme="vanta"] .btn:not(.primary):not(.accent):not(.danger):not(.ghost):not(.active-outline):hover:not(:disabled),
-[data-theme="vanta"] .pc-model-search:focus,
-[data-theme="vanta"] .field-input:focus,
-[data-theme="vanta"] .field-textarea:focus {
-  border-color: var(--accent-cobalt-border);
-  background: var(--bg-hover);
+[data-theme="vanta"] .pc-model-option.on,
+[data-theme="vanta"] .pc-pop-item.on,
+[data-theme="vanta"] .palette-item.selected,
+[data-theme="light"] .pc-model-option.on,
+[data-theme="light"] .pc-pop-item.on,
+[data-theme="light"] .palette-item.selected {
+  background: var(--bg-active);
   box-shadow: none;
 }
 
-/* Unbubbled Editorial Chat Turns — Override legacy BotsInbox.css & responsive.css */
+[data-theme="vanta"] .pc-model-provider-head,
+[data-theme="light"] .pc-model-provider-head {
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+[data-theme="vanta"] .modal-backdrop {
+  background: var(--bg-overlay);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Chat Turn Polish */
 [data-theme="vanta"] .chat-root .chat-prose-assistant.role-orchestrator,
 [data-theme="light"] .chat-root .chat-prose-assistant.role-orchestrator {
   background: transparent;
   border: none;
-  border-left: 2px solid var(--nous-cobalt);
-  box-shadow: none;
-}
-
-[data-theme="vanta"] .chat-root :is(.inline-preview-card, .delivery-card),
-[data-theme="vanta"] .bcs-root .bcs-artifact {
-  background: var(--nous-slate-1);
-  border: var(--nous-hairline);
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0;
   box-shadow: none;
 }
 
@@ -446,10 +518,11 @@
 [data-theme="vanta"] .bots-center-shell .bcs-root .bcs-bubble.human,
 [data-theme="light"] .chat-root .chat-bubble-human,
 [data-theme="light"] .bots-center-shell .bcs-root .bcs-bubble.human {
-  background: transparent;
+  background: var(--studio-outgoing);
   color: var(--ink-primary);
-  border: none;
-  border-right: 2px solid var(--nous-hairline-strong-color);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--studio-message-radius, 8px);
+  padding: 8px 14px;
   box-shadow: none;
 }
 
@@ -457,37 +530,7 @@
 [data-theme="light"] .bots-center-shell .bcs-root .bcs-bubble.bot {
   background: transparent;
   border: none;
-  border-left: 2px solid var(--nous-hairline-strong-color);
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0;
   box-shadow: none;
-}
-
-[data-theme="vanta"] .bot-roster-row {
-  margin-bottom: 0px;
-}
-
-[data-theme="vanta"] .modal-backdrop {
-  background: rgba(0, 0, 0, 0.78);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-[data-theme="vanta"] .pc-model-option.on,
-[data-theme="vanta"] .pc-pop-item.on,
-[data-theme="vanta"] .palette-item.selected {
-  background: var(--studio-selected);
-  box-shadow: inset 2px 0 0 var(--nous-cobalt);
-}
-
-[data-theme="vanta"] .pc-model-provider-head {
-  background: var(--nous-obsidian);
-  border-bottom: var(--nous-hairline);
-}
-
-[data-theme="light"] .chat-turn-time.human {
-  color: var(--ink-muted);
-}
-
-[data-theme="light"] .pc-card:focus-within {
-  border-color: var(--nous-cobalt);
-  box-shadow: var(--focus-ring), var(--glass-3-shadow);
 }

@@ -117,7 +117,7 @@ describe("Wave A — Unified Security, Schema v6 Migration, Worktree Guard & Boo
         schema_version: number;
       };
       expect(meta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
-      expect(CURRENT_SCHEMA_VERSION).toBe(6);
+      expect(CURRENT_SCHEMA_VERSION).toBe(7);
       const fkViolations = db.db.query("PRAGMA foreign_key_check").all();
       expect(fkViolations).toHaveLength(0);
       const goals = db.listTeamGoals("proj_mig");
@@ -195,7 +195,7 @@ describe("Wave A — Unified Security, Schema v6 Migration, Worktree Guard & Boo
       const meta = db.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(meta.schema_version).toBe(6);
+      expect(meta.schema_version).toBe(7);
       expect(db.db.query("PRAGMA foreign_key_check").all()).toHaveLength(0);
       db.db.query("UPDATE tasks SET status = 'awaiting_human' WHERE id = 'task_v5_1'").run();
       const row = db.db.query("SELECT status FROM tasks WHERE id = 'task_v5_1'").get() as { status: string };

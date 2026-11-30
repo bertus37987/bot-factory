@@ -1,4 +1,4 @@
-import { MCP_TOOLS, type McpToolDef } from "../mcp/mcpBridge";
+import { ALL_MCP_TOOLS, getToolsForScope, MCP_TOOLS, type McpToolDef } from "../mcp/mcpBridge";
 
 export type ToolScope = "global" | "project" | "peer" | "sidekick" | "verifier";
 
@@ -24,6 +24,17 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "bf_subagent_status",
   "bf_skill_list",
   "bf_skill_read",
+  "bf_profile_list",
+  "bf_crew_list",
+  "bf_team_list",
+  "bf_bot_memory_read",
+  "bf_projects_list",
+  "bf_team_status",
+  "bf_config_get",
+  "bf_repo_tree",
+  "bf_repo_read",
+  "bf_repo_diff",
+  "bf_schedule_list",
   CODEMODE_TOOL_NAME,
 ]);
 
@@ -35,6 +46,8 @@ const MUTATING_TOOLS: ReadonlySet<string> = new Set([
   "bf_handoff_write",
   "bf_fix_task_resolve",
   "bf_debate_post",
+  "bf_task_request",
+  "bf_task_complete",
 ]);
 
 const GENERIC_OUTPUT_SCHEMA: Record<string, unknown> = { type: "object", additionalProperties: true };
@@ -65,9 +78,14 @@ export class ToolRegistry {
   /**
    * Tools safe to expose inside CodeMode: strictly read-only, excluding `bf_codemode_query`
    * itself (no recursion), and excluding blocking/mutating tools such as `bf_subagent_wait`.
+   * When `allowedTools` is a non-empty array, filters strictly to those allowed tool names.
    */
-  listReadOnly(): ToolCatalogEntry[] {
-    return this.listAll().filter((e) => e.readOnly && e.name !== CODEMODE_TOOL_NAME);
+  listReadOnly(allowedTools?: readonly string[]): ToolCatalogEntry[] {
+    const allowSet =
+      Array.isArray(allowedTools) && allowedTools.length > 0 ? new Set(allowedTools) : null;
+    return this.listAll().filter(
+      (e) => e.readOnly && e.name !== CODEMODE_TOOL_NAME && (!allowSet || allowSet.has(e.name)),
+    );
   }
 
   isReadOnly(toolName: string): boolean {
@@ -80,3 +98,8 @@ export class ToolRegistry {
 }
 
 export const toolRegistry = new ToolRegistry();
+export const unifiedToolRegistry = new ToolRegistry(ALL_MCP_TOOLS);
+
+export function getToolRegistryForScope(scope: ToolScope | string): ToolRegistry {
+  return new ToolRegistry(getToolsForScope(scope));
+}

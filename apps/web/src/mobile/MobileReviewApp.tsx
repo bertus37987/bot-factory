@@ -60,7 +60,12 @@ export function MobileReviewApp(): JSX.Element {
   }, []);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = "vanta";
+    try {
+      const stored = localStorage.getItem("bf_theme");
+      document.documentElement.dataset.theme = stored === "light" ? "light" : "vanta";
+    } catch {
+      document.documentElement.dataset.theme = "vanta";
+    }
     document.title = "Bot-Factory // Mobile Review";
     if (!document.querySelector('link[rel="manifest"]')) {
       const link = document.createElement("link");
@@ -250,7 +255,7 @@ export function MobileReviewApp(): JSX.Element {
                 value={unlockToken}
                 onChange={(e) => setUnlockToken(e.target.value)}
               />
-              <button type="submit" className="m-btn is-cobalt" disabled={unlockBusy || !unlockToken.trim()}>
+              <button type="submit" className="m-btn is-primary" disabled={unlockBusy || !unlockToken.trim()}>
                 <Lock size={13} />
                 <span>{unlockBusy ? "Unlocking..." : "Unlock Mobile Review"}</span>
               </button>
@@ -285,7 +290,7 @@ export function MobileReviewApp(): JSX.Element {
           </div>
           <div className="m-telemetry-cell">
             <span className="m-telemetry-label">Active Bots</span>
-            <span className="m-telemetry-val is-cobalt">{snapshot?.status.runningBots ?? 0}</span>
+            <span className="m-telemetry-val is-active">{snapshot?.status.runningBots ?? 0}</span>
           </div>
         </section>
 
@@ -293,8 +298,8 @@ export function MobileReviewApp(): JSX.Element {
         <section className="m-section" aria-label="NEEDS YOU Queue">
           <div className="m-section-head">
             <div className="m-section-title">
-              <ShieldAlert size={14} color="#ff8442" />
-              <span>NEEDS YOU Queue</span>
+              <ShieldAlert size={14} className="m-icon-warning" />
+              <span>Needs You Queue</span>
             </div>
             <span className={`m-count-tag ${pendingEscalations.length > 0 ? "is-urgent" : ""}`}>
               {pendingEscalations.length}
@@ -303,8 +308,8 @@ export function MobileReviewApp(): JSX.Element {
 
           {pendingEscalations.length === 0 ? (
             <div className="m-empty-card" data-testid="mobile-needs-you-empty">
-              <strong style={{ color: "#f7fafd" }}>Queue Clear</strong>
-              <span>No pending NEEDS YOU escalations or decision gates require your input.</span>
+              <strong className="m-empty-title">Queue Clear</strong>
+              <span>No pending Needs You escalations or decision gates require your input.</span>
             </div>
           ) : (
             pendingEscalations.map((esc) => {
@@ -314,10 +319,10 @@ export function MobileReviewApp(): JSX.Element {
               const isHighlighted = focusedEscalationId === esc.id;
               const riskClass =
                 esc.riskTier === "critical" || esc.riskTier === "high"
-                  ? "is-vermilion"
+                  ? "is-danger"
                   : esc.riskTier === "medium"
                     ? "is-amber"
-                    : "is-cobalt";
+                    : "is-neutral";
               const remainingSec =
                 typeof esc.expiresAt === "number"
                   ? Math.max(0, Math.ceil((esc.expiresAt - Date.now()) / 1000))
@@ -336,7 +341,7 @@ export function MobileReviewApp(): JSX.Element {
                     <div className="m-tag-row">
                       <span className={`m-tag ${riskClass}`}>{esc.riskTier}</span>
                       <span className="m-tag">{esc.kind.replaceAll("_", " ")}</span>
-                      {project && <span className="m-tag is-cobalt">{project.name}</span>}
+                      {project && <span className="m-tag is-neutral">{project.name}</span>}
                       {agent && <span className="m-tag">{agent.name}</span>}
                     </div>
                     {remainingSec !== null && (
@@ -407,7 +412,7 @@ export function MobileReviewApp(): JSX.Element {
                         })
                       }
                     >
-                      <Sparkles size={12} color="#6eddff" />
+                      <Sparkles size={12} />
                       <span>{isBusy ? "Working..." : "Request 2nd Opinion"}</span>
                     </button>
                   </div>
@@ -458,7 +463,7 @@ export function MobileReviewApp(): JSX.Element {
                           key={opt.id}
                           type="button"
                           className={`m-btn ${
-                            opt.id === "deny" ? "is-danger" : idx === 0 ? "is-cobalt" : ""
+                            opt.id === "deny" ? "is-danger" : idx === 0 ? "is-primary" : ""
                           }`.trim()}
                           disabled={busyKey !== null}
                           onClick={() =>
@@ -481,7 +486,7 @@ export function MobileReviewApp(): JSX.Element {
                     <div className="m-decisions-grid">
                       <button
                         type="button"
-                        className="m-btn is-cobalt"
+                        className="m-btn is-primary"
                         disabled={busyKey !== null}
                         onClick={() =>
                           void runAction(`esc:${esc.id}:allow_once`, "Approved once.", async () => {
@@ -527,7 +532,7 @@ export function MobileReviewApp(): JSX.Element {
         <section className="m-section" aria-label="Verified Ready to Merge">
           <div className="m-section-head">
             <div className="m-section-title">
-              <GitMerge size={14} color="#6effd6" />
+              <GitMerge size={14} className="m-icon-success" />
               <span>Verified Ready to Merge</span>
             </div>
             <span className={`m-count-tag ${reviewTasks.length > 0 ? "is-mint" : ""}`}>
@@ -537,7 +542,7 @@ export function MobileReviewApp(): JSX.Element {
 
           {reviewTasks.length === 0 ? (
             <div className="m-empty-card" data-testid="mobile-merge-empty">
-              <strong style={{ color: "#f7fafd" }}>No Pending Merges</strong>
+              <strong className="m-empty-title">No Pending Merges</strong>
               <span>Verified and in-review worktree deliverables will appear here for sign-off.</span>
             </div>
           ) : (
@@ -562,7 +567,7 @@ export function MobileReviewApp(): JSX.Element {
                       <span className={`m-tag ${isVerified ? "is-mint" : "is-amber"}`}>
                         {isVerified ? "VERIFIED" : "IN REVIEW"}
                       </span>
-                      {project && <span className="m-tag is-cobalt">{project.name}</span>}
+                      {project && <span className="m-tag is-neutral">{project.name}</span>}
                       {agent && <span className="m-tag">{agent.name}</span>}
                     </div>
                     {task.worktreeBranch && <span className="m-tag">{task.worktreeBranch}</span>}
@@ -684,7 +689,7 @@ export function MobileReviewApp(): JSX.Element {
             <ArrowLeft size={13} />
             <span>Back to Desktop Studio</span>
           </a>
-          <span className="m-brand-sub">PWA /m · VANTA OBSIDIAN</span>
+          <span className="m-brand-sub">PWA /m · MONOCHROME</span>
         </footer>
       </main>
     </div>

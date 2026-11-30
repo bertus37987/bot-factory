@@ -1,11 +1,22 @@
 import type {
   AgentRecord,
   BudgetSummaryProjection,
+  ProjectEngagementRecord,
   ProjectRecord,
   TaskRecord,
   TeamGoalRecord,
 } from "@bot-factory/shared";
-import { DollarSign, GitMerge, Kanban, MessageSquare } from "lucide-react";
+import {
+  Activity,
+  DollarSign,
+  EyeOff,
+  GitMerge,
+  Kanban,
+  Layers,
+  MessageSquare,
+  Plus,
+  Users,
+} from "lucide-react";
 import type { JSX } from "react";
 import { resolveBotRole } from "../components/BotAvatars";
 import { BotSeal, mapAgentStatusToSealState } from "../components/seals/BotSeal";
@@ -24,6 +35,12 @@ export interface TeamOperationsDeckProps {
   activeGoal: TeamGoalRecord | null;
   activeSubView: BotsSubView;
   activeAgentId: string | null;
+  engagements?: ProjectEngagementRecord[];
+  activeEngagementId?: string | null;
+  onSelectEngagement?: (engagementId: string | null) => void;
+  auditPanelOpen?: boolean;
+  onToggleAuditPanel?: () => void;
+  auditsCount?: number;
   costSummary?: BudgetSummaryProjection | null;
   monogramMode?: boolean;
   onSelectSubView: (view: BotsSubView, agentId?: string | null) => void;
@@ -37,12 +54,20 @@ export function TeamOperationsDeck({
   activeGoal,
   activeSubView,
   activeAgentId,
+  engagements = [],
+  activeEngagementId = null,
+  onSelectEngagement,
+  auditPanelOpen = false,
+  onToggleAuditPanel,
+  auditsCount = 0,
   costSummary,
   monogramMode = false,
   onSelectSubView,
   onInspectBot,
 }: TeamOperationsDeckProps): JSX.Element {
-  const doneCount = tasks.filter((t) => t.status === "verified" || t.status === "merged").length;
+  const doneCount = tasks.filter(
+    (t) => t.status === "completed" || t.status === "verified" || t.status === "merged",
+  ).length;
   const verifiedCount = tasks.filter((t) => t.status === "verified").length;
   const progressPct = tasks.length > 0 ? Math.round((doneCount / tasks.length) * 100) : 0;
 
@@ -60,6 +85,7 @@ export function TeamOperationsDeck({
     return rank(a) - rank(b);
   });
 
+  const activeEngagement = engagements.find((e) => e.id === activeEngagementId) ?? null;
   const chatActive = activeSubView === "chat_group" || activeSubView === "chat_single";
 
   return (
@@ -67,7 +93,11 @@ export function TeamOperationsDeck({
       <div className="team-ops-top">
         <div className="team-ops-heading">
           <span className="team-ops-eyebrow">
-            {activeGoal ? `PM Goal · ${activeGoal.status}` : `${project.name} · Team Operations`}
+            {activeGoal
+              ? `PM Goal · ${activeGoal.status}`
+              : activeEngagement
+                ? `${project.name} · ${activeEngagement.name} (${activeEngagement.role})`
+                : `${project.name} · Team Operations`}
           </span>
           <h2
             className="team-ops-goal-title"
@@ -78,6 +108,18 @@ export function TeamOperationsDeck({
         </div>
 
         <div className="team-ops-telemetry">
+          {onToggleAuditPanel && (
+            <button
+              type="button"
+              data-testid="toggle-cross-team-audit-btn"
+              className={`w6-deck-pill-btn ${auditPanelOpen ? "is-active" : ""}`.trim()}
+              onClick={onToggleAuditPanel}
+              title="Blind Cross-Team Audit"
+            >
+              <EyeOff size={11} strokeWidth={1.7} />
+              <span>Audit{auditsCount > 0 ? ` (${auditsCount})` : ""}</span>
+            </button>
+          )}
           <span
             className="team-ops-budget"
             data-testid="team-ops-spend-pill"
@@ -103,6 +145,48 @@ export function TeamOperationsDeck({
             </span>
           </span>
         </div>
+      </div>
+
+      {/* Multi-Team Engagement Switcher */}
+      <div className="w6-engagement-bar" role="tablist" aria-label="Project teams">
+        {engagements.length > 0 && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeEngagementId === null}
+            className={`w6-engagement-pill ${activeEngagementId === null ? "is-active" : ""}`.trim()}
+            onClick={() => onSelectEngagement?.(null)}
+          >
+            <span>All Teams</span>
+          </button>
+        )}
+        {engagements.map((eng) => {
+          const isSelected = activeEngagementId === eng.id;
+          return (
+            <button
+              key={eng.id}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              data-testid={`engagement-pill-${eng.id}`}
+              className={`w6-engagement-pill ${isSelected ? "is-active" : ""}`.trim()}
+              onClick={() => onSelectEngagement?.(eng.id)}
+            >
+              <span>{eng.name}</span>
+              <span className="w6-engagement-role">{eng.role}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          data-testid="assign-team-shortcut-btn"
+          className="w6-engagement-pill is-add"
+          onClick={() => onSelectSubView("roster")}
+          title="Assign a persistent crew to this project"
+        >
+          <Plus size={11} strokeWidth={1.8} />
+          <span>Assign Team</span>
+        </button>
       </div>
 
       <div className="team-ops-progress">
@@ -172,7 +256,7 @@ export function TeamOperationsDeck({
           >
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <MessageSquare size={11} strokeWidth={1.6} />
-              <span>Shared Chat</span>
+              <span>Team Chat</span>
             </span>
           </button>
           <button
@@ -187,12 +271,42 @@ export function TeamOperationsDeck({
           </button>
           <button
             type="button"
+            className={`team-ops-link ${activeSubView === "roster" ? "active" : ""}`.trim()}
+            onClick={() => onSelectSubView("roster")}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <Users size={11} strokeWidth={1.6} />
+              <span>Roster &amp; Crews</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`team-ops-link ${activeSubView === "traces" ? "active" : ""}`.trim()}
+            onClick={() => onSelectSubView("traces")}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <Activity size={11} strokeWidth={1.6} />
+              <span>Traces</span>
+            </span>
+          </button>
+          <button
+            type="button"
             className={`team-ops-link ${activeSubView === "checkpoints" ? "active" : ""}`.trim()}
             onClick={() => onSelectSubView("checkpoints")}
           >
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <GitMerge size={11} strokeWidth={1.6} />
-              <span>Merge Queue{verifiedCount > 0 ? ` (${verifiedCount})` : ""}</span>
+              <span>Checkpoints{verifiedCount > 0 ? ` (${verifiedCount})` : ""}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`team-ops-link ${activeSubView === "selfmod" ? "active" : ""}`.trim()}
+            onClick={() => onSelectSubView("selfmod")}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <Layers size={11} strokeWidth={1.6} />
+              <span>Self-Mod</span>
             </span>
           </button>
         </nav>

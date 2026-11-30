@@ -214,10 +214,11 @@ export const TaskStatusSchema = z.enum([
   "ready",
   "claimed",
   "in_review",
-  "awaiting_human",
+  "completed",
   "verified",
   "merged",
   "blocked",
+  "awaiting_human",
 ]);
 
 export const SealOrderSchema = z.enum(["nous", "octal", "round", "draft"]);
@@ -603,6 +604,7 @@ export const BotProfileRecordSchema = z.object({
   name: z.string().min(1),
   role: z.string().min(1),
   description: z.string(),
+  purpose: z.string().optional(),
   scope: AgentScopeSchema,
   defaultProvider: z.string().nullable().optional(),
   defaultModel: z.string().nullable().optional(),
@@ -610,6 +612,10 @@ export const BotProfileRecordSchema = z.object({
   reasoningEffort: ReasoningEffortSchema.optional(),
   systemPromptSuffix: z.string().nullable().optional(),
   allowedTools: z.array(z.string()).optional(),
+  boundSkillIds: z.array(z.string()).optional(),
+  tasksCompleted: z.number().int().nonnegative().optional(),
+  evolutionCount: z.number().int().nonnegative().optional(),
+  memoryFilePath: z.string().nullable().optional(),
   sealOrder: SealOrderSchema,
   sealSvgPath: z.string().nullable().optional(),
   createdAt: z.number().int().nonnegative(),
@@ -672,6 +678,119 @@ export const ArtifactLeaseRecordSchema = z.object({
   expiresAt: z.number().int().nonnegative(),
 });
 
+// --- Wave 6 Domain Schemas ---
+
+export const EngagementRoleSchema = z.enum(["primary", "reviewer", "parallel"]);
+
+export const ProjectEngagementStatusSchema = z.enum(["active", "completed", "archived"]);
+
+export const ProjectEngagementRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  crewId: z.string().nullable(),
+  name: z.string().min(1),
+  role: EngagementRoleSchema,
+  leadAgentId: z.string().nullable(),
+  status: ProjectEngagementStatusSchema,
+  worktreePrefix: z.string().nullable(),
+  allowPeerDirectComplete: z.boolean(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const BotFeedbackSourceRoleSchema = z.enum(["user", "main_agent", "project_manager", "cross_team"]);
+
+export const BotFeedbackRatingSchema = z.enum(["positive", "constructive", "corrective"]);
+
+export const BotFeedbackRecordSchema = z.object({
+  id: z.string().min(1),
+  profileId: z.string().min(1),
+  agentId: z.string().nullable(),
+  projectId: z.string().nullable(),
+  engagementId: z.string().nullable(),
+  taskId: z.string().nullable(),
+  sourceRole: BotFeedbackSourceRoleSchema,
+  sourceAgentId: z.string().nullable(),
+  rating: BotFeedbackRatingSchema,
+  feedbackMd: z.string(),
+  appliedEvolutionId: z.string().nullable(),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const BotEvolutionSnapshotSchema = z.object({
+  botMemoryMd: z.string(),
+  systemPromptSuffix: z.string().nullable(),
+  boundSkillIds: z.array(z.string()),
+});
+
+export const BotEvolutionTriggerKindSchema = z.enum(["task_completed", "feedback", "rollback"]);
+
+export const BotEvolutionRecordSchema = z.object({
+  id: z.string().min(1),
+  profileId: z.string().min(1),
+  triggerKind: BotEvolutionTriggerKindSchema,
+  triggerRefId: z.string().nullable(),
+  summary: z.string(),
+  prevSnapshot: BotEvolutionSnapshotSchema,
+  nextSnapshot: BotEvolutionSnapshotSchema,
+  scannerSafe: z.boolean(),
+  regressionFlagged: z.boolean(),
+  rolledBackAt: z.number().int().nonnegative().nullable(),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const CrossTeamAuditStatusSchema = z.enum(["queued", "running", "passed", "changes_requested"]);
+
+export const CrossTeamAuditRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  builderEngagementId: z.string().min(1),
+  reviewerEngagementId: z.string().min(1),
+  scopeSummary: z.string(),
+  status: CrossTeamAuditStatusSchema,
+  verdict: z.string().nullable(),
+  findingsMd: z.string(),
+  feedbackDispatched: z.boolean(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const HtirSpanRecordSchema = z.object({
+  id: z.string().min(1),
+  traceId: z.string().min(1),
+  parentSpanId: z.string().nullable(),
+  projectId: z.string().nullable(),
+  missionId: z.string().nullable(),
+  taskId: z.string().nullable(),
+  agentId: z.string().nullable(),
+  sessionId: z.string().nullable(),
+  profileId: z.string().nullable(),
+  engagementId: z.string().nullable(),
+  evolutionId: z.string().nullable(),
+  name: z.string().min(1),
+  kind: z.string().min(1),
+  status: z.string().min(1),
+  startTs: z.number().int().nonnegative(),
+  endTs: z.number().int().nonnegative().nullable(),
+  attributes: z.record(z.string(), z.unknown()),
+});
+
+export const BotPerformanceMetricsSchema = z.object({
+  profileId: z.string().min(1),
+  totalTasks: z.number().int().nonnegative(),
+  completedTasks: z.number().int().nonnegative(),
+  verifiedPassCount: z.number().int().nonnegative(),
+  verifiedFailCount: z.number().int().nonnegative(),
+  verifiedPassRate: z.number().min(0).max(1),
+  avgRetries: z.number().nonnegative(),
+  totalToolCalls: z.number().int().nonnegative(),
+  failedToolCalls: z.number().int().nonnegative(),
+  toolErrorRate: z.number().min(0).max(1),
+  avgTurnLatencyMs: z.number().nonnegative(),
+  totalCostUsd: z.number().nonnegative(),
+  recentFailurePatterns: z.array(z.string()),
+});
+
 // --- Typed WebSocket RPC Command Schema ---
 
 export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("type", [
@@ -708,6 +827,8 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     model: z.string().optional(),
     taskId: z.string().optional(),
     parentAgentId: z.string().optional(),
+    profileId: z.string().min(1).optional(),
+    engagementId: z.string().min(1).optional(),
     autonomyLevel: AutonomyLevelSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
   }),
@@ -764,6 +885,7 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     specMd: z.string().max(65_536).default(""),
     priority: z.number().int().min(1).max(5).default(3),
     dependsOn: z.array(z.string().min(1)).optional(),
+    engagementId: z.string().min(1).optional(),
   }),
   z.object({
     commandId: z.string().max(128),
@@ -1000,6 +1122,7 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     name: z.string().min(1).max(120),
     role: z.string().min(1).max(120),
     description: z.string().max(2000).optional(),
+    purpose: z.string().max(4000).optional(),
     scope: AgentScopeSchema.optional(),
     defaultProvider: z.string().min(1).optional(),
     defaultModel: z.string().min(1).optional(),
@@ -1007,12 +1130,82 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     reasoningEffort: ReasoningEffortSchema.optional(),
     systemPromptSuffix: z.string().max(16_384).optional(),
     allowedTools: z.array(z.string().min(1)).optional(),
+    boundSkillIds: z.array(z.string().min(1)).optional(),
     sealOrder: SealOrderSchema.optional(),
     sealSvgPath: z.string().max(256).optional(),
   }),
   z.object({
     commandId: z.string().max(128),
     type: z.literal("profile.list"),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.update"),
+    profileId: z.string().min(1),
+    name: z.string().min(1).max(120).optional(),
+    role: z.string().min(1).max(120).optional(),
+    description: z.string().max(2000).optional(),
+    purpose: z.string().max(4000).optional(),
+    scope: AgentScopeSchema.optional(),
+    defaultProvider: z.string().min(1).nullable().optional(),
+    defaultModel: z.string().min(1).nullable().optional(),
+    autonomyLevel: AutonomyLevelSchema.optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
+    systemPromptSuffix: z.string().max(16_384).nullable().optional(),
+    allowedTools: z.array(z.string().min(1)).nullable().optional(),
+    boundSkillIds: z.array(z.string().min(1)).optional(),
+    sealOrder: SealOrderSchema.optional(),
+    sealSvgPath: z.string().max(256).nullable().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.delete"),
+    profileId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.bind_skill"),
+    profileId: z.string().min(1),
+    skillId: z.string().min(1),
+    priority: z.number().int().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.unbind_skill"),
+    profileId: z.string().min(1),
+    skillId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.get_memory"),
+    profileId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.update_memory"),
+    profileId: z.string().min(1),
+    content: z.string().max(400_000),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.feedback"),
+    profileId: z.string().min(1),
+    agentId: z.string().min(1).optional(),
+    projectId: z.string().min(1).optional(),
+    engagementId: z.string().min(1).optional(),
+    taskId: z.string().min(1).optional(),
+    sourceRole: BotFeedbackSourceRoleSchema.optional(),
+    sourceAgentId: z.string().min(1).optional(),
+    rating: BotFeedbackRatingSchema,
+    feedbackMd: z.string().min(1).max(32_000),
+    applyEvolution: z.boolean().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("profile.rollback_evolution"),
+    profileId: z.string().min(1),
+    evolutionId: z.string().min(1),
+    reason: z.string().max(500).optional(),
   }),
   z.object({
     commandId: z.string().max(128),
@@ -1032,10 +1225,95 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
   }),
   z.object({
     commandId: z.string().max(128),
+    type: z.literal("crew.update"),
+    crewId: z.string().min(1),
+    projectId: z.string().min(1).nullable().optional(),
+    name: z.string().min(1).max(120).optional(),
+    description: z.string().max(2000).optional(),
+    leadProfileId: z.string().min(1).nullable().optional(),
+    members: z.array(CrewMemberSpecSchema).min(1).optional(),
+    defaultFailurePolicy: FailurePolicySchema.optional(),
+    defaultBudgetUsd: z.number().nonnegative().nullable().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("crew.delete"),
+    crewId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("engagement.assign"),
+    projectId: z.string().min(1),
+    engagementId: z.string().min(1).optional(),
+    crewId: z.string().min(1).nullable().optional(),
+    name: z.string().min(1).max(160),
+    role: EngagementRoleSchema.optional(),
+    leadAgentId: z.string().min(1).nullable().optional(),
+    worktreePrefix: z.string().max(128).nullable().optional(),
+    allowPeerDirectComplete: z.boolean().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("engagement.list"),
+    projectId: z.string().min(1).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("engagement.complete"),
+    engagementId: z.string().min(1),
+    status: z.enum(["completed", "archived"]).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("engagement.cross_check"),
+    projectId: z.string().min(1),
+    builderEngagementId: z.string().min(1),
+    reviewerEngagementId: z.string().min(1).optional(),
+    scopeSummary: z.string().max(16_384).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("bot.new_context"),
+    agentId: z.string().min(1),
+    preserveSummary: z.boolean().optional(),
+    reason: z.string().max(500).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("task.request"),
+    projectId: z.string().min(1),
+    engagementId: z.string().min(1).optional(),
+    requestedByAgentId: z.string().min(1),
+    title: z.string().min(1).max(512),
+    specMd: z.string().max(65_536).optional(),
+    priority: z.number().int().min(1).max(5).optional(),
+    dependsOn: z.array(z.string().min(1)).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("task.triage_request"),
+    projectId: z.string().min(1),
+    taskId: z.string().min(1),
+    decision: z.enum(["approved", "rejected"]),
+    triageNote: z.string().max(4000).optional(),
+    assignAgentId: z.string().min(1).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("task.complete"),
+    projectId: z.string().min(1),
+    taskId: z.string().min(1),
+    agentId: z.string().min(1).optional(),
+    summary: z.string().max(16_384).optional(),
+    handoffPath: z.string().max(1024).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
     type: z.literal("mission.quick_run"),
     projectId: z.string().min(1),
     goal: z.string().min(1).max(65_536),
     profileId: z.string().min(1).optional(),
+    engagementId: z.string().min(1).optional(),
     provider: z.string().min(1).optional(),
     model: z.string().min(1).optional(),
     autonomyLevel: AutonomyLevelSchema.optional(),
@@ -1048,6 +1326,7 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     projectId: z.string().min(1),
     blueprintId: z.string().min(1).optional(),
     crewId: z.string().min(1).optional(),
+    engagementId: z.string().min(1).optional(),
     goal: z.string().min(1).max(65_536),
     tasks: z.array(TaskSpecNodeSchema).optional(),
     budgetUsd: z.number().nonnegative().optional(),

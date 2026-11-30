@@ -19,6 +19,7 @@ export const STATUS_META: Record<
   in_review: { label: "In Review", tone: "warning" },
   awaiting_human: { label: "Awaiting Human", tone: "warning" },
   blocked: { label: "Blocked", tone: "danger" },
+  completed: { label: "Completed", tone: "success" },
   verified: { label: "Verified", tone: "success" },
   merged: { label: "Merged", tone: "success" },
 };
@@ -38,6 +39,12 @@ export const STATUS_GROUPS: ReadonlyArray<{
   },
   { id: "ready", label: "Ready / Backlog", statuses: ["ready", "backlog"], sampleStatus: "ready" },
   {
+    id: "completed",
+    label: "Completed (Peer Done)",
+    statuses: ["completed"],
+    sampleStatus: "completed",
+  },
+  {
     id: "verified",
     label: "Verified (Ready to Merge)",
     statuses: ["verified"],
@@ -54,7 +61,7 @@ export const FILTER_OPTIONS: ReadonlyArray<{ id: TodoFilterMode; label: string }
 ];
 
 export function isDoneStatus(status: TaskStatus): boolean {
-  return status === "verified" || status === "merged";
+  return status === "completed" || status === "verified" || status === "merged";
 }
 
 export function matchesFilter(task: TaskRecord, filter: TodoFilterMode): boolean {
@@ -62,7 +69,12 @@ export function matchesFilter(task: TaskRecord, filter: TodoFilterMode): boolean
     case "active":
       return task.status === "backlog" || task.status === "ready" || task.status === "claimed";
     case "review":
-      return task.status === "in_review" || task.status === "blocked" || task.status === "awaiting_human";
+      return (
+        task.status === "in_review" ||
+        task.status === "completed" ||
+        task.status === "blocked" ||
+        task.status === "awaiting_human"
+      );
     case "done":
       return isDoneStatus(task.status);
     case "all":

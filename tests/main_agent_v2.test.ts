@@ -245,14 +245,14 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
       .run(now);
     rawDb.close();
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(6);
+    expect(CURRENT_SCHEMA_VERSION).toBe(7);
 
     const migrated = new StateDatabase(dbPath);
     try {
       const metaRow = migrated.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(metaRow.schema_version).toBe(6);
+      expect(metaRow.schema_version).toBe(7);
 
       const cols = (migrated.db.query("PRAGMA table_info(messages)").all() as Array<{ name: string }>).map(
         (c) => c.name,
@@ -315,7 +315,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
       const meta2 = reopened.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(meta2.schema_version).toBe(6);
+      expect(meta2.schema_version).toBe(7);
       expect(reopened.getMessage("msg_v2_legacy")?.content).toBe("Preserved v2 message content");
       expect(reopened.getMessage("msg_v3_orch")?.senderRole).toBe("orchestrator");
     } finally {

@@ -434,13 +434,13 @@
 
 .nous-ship-pair-merge,
 .nous-ship-pair > button:last-child {
-  background: var(--nous-cobalt);
-  color: #f7fafd;
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .nous-ship-pair-merge:hover:not(:disabled),
 .nous-ship-pair > button:last-child:hover:not(:disabled) {
-  background: var(--nous-cobalt-hover);
+  background: var(--action-primary-hover);
 }
 
 .inline-preview-icon {

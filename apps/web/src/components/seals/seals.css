@@ -1,20 +1,17 @@
 /* ==========================================================================
- * Obsidian Sigil Seals, Instrument Bezel & 480px Bot Profile Drawer
- * Pure-CSS pathLength="100" 7-state ring choreography + reduced-motion parity
+ * Monochrome Geometric Bot Badges, 1px Border, 6px Status Dot & 480px Drawer
  * ========================================================================== */
 
 .bf-seal {
-  --seal-plate: #090c11;
-  --seal-plate-edge: rgba(169, 198, 220, 0.24);
-  --seal-glyph: var(--ink-primary, #f7fafd);
-  --seal-ring: rgba(169, 198, 220, 0.34);
-  --seal-tick: rgba(169, 198, 220, 0.56);
-  --seal-cobalt: var(--nous-cobalt, #0847c4);
-  --seal-cyan: var(--nous-cyan, #6eddff);
-  --seal-amber: var(--nous-amber, #ffcd42);
-  --seal-vermilion: var(--nous-vermilion, #ff8442);
-  --seal-mint: var(--nous-mint, #6effd6);
-  --seal-crimson: #fb7185;
+  --seal-plate: var(--bg-surface-subtle, #18181b);
+  --seal-plate-edge: var(--border-strong, #3f3f46);
+  --seal-glyph: var(--ink-primary, #fafafa);
+  --seal-ring: var(--border-strong, #3f3f46);
+  --seal-tick: var(--ink-muted, #a1a1aa);
+  --seal-mono-active: var(--ink-primary, #fafafa);
+  --seal-amber: #f59e0b;
+  --seal-mint: #22c55e;
+  --seal-crimson: #ef4444;
 
   position: relative;
   display: inline-flex;
@@ -34,8 +31,8 @@
 
 button.bf-seal {
   cursor: pointer;
-  border-radius: 0;
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), filter 140ms ease;
+  border-radius: var(--studio-row-radius, 6px);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
 }
 
 button.bf-seal:hover {
@@ -47,22 +44,20 @@ button.bf-seal:active {
 }
 
 button.bf-seal:focus-visible {
-  outline: 1.5px solid var(--seal-cyan);
+  outline: 1.5px solid var(--ink-primary);
   outline-offset: 2px;
 }
 
 [data-theme="light"] .bf-seal {
-  --seal-plate: #f2f5f9;
-  --seal-plate-edge: rgba(18, 21, 27, 0.26);
-  --seal-glyph: #12151b;
-  --seal-ring: rgba(18, 21, 27, 0.34);
-  --seal-tick: rgba(18, 21, 27, 0.55);
-  --seal-cobalt: #0847c4;
-  --seal-cyan: #0369a1;
-  --seal-amber: #b45309;
-  --seal-vermilion: #c2410c;
-  --seal-mint: #0f766e;
-  --seal-crimson: #be123c;
+  --seal-plate: #f4f4f5;
+  --seal-plate-edge: #d4d4d8;
+  --seal-glyph: #09090b;
+  --seal-ring: #a1a1aa;
+  --seal-tick: #71717a;
+  --seal-mono-active: #09090b;
+  --seal-amber: #d97706;
+  --seal-mint: #16a34a;
+  --seal-crimson: #dc2626;
 }
 
 .bf-seal-svg {
@@ -75,18 +70,14 @@ button.bf-seal:focus-visible {
 .bf-seal-plate {
   fill: var(--seal-plate);
   stroke: var(--seal-plate-edge);
-  stroke-width: 0.9;
+  stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
 
 .bf-seal-inner-rule {
   fill: none;
-  stroke: rgba(169, 198, 220, 0.14);
+  stroke: var(--border-hairline, #27272a);
   stroke-width: 0.75;
-}
-
-[data-theme="light"] .bf-seal-inner-rule {
-  stroke: rgba(18, 21, 27, 0.14);
 }
 
 .bf-seal-stud {
@@ -102,64 +93,93 @@ button.bf-seal:focus-visible {
 }
 
 .bf-seal-tick.active {
-  stroke: var(--seal-cyan);
+  stroke: var(--seal-mono-active);
 }
 
 .bf-seal-glyph {
   fill: none;
   stroke: var(--seal-glyph);
   stroke-width: 1.55;
-  stroke-linecap: square;
-  stroke-linejoin: miter;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .bf-seal-anchor {
-  fill: var(--seal-cyan);
+  fill: var(--seal-glyph);
   opacity: 0.88;
 }
 
 .bf-seal-monogram {
   fill: var(--seal-glyph);
-  font-family: var(--font-display-condensed, "Oswald", "Mona Sans", sans-serif);
-  font-size: 9.8px;
+  font-family: var(--font-mono, "Geist Mono", monospace);
+  font-size: 9.5px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
   text-anchor: middle;
   dominant-baseline: central;
 }
 
 .bf-seal[data-order="draft"] .bf-seal-plate {
   stroke-dasharray: 2.6 2.1;
-  stroke-opacity: 0.44;
-  fill-opacity: 0.72;
+  stroke-opacity: 0.6;
+  fill-opacity: 0.75;
 }
 
 .bf-seal[data-order="draft"] .bf-seal-glyph,
 .bf-seal[data-order="draft"] .bf-seal-monogram {
-  opacity: 0.76;
+  opacity: 0.78;
+}
+
+/* Tiny 6px semantic status dot */
+.bf-seal-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--bg-canvas, #09090b);
+  background: var(--ink-muted, #a1a1aa);
+  box-sizing: content-box;
+  pointer-events: none;
+}
+
+.bf-seal-status-dot[data-state="working"],
+.bf-seal-status-dot[data-state="thinking"],
+.bf-seal-status-dot[data-state="done"] {
+  background: #22c55e;
+}
+
+.bf-seal-status-dot[data-state="needs-you"],
+.bf-seal-status-dot[data-state="verifying"] {
+  background: #f59e0b;
+}
+
+.bf-seal-status-dot[data-state="error"] {
+  background: #ef4444;
 }
 
 /* --------------------------------------------------------------------------
- * 7-State Pure-CSS pathLength="100" Ring Choreography
+ * 7-State Pure-CSS pathLength="100" Ring Choreography (Monochrome + Semantic)
  * ------------------------------------------------------------------------ */
 
 .bf-seal-ring-track {
   fill: none;
   stroke: var(--seal-ring);
-  stroke-width: 1.25;
-  opacity: 0.42;
+  stroke-width: 1;
+  opacity: 0.45;
 }
 
 .bf-seal[data-order="draft"] .bf-seal-ring-track {
   stroke-dasharray: 3.2 2.2;
-  opacity: 0.44;
+  opacity: 0.48;
 }
 
 .bf-seal-ring {
   fill: none;
   stroke: var(--seal-ring);
-  stroke-width: 1.65;
-  stroke-linecap: butt;
+  stroke-width: 1.5;
+  stroke-linecap: round;
   transform-box: fill-box;
   transform-origin: center;
 }
@@ -223,35 +243,35 @@ button.bf-seal:focus-visible {
 
 .bf-seal[data-state="idle"] .bf-seal-ring {
   stroke: var(--seal-ring);
-  stroke-width: 1.2;
+  stroke-width: 1.1;
   opacity: 0.52;
 }
 
 .bf-seal[data-state="thinking"] .bf-seal-ring {
-  stroke: var(--seal-cobalt);
+  stroke: var(--seal-mono-active);
   stroke-dasharray: 30 70;
   animation: bf-seal-think 2.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
 }
 
 .bf-seal[data-state="working"] .bf-seal-ring {
-  stroke: var(--seal-cyan);
+  stroke: var(--seal-mono-active);
   stroke-dasharray: 28 72;
   animation: bf-seal-work 1.45s linear infinite;
 }
 
 .bf-seal[data-state="working"] .bf-seal-stud {
-  fill: var(--seal-cyan);
+  fill: var(--seal-mono-active);
 }
 
 .bf-seal[data-state="needs-you"] .bf-seal-ring {
-  stroke: var(--seal-vermilion);
-  stroke-width: 1.9;
+  stroke: var(--seal-amber);
+  stroke-width: 1.75;
   stroke-dasharray: 44 56;
   animation: bf-seal-needs-you 1.6s ease-in-out infinite;
 }
 
 .bf-seal[data-state="needs-you"] .bf-seal-anchor {
-  fill: var(--seal-vermilion);
+  fill: var(--seal-amber);
 }
 
 .bf-seal[data-state="verifying"] .bf-seal-ring {
@@ -268,7 +288,7 @@ button.bf-seal:focus-visible {
 
 .bf-seal[data-state="error"] .bf-seal-ring {
   stroke: var(--seal-crimson);
-  stroke-width: 1.85;
+  stroke-width: 1.75;
   stroke-dasharray: 16 9;
 }
 
@@ -318,7 +338,7 @@ button.bf-seal:focus-visible {
 }
 
 /* --------------------------------------------------------------------------
- * TeamCrest (Achromatic Team Seal + Member Count Badge)
+ * TeamCrest (Monochrome Team Seal + Member Count Badge)
  * ------------------------------------------------------------------------ */
 
 .bf-team-crest {
@@ -345,25 +365,19 @@ button.bf-team-crest {
   min-width: 14px;
   height: 14px;
   padding: 0 3px;
-  border-radius: 3px;
+  border-radius: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-canvas, #080b0f);
-  border: 1px solid rgba(169, 198, 220, 0.34);
-  color: var(--ink-primary, #f7fafd);
+  background: var(--bg-canvas, #09090b);
+  border: 1px solid var(--border-strong, #3f3f46);
+  color: var(--ink-primary, #fafafa);
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 9px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   pointer-events: none;
-}
-
-[data-theme="light"] .bf-team-crest-badge {
-  background: #ffffff;
-  border-color: rgba(18, 21, 27, 0.32);
-  color: #12151b;
 }
 
 /* --------------------------------------------------------------------------
@@ -376,7 +390,7 @@ button.bf-team-crest {
   z-index: var(--z-modal, 50);
   display: flex;
   justify-content: flex-end;
-  background: rgba(0, 0, 0, 0.62);
+  background: var(--bg-overlay, rgba(9, 9, 11, 0.72));
 }
 
 .bf-profile-backdrop-dismiss {
@@ -395,19 +409,12 @@ button.bf-team-crest {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: rgba(10, 13, 18, 0.96);
-  border-left: 1px solid rgba(169, 198, 220, 0.18);
-  color: var(--ink-primary, #f7fafd);
-  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.72);
+  background: var(--bg-surface, #111113);
+  border-left: 1px solid var(--border-hairline, #27272a);
+  color: var(--ink-primary, #fafafa);
+  box-shadow: var(--shadow-modal);
   overflow: hidden;
   animation: bf-drawer-slide-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-[data-theme="light"] .bf-profile-drawer {
-  background: rgba(250, 251, 253, 0.98);
-  border-left-color: rgba(18, 21, 27, 0.16);
-  color: #12151b;
-  box-shadow: -16px 0 42px rgba(15, 23, 42, 0.16);
 }
 
 @keyframes bf-drawer-slide-in {
@@ -433,7 +440,7 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 14px;
   padding: 20px 22px 16px;
-  border-bottom: 1px solid rgba(169, 198, 220, 0.12);
+  border-bottom: 1px solid var(--border-subtle, #1f1f23);
 }
 
 .bf-profile-identity {
@@ -451,21 +458,20 @@ button.bf-team-crest {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-family: var(--font-display-condensed, "Oswald", sans-serif);
+  font-family: var(--font-sans, "Inter", sans-serif);
   font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ink-muted, #94a3b8);
+  letter-spacing: 0;
+  color: var(--ink-muted, #a1a1aa);
 }
 
 .bf-profile-name {
   margin: 2px 0 0;
-  font-family: var(--font-editorial, "EB Garamond", Georgia, serif);
-  font-size: 22px;
-  font-weight: 500;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
+  font-family: var(--font-sans, "Inter", sans-serif);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -478,7 +484,7 @@ button.bf-team-crest {
   gap: 8px;
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  color: var(--ink-secondary, #cbd5e1);
+  color: var(--ink-secondary, #d4d4d8);
 }
 
 .bf-profile-header-actions {
@@ -495,15 +501,17 @@ button.bf-team-crest {
   width: 30px;
   height: 30px;
   padding: 0;
+  border-radius: var(--studio-row-radius, 6px);
   background: transparent;
-  border: 1px solid rgba(169, 198, 220, 0.18);
-  color: var(--ink-secondary, #cbd5e1);
+  border: 1px solid var(--border-hairline, #27272a);
+  color: var(--ink-secondary, #d4d4d8);
   cursor: pointer;
 }
 
 .bf-profile-icon-btn:hover {
-  border-color: rgba(169, 198, 220, 0.42);
-  color: var(--ink-primary, #f7fafd);
+  border-color: var(--border-strong, #3f3f46);
+  background: var(--bg-hover);
+  color: var(--ink-primary, #fafafa);
 }
 
 .bf-profile-body {
@@ -520,7 +528,7 @@ button.bf-team-crest {
   flex-direction: column;
   gap: 8px;
   padding-bottom: 16px;
-  border-bottom: 1px solid rgba(169, 198, 220, 0.1);
+  border-bottom: 1px solid var(--border-subtle, #1f1f23);
 }
 
 .bf-profile-section:last-child {
@@ -537,12 +545,11 @@ button.bf-team-crest {
 
 .bf-profile-section-title {
   margin: 0;
-  font-family: var(--font-display-condensed, "Oswald", sans-serif);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
-  color: var(--ink-muted, #94a3b8);
+  font-family: var(--font-sans, "Inter", sans-serif);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-muted, #a1a1aa);
 }
 
 .bf-profile-kv-grid {
@@ -561,30 +568,22 @@ button.bf-team-crest {
 
 .bf-profile-kv dt {
   font-size: 11px;
-  color: var(--ink-muted, #94a3b8);
+  color: var(--ink-muted, #a1a1aa);
 }
 
 .bf-profile-kv dd {
   margin: 0;
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 12px;
-  color: var(--ink-primary, #f7fafd);
+  color: var(--ink-primary, #fafafa);
   overflow-wrap: anywhere;
-}
-
-[data-theme="light"] .bf-profile-kv dd {
-  color: #12151b;
 }
 
 .bf-profile-writ-summary {
   margin: 0;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--ink-secondary, #cbd5e1);
-}
-
-[data-theme="light"] .bf-profile-writ-summary {
-  color: #334155;
+  color: var(--ink-secondary, #d4d4d8);
 }
 
 .bf-profile-toggle-row {
@@ -593,39 +592,26 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border: 1px solid rgba(169, 198, 220, 0.14);
-  background: rgba(255, 255, 255, 0.02);
-}
-
-[data-theme="light"] .bf-profile-toggle-row {
-  border-color: rgba(18, 21, 27, 0.14);
-  background: rgba(15, 23, 42, 0.02);
+  border-radius: var(--studio-row-radius, 6px);
+  border: 1px solid var(--border-hairline, #27272a);
+  background: var(--bg-canvas, #09090b);
 }
 
 .bf-profile-toggle-btn {
   padding: 5px 10px;
+  border-radius: var(--studio-row-radius, 6px);
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  border: 1px solid rgba(169, 198, 220, 0.24);
+  border: 1px solid var(--border-strong, #3f3f46);
   background: transparent;
-  color: var(--ink-primary, #f7fafd);
+  color: var(--ink-primary, #fafafa);
   cursor: pointer;
 }
 
 .bf-profile-toggle-btn[aria-pressed="true"] {
-  border-color: #0847c4;
-  background: rgba(8, 71, 196, 0.24);
-  color: #6eddff;
-}
-
-[data-theme="light"] .bf-profile-toggle-btn {
-  color: #12151b;
-  border-color: rgba(18, 21, 27, 0.24);
-}
-
-[data-theme="light"] .bf-profile-toggle-btn[aria-pressed="true"] {
-  background: #0847c4;
-  color: #ffffff;
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .bf-profile-chip-list {
@@ -638,15 +624,11 @@ button.bf-team-crest {
   display: inline-flex;
   align-items: center;
   padding: 3px 8px;
-  border: 1px solid rgba(169, 198, 220, 0.16);
+  border-radius: 4px;
+  border: 1px solid var(--border-hairline, #27272a);
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  color: var(--ink-secondary, #cbd5e1);
-}
-
-[data-theme="light"] .bf-profile-chip {
-  border-color: rgba(18, 21, 27, 0.16);
-  color: #334155;
+  color: var(--ink-secondary, #d4d4d8);
 }
 
 .bf-profile-subagent-list {
@@ -664,7 +646,8 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  border: 1px solid rgba(169, 198, 220, 0.12);
+  border-radius: var(--studio-row-radius, 6px);
+  border: 1px solid var(--border-hairline, #27272a);
 }
 
 .bf-profile-subagent-left {
@@ -685,7 +668,7 @@ button.bf-team-crest {
 .bf-profile-subagent-meta {
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  color: var(--ink-muted, #94a3b8);
+  color: var(--ink-muted, #a1a1aa);
 }
 
 .bf-profile-sparkline {
@@ -704,16 +687,14 @@ button.bf-team-crest {
 .bf-profile-perm-matrix td {
   padding: 6px 8px;
   text-align: left;
-  border-bottom: 1px solid rgba(169, 198, 220, 0.1);
+  border-bottom: 1px solid var(--border-subtle, #1f1f23);
 }
 
 .bf-profile-perm-matrix th {
-  font-family: var(--font-display-condensed, "Oswald", sans-serif);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-muted, #94a3b8);
+  font-family: var(--font-sans, "Inter", sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted, #a1a1aa);
 }
 
 .bf-profile-perm-matrix td {
@@ -730,15 +711,11 @@ button.bf-team-crest {
   flex: 1;
   min-width: 0;
   padding: 7px 10px;
-  border: 1px solid rgba(169, 198, 220, 0.2);
-  background: rgba(0, 0, 0, 0.24);
+  border-radius: var(--studio-row-radius, 6px);
+  border: 1px solid var(--border-hairline, #27272a);
+  background: var(--bg-canvas, #09090b);
   color: inherit;
   font-size: 12.5px;
-}
-
-[data-theme="light"] .bf-profile-steer-input {
-  background: #ffffff;
-  border-color: rgba(18, 21, 27, 0.2);
 }
 
 .bf-profile-footer {
@@ -747,13 +724,8 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 10px;
   padding: 14px 22px;
-  border-top: 1px solid rgba(169, 198, 220, 0.14);
-  background: rgba(0, 0, 0, 0.26);
-}
-
-[data-theme="light"] .bf-profile-footer {
-  background: rgba(15, 23, 42, 0.03);
-  border-top-color: rgba(18, 21, 27, 0.14);
+  border-top: 1px solid var(--border-subtle, #1f1f23);
+  background: var(--bg-surface, #111113);
 }
 
 .bf-profile-actions {
@@ -765,7 +737,8 @@ button.bf-team-crest {
 
 .bf-profile-btn {
   padding: 7px 12px;
-  border: 1px solid rgba(169, 198, 220, 0.24);
+  border-radius: var(--studio-row-radius, 6px);
+  border: 1px solid var(--border-hairline, #27272a);
   background: transparent;
   color: inherit;
   font-family: var(--font-mono, "Geist Mono", monospace);
@@ -774,7 +747,8 @@ button.bf-team-crest {
 }
 
 .bf-profile-btn:hover:not(:disabled) {
-  border-color: rgba(169, 198, 220, 0.5);
+  border-color: var(--border-strong, #3f3f46);
+  background: var(--bg-hover);
 }
 
 .bf-profile-btn:disabled {
@@ -783,21 +757,27 @@ button.bf-team-crest {
 }
 
 .bf-profile-btn.primary {
-  background: #0847c4;
-  border-color: #0847c4;
-  color: #ffffff;
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-fg);
+}
+
+.bf-profile-btn.primary:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+  border-color: var(--action-primary-hover);
 }
 
 .bf-profile-btn.danger {
-  border-color: rgba(251, 113, 133, 0.45);
-  color: #fb7185;
+  border-color: var(--status-danger-border);
+  color: var(--status-danger-ink);
 }
 
 .bf-profile-status-pill {
   display: inline-flex;
   align-items: center;
   padding: 2px 7px;
-  border: 1px solid rgba(169, 198, 220, 0.22);
+  border-radius: 9999px;
+  border: 1px solid var(--border-hairline, #27272a);
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 10.5px;
   text-transform: uppercase;
@@ -805,16 +785,19 @@ button.bf-team-crest {
 }
 
 .bf-profile-status-pill[data-state="working"] {
-  border-color: rgba(110, 221, 255, 0.42);
-  color: #6eddff;
+  border-color: var(--status-success-border);
+  background: var(--status-success-bg);
+  color: var(--status-success-ink);
 }
 
 .bf-profile-status-pill[data-state="needs-you"] {
-  border-color: rgba(255, 132, 66, 0.5);
-  color: #ff8442;
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-ink);
 }
 
 .bf-profile-status-pill[data-state="error"] {
-  border-color: rgba(251, 113, 133, 0.5);
-  color: #fb7185;
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
 }

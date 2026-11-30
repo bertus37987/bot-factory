@@ -1,4 +1,5 @@
 import {
+  Activity,
   Bell,
   ChevronDown,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   PanelLeftOpen,
   Plus,
   Sparkles,
+  Users,
   WifiOff,
   X,
 } from "lucide-react";
@@ -174,6 +176,8 @@ export function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
+  const [inspectedProfileId, setInspectedProfileId] = useState<string | null>(null);
+  const [activeEngagementIdByProject, setActiveEngagementIdByProject] = useState<Record<string, string | null>>({});
   const [botsSubView, setBotsSubView] = useState<BotsSubView>("chat_group");
 
   const [effort, setEffort] = useState<ReasoningEffort>("high");
@@ -299,6 +303,18 @@ export function App() {
     [bf.agents, inspectedAgentId],
   );
 
+  const inspectedProfile = useMemo(() => {
+    if (inspectedProfileId) {
+      return bf.profiles.find((p) => p.id === inspectedProfileId) ?? null;
+    }
+    if (inspectedAgent?.profileId) {
+      return bf.profiles.find((p) => p.id === inspectedAgent.profileId) ?? null;
+    }
+    return null;
+  }, [bf.profiles, inspectedProfileId, inspectedAgent?.profileId]);
+
+  const inspectedProfileKey = inspectedProfile?.id ?? inspectedAgent?.profileId ?? null;
+
   // Diff/file context follows the visible composer target: an individual bot only in
   // single-bot chat; project/Team Lead context in group chat and Main Chat.
   const activeCodeAgentId = world === "bots" && botsSubView === "chat_single" ? activeAgent?.id ?? null : null;
@@ -322,6 +338,25 @@ export function App() {
   const activeDebates = activeProject ? bf.debatesByProject[activeProject.id] ?? [] : [];
   const activeVerifications = activeProject ? bf.verificationsByProject[activeProject.id] ?? [] : [];
   const activeCheckpoints = activeProject ? bf.checkpointsByProject[activeProject.id] ?? [] : [];
+  const activeProjectEngagements = useMemo(
+    () => (activeProject ? bf.engagementsByProject[activeProject.id] ?? [] : []),
+    [activeProject, bf.engagementsByProject],
+  );
+  const activeEngagementId = useMemo(() => {
+    if (!activeProject) return null;
+    if (Object.hasOwn(activeEngagementIdByProject, activeProject.id)) {
+      const stored = activeEngagementIdByProject[activeProject.id] ?? null;
+      if (stored === null || activeProjectEngagements.some((e) => e.id === stored)) {
+        return stored;
+      }
+    }
+    return (
+      activeProjectEngagements.find((e) => e.status === "active" && e.role === "primary")?.id ??
+      activeProjectEngagements[0]?.id ??
+      null
+    );
+  }, [activeProject, activeEngagementIdByProject, activeProjectEngagements]);
+  const activeCrossTeamAudits = activeProject ? bf.crossTeamAuditsByProject[activeProject.id] ?? [] : [];
 
   const pendingEscalations = bf.quietStatus.pendingEscalations ?? [];
   const pendingEscalationsCount = pendingEscalations.length;
@@ -353,12 +388,24 @@ export function App() {
     bf.setActiveCodeContext(activeProject?.id ?? null, activeCodeAgentId);
   }, [activeProject?.id, activeCodeAgentId, bf.setActiveCodeContext]);
 
-  // Always hydrate lightweight config & L1 memory once connected so model selector & Context Ring show live data
+  // Always hydrate lightweight config, skills, roster & L1 memory once connected
   useEffect(() => {
     if (!bf.connected || bf.authRequired) return;
     void bf.fetchConfigAndSecrets().catch(() => {});
     void bf.fetchMemoryStudio(activeProject?.id).catch(() => {});
-  }, [bf.connected, bf.authRequired, activeProject?.id, bf.fetchConfigAndSecrets, bf.fetchMemoryStudio]);
+    void bf.fetchSkillsCatalog().catch(() => {});
+    void bf.fetchProfiles().catch(() => {});
+    void bf.fetchCrews().catch(() => {});
+  }, [
+    bf.connected,
+    bf.authRequired,
+    activeProject?.id,
+    bf.fetchConfigAndSecrets,
+    bf.fetchMemoryStudio,
+    bf.fetchSkillsCatalog,
+    bf.fetchProfiles,
+    bf.fetchCrews,
+  ]);
 
   // Surface merge failures via unified toast stack
   useEffect(() => {
@@ -592,6 +639,7 @@ export function App() {
         setPaletteOpen(false);
         setNeedsYouOpen(false);
         setInspectedAgentId(null);
+        setInspectedProfileId(null);
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !isEditableEventTarget(e.target)) {
         const key = e.key.toLowerCase();
         if (key === "v") {
@@ -959,6 +1007,18 @@ export function App() {
           });
         }}
         onOpenSkillStudio={() => setSkillStudioOpen(true)}
+        onOpenRoster={() => {
+          setWorld("bots");
+          exitBrowserFullscreen();
+          setBotsSubView("roster");
+        }}
+        rosterOpen={world === "bots" && botsSubView === "roster"}
+        onOpenTraces={() => {
+          setWorld("bots");
+          exitBrowserFullscreen();
+          setBotsSubView("traces");
+        }}
+        tracesOpen={world === "bots" && botsSubView === "traces"}
         onOpenSettings={() => {
           setSettingsOpen(true);
           void bf.fetchConfigAndSecrets().catch((err) => {
@@ -1293,6 +1353,24 @@ export function App() {
                       </button>
                       <button
                         type="button"
+                        className={`drawer-item ${botsSubView === "roster" ? "active" : ""}`}
+                        onClick={() => selectBotsWorkspace("roster")}
+                      >
+                        <Users size={14} strokeWidth={1.6} />
+                        <span className="drawer-item-label">Roster &amp; Crews</span>
+                        <span className="mono-tag">{bf.profiles.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`drawer-item ${botsSubView === "traces" ? "active" : ""}`}
+                        onClick={() => selectBotsWorkspace("traces")}
+                      >
+                        <Activity size={14} strokeWidth={1.6} />
+                        <span className="drawer-item-label">Trace Inspector</span>
+                        <span className="mono-tag">{bf.traces.length}</span>
+                      </button>
+                      <button
+                        type="button"
                         className={`drawer-item ${botsSubView === "checkpoints" ? "active" : ""}`}
                         onClick={() => selectBotsWorkspace("checkpoints")}
                       >
@@ -1402,9 +1480,13 @@ export function App() {
                     <span className="center-header-title">
                       {botsSubView === "board"
                         ? "Task Board"
-                        : botsSubView === "checkpoints"
-                          ? "Checkpoints & Merge"
-                          : "Self-Mod Sandbox"}
+                        : botsSubView === "roster"
+                          ? "Roster & Crews"
+                          : botsSubView === "traces"
+                            ? "HTIR Trace Waterfall"
+                            : botsSubView === "checkpoints"
+                              ? "Checkpoints & Merge"
+                              : "Self-Mod Sandbox"}
                     </span>
                   )}
                 </div>
@@ -1522,6 +1604,20 @@ export function App() {
                       providers={bf.providers}
                       tasks={activeTasks}
                       goals={activeGoals}
+                      profiles={bf.profiles}
+                      crews={bf.crews}
+                      engagements={activeProjectEngagements}
+                      activeEngagementId={activeEngagementId}
+                      onSelectEngagement={(engId) => {
+                        if (!activeProject) return;
+                        setActiveEngagementIdByProject((prev) => ({
+                          ...prev,
+                          [activeProject.id]: engId,
+                        }));
+                      }}
+                      crossTeamAudits={activeCrossTeamAudits}
+                      traces={bf.traces}
+                      skillsCatalog={bf.skillsCatalog}
                       timelinesByAgent={bf.timelinesByAgent}
                       streamingStore={bf.streamingStore}
                       artifacts={activeArtifacts}
@@ -1549,13 +1645,25 @@ export function App() {
                       onOpenNeedsYou={() => setNeedsYouOpen(true)}
                       onCreateSchedule={handleCreateSchedule}
                       costLabel={costLabel}
-                      onInspectBot={(agent) => setInspectedAgentId(agent.id)}
+                      onInspectBot={(agent) => {
+                        setInspectedProfileId(agent.profileId ?? null);
+                        setInspectedAgentId(agent.id);
+                      }}
+                      onInspectProfile={(profile, linkedAgent) => {
+                        setInspectedProfileId(profile.id);
+                        setInspectedAgentId(linkedAgent?.id ?? null);
+                      }}
                       onSelectSubView={handleSelectSubView}
                       onOpenProjectModal={() => setProjectModalOpen(true)}
                       onOpenBotSpawnModal={() => setBotSpawnModalOpen(true)}
                       onOpenBrowserItem={openBrowserItem}
                       onSendCommand={bf.sendCommand}
                       onFetchCheckpoints={bf.fetchCheckpoints}
+                      onRefreshRoster={async () => {
+                        await Promise.all([bf.fetchProfiles(), bf.fetchCrews(), bf.fetchSkillsCatalog()]);
+                      }}
+                      onFetchTraces={bf.fetchTraces}
+                      onFetchTraceSpans={bf.fetchTraceSpans}
                       onNotifyError={(msg) => pushToast(msg, "error")}
                     />
                   </div>
@@ -1742,8 +1850,11 @@ export function App() {
       <BotProfileDrawer
         agent={inspectedAgent}
         agents={bf.agents}
-        open={inspectedAgent !== null}
-        onClose={() => setInspectedAgentId(null)}
+        open={inspectedAgent !== null || inspectedProfile !== null}
+        onClose={() => {
+          setInspectedAgentId(null);
+          setInspectedProfileId(null);
+        }}
         onPause={async (id) => {
           await bf.sendCommand({ type: "bot.pause", agentId: id });
         }}
@@ -1772,6 +1883,17 @@ export function App() {
         memoryFactsCount={bf.l2Facts.length}
         monogramMode={monogramMode}
         onToggleMonogram={() => setMonogramMode((m) => !m)}
+        profile={inspectedProfile}
+        profiles={bf.profiles}
+        skillsCatalog={bf.skillsCatalog}
+        profileMemory={inspectedProfileKey ? bf.botMemoryByProfile[inspectedProfileKey] ?? null : null}
+        profileMetrics={inspectedProfileKey ? bf.botMetricsByProfile[inspectedProfileKey] ?? null : null}
+        profileEvolutions={inspectedProfileKey ? bf.botEvolutionsByProfile[inspectedProfileKey] ?? [] : []}
+        profileFeedback={inspectedProfileKey ? bf.botFeedbackByProfile[inspectedProfileKey] ?? [] : []}
+        onFetchProfileDetails={bf.fetchProfileDetails}
+        onSendCommand={bf.sendCommand}
+        onNotifyError={(msg) => pushToast(msg, "error")}
+        onToast={pushToast}
       />
 
       {/* Needs You Decision Rangefinder */}

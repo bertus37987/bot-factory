@@ -2,8 +2,11 @@ import type {
   AgentRecord,
   AnnotationRecord,
   ArtifactEntry,
+  BotFeedbackRecord,
+  CrossTeamAuditRecord,
   DebateMessageRecord,
   DebateRecord,
+  ProjectEngagementRecord,
   ProjectRecord,
   QuietStatusProjection,
   SelfModProposalRecord,
@@ -122,6 +125,10 @@ export function getGlobalSnapshot(ctx: EngineOperations) {
       projects: ctx.db.listProjects(),
       agents: ctx.db.listAgents(),
       goals: ctx.autonomyLoop.listGoals(),
+      profiles: ctx.db.listBotProfiles(),
+      crews: ctx.db.listCrews(),
+      engagements: ctx.db.listProjectEngagements(),
+      traces: ctx.traceService.listTraces({ limit: 50 }),
       providers: Object.entries(ctx.runtimeCfg.config.providers).map(([name, cfg]) => ({
         name,
         runtime: cfg.runtime,
@@ -143,12 +150,26 @@ export function getProjectBoardSnapshot(ctx: EngineOperations, projectId: string
     agents: AgentRecord[];
     tasks: TaskRecord[];
     goals: TeamGoalRecord[];
+    engagements: ProjectEngagementRecord[];
+    crossTeamAudits: CrossTeamAuditRecord[];
+    botFeedback: BotFeedbackRecord[];
   } {
+    const agents = ctx.db.listAgents(projectId);
+    const profileIds = [...new Set(agents.map((a) => a.profileId).filter((id): id is string => Boolean(id)))];
+    const botFeedback = profileIds
+      .flatMap((pid) => ctx.db.listBotFeedback(pid, 30))
+      .filter((fb) => !fb.projectId || fb.projectId === projectId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 60);
+
     return {
       project: ctx.db.getProject(projectId),
-      agents: ctx.db.listAgents(projectId),
+      agents,
       tasks: ctx.db.listTasks(projectId),
       goals: ctx.autonomyLoop.listGoals(projectId),
+      engagements: ctx.db.listProjectEngagements(projectId),
+      crossTeamAudits: ctx.db.listCrossTeamAudits(projectId),
+      botFeedback,
     };
   }
 

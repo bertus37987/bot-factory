@@ -53,14 +53,14 @@
 }
 
 .btn.accent {
-  background: var(--accent-orange);
-  border-color: var(--accent-orange);
-  color: #ffffff;
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn.accent:hover:not(:disabled) {
-  background: var(--accent-orange-hover);
-  border-color: var(--accent-orange-hover);
+  background: var(--action-primary-hover);
+  border-color: var(--action-primary-hover);
 }
 
 .btn.ghost {

@@ -32,21 +32,33 @@ export type { TodoBoardViewProps, TodoCreateInput, TodoFilterMode, TodoViewMode 
 export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
   const {
     project,
-    tasks,
+    tasks: rawTasks,
     agents,
     goals,
     verifications,
+    activeEngagementId = null,
+    activeEngagement = null,
     busyAction = false,
     onCreateTask,
     onDispatchTask,
     onVerifyTask,
     onMergeTask,
+    onTriageTask,
     onSelectBot,
     onOpenBrowserItem,
   } = props;
 
+  const tasks = useMemo(
+    () =>
+      activeEngagementId
+        ? rawTasks.filter((t) => t.engagementId === activeEngagementId)
+        : rawTasks,
+    [rawTasks, activeEngagementId],
+  );
+
   const [viewMode, setViewMode] = useState<TodoViewMode>("all");
   const [filterMode, setFilterMode] = useState<TodoFilterMode>("all");
+  const [triageAssignByTask, setTriageAssignByTask] = useState<Record<string, string>>({});
 
   // Quick-add state
   const [title, setTitle] = useState("");
@@ -92,9 +104,16 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
     };
   }, []);
 
-  const projectAgents = useMemo(
-    () => agents.filter((a) => a.projectId === project.id),
-    [agents, project.id],
+  const projectAgents = useMemo(() => {
+    const inProject = agents.filter((a) => a.projectId === project.id);
+    if (!activeEngagementId) return inProject;
+    const scoped = inProject.filter((a) => a.engagementId === activeEngagementId);
+    return scoped.length > 0 ? scoped : inProject;
+  }, [agents, project.id, activeEngagementId]);
+
+  const pendingTriageTasks = useMemo(
+    () => sortTasks(tasks.filter((t) => t.requestStatus === "pending_triage")),
+    [tasks],
   );
 
   const agentById = useMemo(() => {
@@ -158,7 +177,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
     for (const t of tasks) {
       if (isDoneStatus(t.status)) done += 1;
       if (t.status === "backlog" || t.status === "ready" || t.status === "claimed") active += 1;
-      if (t.status === "in_review" || t.status === "blocked") review += 1;
+      if (t.status === "in_review" || t.status === "completed" || t.status === "blocked") review += 1;
       if (t.status === "claimed") running += 1;
     }
     const total = tasks.length;
@@ -295,6 +314,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
         priority,
         dependsOn,
         ...(quickBotId ? { assignedAgentId: quickBotId } : {}),
+        ...(activeEngagementId ? { engagementId: activeEngagementId } : {}),
       });
       setTitle("");
       setPriority(3);
@@ -395,7 +415,10 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                   {goals.length > 1 && <span>{goals.length} project goals</span>}
                 </>
               ) : (
-                <span>{project.name} · All-Bots Todo Queue</span>
+                <span>
+                  {project.name}
+                  {activeEngagement ? ` · ${activeEngagement.name} (${activeEngagement.role})` : " · All-Bots Todo Queue"}
+                </span>
               )}
             </div>
             <h2 className="todo-board-goal-title" title={activeGoal?.goal ?? project.name}>
@@ -496,6 +519,93 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
           </div>
         </div>
       </header>
+
+      {/* Peer Task Requests (Pending Triage) */}
+      {pendingTriageTasks.length > 0 && (
+        <section className="w6-triage-banner" data-testid="peer-triage-banner" aria-label="Peer Task Requests Pending Triage">
+          <div className="w6-triage-head">
+            <span className="w6-triage-title">
+              Peer Task Requests (Pending Triage)
+            </span>
+            <span className="w6-count-pill">{pendingTriageTasks.length}</span>
+          </div>
+          <div className="w6-triage-list">
+            {pendingTriageTasks.map((reqTask) => {
+              const requester = reqTask.requestedByAgentId ? agentById.get(reqTask.requestedByAgentId) ?? null : null;
+              const pendingOp = pendingByTask[reqTask.id] ?? null;
+              const assignId = triageAssignByTask[reqTask.id] ?? "";
+              return (
+                <div key={reqTask.id} className="w6-triage-row" data-testid={`triage-row-${reqTask.id}`}>
+                  <div className="w6-triage-copy">
+                    <div className="w6-triage-row-top">
+                      <span className="w6-pill">P{reqTask.priority}</span>
+                      <strong className="w6-triage-task-title">{reqTask.title}</strong>
+                      {requester && (
+                        <span className="w6-pill is-subtle" title={`Requested by ${requester.name}`}>
+                          from {requester.name}
+                        </span>
+                      )}
+                    </div>
+                    {reqTask.specMd.trim() && (
+                      <div className="w6-triage-spec">{reqTask.specMd.trim()}</div>
+                    )}
+                  </div>
+                  <div className="w6-triage-actions">
+                    <select
+                      className="todo-board-select"
+                      aria-label={`Assignee for ${reqTask.title}`}
+                      value={assignId}
+                      disabled={busyAction || pendingOp !== null}
+                      onChange={(e) =>
+                        setTriageAssignByTask((prev) => ({ ...prev, [reqTask.id]: e.target.value }))
+                      }
+                    >
+                      <option value="">Ready (unassigned)</option>
+                      {projectAgents
+                        .filter((a) => a.scope === "peer" || a.scope === "sidekick")
+                        .map((bot) => (
+                          <option key={bot.id} value={bot.id}>
+                            {bot.name} ({bot.status})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      data-testid={`triage-approve-${reqTask.id}`}
+                      className="todo-board-btn is-xs is-primary"
+                      disabled={!onTriageTask || busyAction || pendingOp !== null}
+                      onClick={() =>
+                        onTriageTask &&
+                        void runTaskOp(reqTask.id, "triage", () =>
+                          onTriageTask(reqTask.id, "approved", assignId || undefined),
+                        )
+                      }
+                    >
+                      <Check size={11} strokeWidth={2} />
+                      <span>{pendingOp === "triage" ? "Working…" : "Approve → Ready"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`triage-reject-${reqTask.id}`}
+                      className="todo-board-btn is-xs is-ghost"
+                      disabled={!onTriageTask || busyAction || pendingOp !== null}
+                      onClick={() =>
+                        onTriageTask &&
+                        void runTaskOp(reqTask.id, "triage", () =>
+                          onTriageTask(reqTask.id, "rejected"),
+                        )
+                      }
+                    >
+                      <X size={11} strokeWidth={2} />
+                      <span>Reject</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Sleek Inline Quick-Add Bar */}
       <form className="todo-board-quickadd" onSubmit={(e) => void handleQuickAdd(e)}>

@@ -3,6 +3,9 @@ import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import {
   AgentScopeSchema,
   AutonomyLevelSchema,
+  BotFeedbackRatingSchema,
+  CrewMemberSpecSchema,
+  EngagementRoleSchema,
   FailurePolicySchema,
   MemoryKindSchema,
   MemoryL1TargetSchema,
@@ -11,6 +14,7 @@ import {
   ScheduleKindSchema,
   ScheduleMisfirePolicySchema,
   ScheduleOverlapPolicySchema,
+  SealOrderSchema,
   TaskSpecNodeSchema,
   TaskStatusSchema,
   type AgentRecord,
@@ -599,6 +603,200 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
       required: ["projectId", "goal"],
     },
   },
+  {
+    name: "bf_profile_create",
+    description: "Create a persistent BotProfile with role, purpose, optional tool allowlist, and bound skills.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Profile display name." },
+        role: { type: "string", description: "Bot specialty role." },
+        description: { type: "string" },
+        purpose: { type: "string", description: "Long-term mission/purpose for this bot profile." },
+        scope: { type: "string", enum: ["global", "project", "peer", "sidekick", "verifier"] },
+        defaultProvider: { type: "string" },
+        defaultModel: { type: "string" },
+        autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
+        reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
+        systemPromptSuffix: { type: "string" },
+        allowedTools: { type: "array", items: { type: "string" }, description: "Optional opt-in MCP tool allowlist (omit for unrestricted)." },
+        boundSkillIds: { type: "array", items: { type: "string" } },
+        sealOrder: { type: "string", enum: ["nous", "octal", "round", "draft"] },
+        sealSvgPath: { type: "string" },
+      },
+      required: ["name", "role"],
+    },
+  },
+  {
+    name: "bf_profile_list",
+    description: "List all reusable BotProfiles with performance stats and bound skills. Read-only.",
+    parametersJsonSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "bf_profile_update",
+    description: "Update an existing BotProfile's role, purpose, prompt suffix, model defaults, allowedTools, or bound skills.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string" },
+        name: { type: "string" },
+        role: { type: "string" },
+        description: { type: "string" },
+        purpose: { type: "string" },
+        scope: { type: "string", enum: ["global", "project", "peer", "sidekick", "verifier"] },
+        defaultProvider: { type: ["string", "null"] },
+        defaultModel: { type: ["string", "null"] },
+        autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
+        reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
+        systemPromptSuffix: { type: ["string", "null"] },
+        allowedTools: { type: ["array", "null"], items: { type: "string" } },
+        boundSkillIds: { type: "array", items: { type: "string" } },
+        sealOrder: { type: "string", enum: ["nous", "octal", "round", "draft"] },
+        sealSvgPath: { type: ["string", "null"] },
+      },
+      required: ["profileId"],
+    },
+  },
+  {
+    name: "bf_crew_create",
+    description: "Create a reusable Crew template composed of BotProfile members and an optional lead profile.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        leadProfileId: { type: "string" },
+        members: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              profileId: { type: "string" },
+              roleLabel: { type: "string" },
+              count: { type: "number" },
+            },
+            required: ["profileId"],
+          },
+        },
+        defaultFailurePolicy: { type: "string", enum: ["retry_then_escalate", "degrade_partial", "fail_mission"] },
+        defaultBudgetUsd: { type: "number" },
+      },
+      required: ["name", "members"],
+    },
+  },
+  {
+    name: "bf_crew_list",
+    description: "List reusable Crew templates (optionally filtered by projectId). Read-only.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "bf_crew_update",
+    description: "Update an existing Crew template's members, lead profile, or policies.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        crewId: { type: "string" },
+        projectId: { type: ["string", "null"] },
+        name: { type: "string" },
+        description: { type: "string" },
+        leadProfileId: { type: ["string", "null"] },
+        members: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              profileId: { type: "string" },
+              roleLabel: { type: "string" },
+              count: { type: "number" },
+            },
+            required: ["profileId"],
+          },
+        },
+        defaultFailurePolicy: { type: "string", enum: ["retry_then_escalate", "degrade_partial", "fail_mission"] },
+        defaultBudgetUsd: { type: ["number", "null"] },
+      },
+      required: ["crewId"],
+    },
+  },
+  {
+    name: "bf_team_assign",
+    description: "Assign a Crew (or ad-hoc team) as a fresh-context Engagement on a project (primary, reviewer, or parallel).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Project ID or slug." },
+        engagementId: { type: "string" },
+        crewId: { type: ["string", "null"] },
+        name: { type: "string" },
+        role: { type: "string", enum: ["primary", "reviewer", "parallel"] },
+        leadAgentId: { type: ["string", "null"] },
+        worktreePrefix: { type: ["string", "null"] },
+        allowPeerDirectComplete: { type: "boolean" },
+      },
+      required: ["projectId", "name"],
+    },
+  },
+  {
+    name: "bf_team_list",
+    description: "List project team engagements (optionally filtered by projectId). Read-only.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "bf_team_cross_check",
+    description: "Trigger a blind cross-team audit comparing a builder engagement's artifacts/diff via an independent reviewer team.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Project ID or slug." },
+        builderEngagementId: { type: "string" },
+        reviewerEngagementId: { type: "string" },
+        scopeSummary: { type: "string" },
+      },
+      required: ["projectId", "builderEngagementId"],
+    },
+  },
+  {
+    name: "bf_bot_feedback",
+    description: "Record structured feedback on a BotProfile (and optionally trigger safe BotEvolution).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string", description: "Target BotProfile ID (optional if agentId resolves to one)." },
+        agentId: { type: "string" },
+        projectId: { type: "string" },
+        engagementId: { type: "string" },
+        taskId: { type: "string" },
+        rating: { type: "string", enum: ["positive", "constructive", "corrective"] },
+        feedbackMd: { type: "string" },
+        applyEvolution: { type: "boolean" },
+      },
+      required: ["rating", "feedbackMd"],
+    },
+  },
+  {
+    name: "bf_bot_new_context",
+    description: "Reset a bot's live context window (fresh session generation) while preserving its BOT_MEMORY.md and skills.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        agentId: { type: "string", description: "Target bot ID or name." },
+        preserveSummary: { type: "boolean" },
+        reason: { type: "string" },
+      },
+      required: ["agentId"],
+    },
+  },
 ];
 
 export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
@@ -755,6 +953,81 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
       required: ["status", "summary"],
     },
   },
+  {
+    name: "bf_task_triage_request",
+    description: "Approve or reject a peer-requested backlog task (optionally assigning it to a bot).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        decision: { type: "string", enum: ["approved", "rejected"] },
+        triageNote: { type: "string" },
+        assignAgentId: { type: "string" },
+      },
+      required: ["taskId", "decision"],
+    },
+  },
+  {
+    name: "bf_bot_spawn_from_profile",
+    description: "Spawn a bot in this project bound to a reusable BotProfile (inheriting BOT_MEMORY.md, skills, and tool policy).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string" },
+        name: { type: "string" },
+        scope: { type: "string", enum: ["project", "peer", "sidekick", "verifier"] },
+        engagementId: { type: "string" },
+        taskId: { type: "string" },
+        provider: { type: "string" },
+        model: { type: "string" },
+        autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
+        reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
+      },
+      required: ["profileId"],
+    },
+  },
+  {
+    name: "bf_bot_feedback",
+    description: "Record Project Manager feedback on a BotProfile (and optionally trigger safe BotEvolution).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string", description: "Target BotProfile ID (optional if agentId resolves to one)." },
+        agentId: { type: "string" },
+        taskId: { type: "string" },
+        rating: { type: "string", enum: ["positive", "constructive", "corrective"] },
+        feedbackMd: { type: "string" },
+        applyEvolution: { type: "boolean" },
+      },
+      required: ["rating", "feedbackMd"],
+    },
+  },
+  {
+    name: "bf_bot_new_context",
+    description: "Reset a project bot's live context window (fresh session) while preserving its BOT_MEMORY.md and bound skills.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        agentId: { type: "string", description: "Target bot ID or name in this project." },
+        preserveSummary: { type: "boolean" },
+        reason: { type: "string" },
+      },
+      required: ["agentId"],
+    },
+  },
+  {
+    name: "bf_ask_main_agent",
+    description: "Send a question or escalation from the Project Manager to the Main Managing Agent and trigger its live turn.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        question: { type: "string" },
+        context: { type: "string" },
+        projectId: { type: "string" },
+      },
+      required: ["question"],
+    },
+  },
 ];
 
 function resolveMemoryNamespace(
@@ -880,6 +1153,82 @@ function executeArtifactWriteTool(
     updatedAt: Date.now(),
   });
   return { ok: true, projectId: project.id, path: normalizedPath, sizeBytes };
+}
+
+function resolveFeedbackProfileId(
+  db: StateDatabase,
+  rawProfileId: unknown,
+  rawAgentId: unknown,
+  projectId?: string,
+): { profileId: string; agentId?: string } {
+  const resolvedAgent =
+    typeof rawAgentId === "string" && rawAgentId.trim()
+      ? resolveAgentRef(db, rawAgentId.trim(), projectId)
+      : undefined;
+  const explicitProfileId = typeof rawProfileId === "string" ? rawProfileId.trim() : "";
+  const profileId = explicitProfileId || resolvedAgent?.profileId?.trim() || "";
+  if (!profileId) throw new Error("profileId_required");
+  return { profileId, ...(resolvedAgent ? { agentId: resolvedAgent.id } : {}) };
+}
+
+function buildBotFeedbackCommand(
+  ctx: Pick<MainManagerToolContext, "db" | "scrubber">,
+  args: Record<string, unknown>,
+  defaults: {
+    sourceRole: "main_agent" | "project_manager";
+    sourceAgentId: string;
+    projectId?: string;
+    engagementId?: string;
+  },
+): Extract<RpcCommand, { type: "profile.feedback" }> {
+  const targetProjectId =
+    defaults.projectId ??
+    (typeof args.projectId === "string" && args.projectId.trim()
+      ? resolveProjectOrThrow(ctx.db, args.projectId).id
+      : undefined);
+  const { profileId, agentId } = resolveFeedbackProfileId(ctx.db, args.profileId, args.agentId, targetProjectId);
+  const rating = BotFeedbackRatingSchema.parse(args.rating);
+  const rawFeedback = typeof args.feedbackMd === "string" ? args.feedbackMd.trim() : "";
+  if (!rawFeedback) throw new Error("feedbackMd_required");
+  const engagementId =
+    typeof args.engagementId === "string" && args.engagementId.trim()
+      ? args.engagementId.trim()
+      : defaults.engagementId;
+  return {
+    commandId: newId("cmd"),
+    type: "profile.feedback",
+    profileId,
+    ...(agentId ? { agentId } : {}),
+    ...(targetProjectId ? { projectId: targetProjectId } : {}),
+    ...(engagementId ? { engagementId } : {}),
+    ...(typeof args.taskId === "string" && args.taskId.trim() ? { taskId: args.taskId.trim() } : {}),
+    sourceRole: defaults.sourceRole,
+    sourceAgentId: defaults.sourceAgentId,
+    rating,
+    feedbackMd: ctx.scrubber.scrub(rawFeedback),
+    ...(typeof args.applyEvolution === "boolean" ? { applyEvolution: args.applyEvolution } : {}),
+  };
+}
+
+function buildBotNewContextCommand(
+  ctx: Pick<MainManagerToolContext, "db" | "scrubber">,
+  args: Record<string, unknown>,
+  projectId?: string,
+): Extract<RpcCommand, { type: "bot.new_context" }> {
+  const agent = resolveAgentRef(ctx.db, args.agentId, projectId);
+  const reason = typeof args.reason === "string" && args.reason.trim() ? ctx.scrubber.scrub(args.reason.trim()) : undefined;
+  return {
+    commandId: newId("cmd"),
+    type: "bot.new_context",
+    agentId: agent.id,
+    ...(typeof args.preserveSummary === "boolean" ? { preserveSummary: args.preserveSummary } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+function parseCleanStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return [...new Set(raw.map((item) => String(item).trim()).filter(Boolean))];
 }
 
 function resolveAgentRef(db: StateDatabase, rawAgentRef: unknown, projectId?: string): AgentRecord {
@@ -1529,6 +1878,237 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           ...(tasks ? { tasks } : {}),
         });
       }
+      case "bf_profile_create": {
+        const name = typeof args.name === "string" ? ctx.scrubber.scrub(args.name.trim()) : "";
+        const role = typeof args.role === "string" ? ctx.scrubber.scrub(args.role.trim()) : "";
+        if (!name || !role) throw new Error("profile_name_and_role_required");
+        const allowedTools = parseCleanStringArray(args.allowedTools);
+        const boundSkillIds = parseCleanStringArray(args.boundSkillIds);
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "profile.create",
+          name,
+          role,
+          ...(typeof args.description === "string" ? { description: ctx.scrubber.scrub(args.description) } : {}),
+          ...(typeof args.purpose === "string" ? { purpose: ctx.scrubber.scrub(args.purpose) } : {}),
+          ...(args.scope !== undefined ? { scope: AgentScopeSchema.parse(args.scope) } : {}),
+          ...(typeof args.defaultProvider === "string" && args.defaultProvider.trim()
+            ? { defaultProvider: args.defaultProvider.trim() }
+            : {}),
+          ...(typeof args.defaultModel === "string" && args.defaultModel.trim()
+            ? { defaultModel: args.defaultModel.trim() }
+            : {}),
+          ...(args.autonomyLevel !== undefined ? { autonomyLevel: AutonomyLevelSchema.parse(args.autonomyLevel) } : {}),
+          ...(args.reasoningEffort !== undefined
+            ? { reasoningEffort: ReasoningEffortSchema.parse(args.reasoningEffort) }
+            : {}),
+          ...(typeof args.systemPromptSuffix === "string"
+            ? { systemPromptSuffix: ctx.scrubber.scrub(args.systemPromptSuffix) }
+            : {}),
+          ...(allowedTools !== undefined ? { allowedTools } : {}),
+          ...(boundSkillIds !== undefined ? { boundSkillIds } : {}),
+          ...(args.sealOrder !== undefined ? { sealOrder: SealOrderSchema.parse(args.sealOrder) } : {}),
+          ...(typeof args.sealSvgPath === "string" && args.sealSvgPath.trim()
+            ? { sealSvgPath: args.sealSvgPath.trim() }
+            : {}),
+        });
+      }
+      case "bf_profile_list": {
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "profile.list",
+        });
+      }
+      case "bf_profile_update": {
+        const profileId = typeof args.profileId === "string" ? args.profileId.trim() : "";
+        if (!profileId) throw new Error("profileId_required");
+        const allowedTools =
+          args.allowedTools === null ? null : parseCleanStringArray(args.allowedTools);
+        const boundSkillIds = parseCleanStringArray(args.boundSkillIds);
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "profile.update",
+          profileId,
+          ...(typeof args.name === "string" && args.name.trim() ? { name: ctx.scrubber.scrub(args.name.trim()) } : {}),
+          ...(typeof args.role === "string" && args.role.trim() ? { role: ctx.scrubber.scrub(args.role.trim()) } : {}),
+          ...(typeof args.description === "string" ? { description: ctx.scrubber.scrub(args.description) } : {}),
+          ...(typeof args.purpose === "string" ? { purpose: ctx.scrubber.scrub(args.purpose) } : {}),
+          ...(args.scope !== undefined ? { scope: AgentScopeSchema.parse(args.scope) } : {}),
+          ...(args.defaultProvider === null
+            ? { defaultProvider: null }
+            : typeof args.defaultProvider === "string" && args.defaultProvider.trim()
+              ? { defaultProvider: args.defaultProvider.trim() }
+              : {}),
+          ...(args.defaultModel === null
+            ? { defaultModel: null }
+            : typeof args.defaultModel === "string" && args.defaultModel.trim()
+              ? { defaultModel: args.defaultModel.trim() }
+              : {}),
+          ...(args.autonomyLevel !== undefined ? { autonomyLevel: AutonomyLevelSchema.parse(args.autonomyLevel) } : {}),
+          ...(args.reasoningEffort !== undefined
+            ? { reasoningEffort: ReasoningEffortSchema.parse(args.reasoningEffort) }
+            : {}),
+          ...(args.systemPromptSuffix === null
+            ? { systemPromptSuffix: null }
+            : typeof args.systemPromptSuffix === "string"
+              ? { systemPromptSuffix: ctx.scrubber.scrub(args.systemPromptSuffix) }
+              : {}),
+          ...(allowedTools !== undefined ? { allowedTools } : {}),
+          ...(boundSkillIds !== undefined ? { boundSkillIds } : {}),
+          ...(args.sealOrder !== undefined ? { sealOrder: SealOrderSchema.parse(args.sealOrder) } : {}),
+          ...(args.sealSvgPath === null
+            ? { sealSvgPath: null }
+            : typeof args.sealSvgPath === "string" && args.sealSvgPath.trim()
+              ? { sealSvgPath: args.sealSvgPath.trim() }
+              : {}),
+        });
+      }
+      case "bf_crew_create": {
+        const name = typeof args.name === "string" ? ctx.scrubber.scrub(args.name.trim()) : "";
+        if (!name) throw new Error("crew_name_required");
+        if (!Array.isArray(args.members) || args.members.length === 0) {
+          throw new Error("crew_members_required");
+        }
+        const members = args.members.map((m) => CrewMemberSpecSchema.parse(m));
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "crew.create",
+          ...(projectId ? { projectId } : {}),
+          name,
+          ...(typeof args.description === "string" ? { description: ctx.scrubber.scrub(args.description) } : {}),
+          ...(typeof args.leadProfileId === "string" && args.leadProfileId.trim()
+            ? { leadProfileId: args.leadProfileId.trim() }
+            : {}),
+          members,
+          ...(args.defaultFailurePolicy !== undefined
+            ? { defaultFailurePolicy: FailurePolicySchema.parse(args.defaultFailurePolicy) }
+            : {}),
+          ...(typeof args.defaultBudgetUsd === "number" && Number.isFinite(args.defaultBudgetUsd)
+            ? { defaultBudgetUsd: args.defaultBudgetUsd }
+            : {}),
+        });
+      }
+      case "bf_crew_list": {
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "crew.list",
+          ...(projectId ? { projectId } : {}),
+        });
+      }
+      case "bf_crew_update": {
+        const crewId = typeof args.crewId === "string" ? args.crewId.trim() : "";
+        if (!crewId) throw new Error("crewId_required");
+        const projectId =
+          args.projectId === null
+            ? null
+            : typeof args.projectId === "string" && args.projectId.trim()
+              ? resolveProjectOrThrow(ctx.db, args.projectId).id
+              : undefined;
+        const members = Array.isArray(args.members) ? args.members.map((m) => CrewMemberSpecSchema.parse(m)) : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "crew.update",
+          crewId,
+          ...(projectId !== undefined ? { projectId } : {}),
+          ...(typeof args.name === "string" && args.name.trim() ? { name: ctx.scrubber.scrub(args.name.trim()) } : {}),
+          ...(typeof args.description === "string" ? { description: ctx.scrubber.scrub(args.description) } : {}),
+          ...(args.leadProfileId === null
+            ? { leadProfileId: null }
+            : typeof args.leadProfileId === "string" && args.leadProfileId.trim()
+              ? { leadProfileId: args.leadProfileId.trim() }
+              : {}),
+          ...(members ? { members } : {}),
+          ...(args.defaultFailurePolicy !== undefined
+            ? { defaultFailurePolicy: FailurePolicySchema.parse(args.defaultFailurePolicy) }
+            : {}),
+          ...(args.defaultBudgetUsd === null
+            ? { defaultBudgetUsd: null }
+            : typeof args.defaultBudgetUsd === "number" && Number.isFinite(args.defaultBudgetUsd)
+              ? { defaultBudgetUsd: args.defaultBudgetUsd }
+              : {}),
+        });
+      }
+      case "bf_team_assign": {
+        const project = resolveProjectOrThrow(ctx.db, args.projectId);
+        const name = typeof args.name === "string" ? ctx.scrubber.scrub(args.name.trim()) : "";
+        if (!name) throw new Error("engagement_name_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "engagement.assign",
+          projectId: project.id,
+          ...(typeof args.engagementId === "string" && args.engagementId.trim()
+            ? { engagementId: args.engagementId.trim() }
+            : {}),
+          ...(args.crewId === null
+            ? { crewId: null }
+            : typeof args.crewId === "string" && args.crewId.trim()
+              ? { crewId: args.crewId.trim() }
+              : {}),
+          name,
+          ...(args.role !== undefined ? { role: EngagementRoleSchema.parse(args.role) } : {}),
+          ...(args.leadAgentId === null
+            ? { leadAgentId: null }
+            : typeof args.leadAgentId === "string" && args.leadAgentId.trim()
+              ? { leadAgentId: resolveAgentRef(ctx.db, args.leadAgentId.trim(), project.id).id }
+              : {}),
+          ...(args.worktreePrefix === null
+            ? { worktreePrefix: null }
+            : typeof args.worktreePrefix === "string" && args.worktreePrefix.trim()
+              ? { worktreePrefix: args.worktreePrefix.trim() }
+              : {}),
+          ...(typeof args.allowPeerDirectComplete === "boolean"
+            ? { allowPeerDirectComplete: args.allowPeerDirectComplete }
+            : {}),
+        });
+      }
+      case "bf_team_list": {
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "engagement.list",
+          ...(projectId ? { projectId } : {}),
+        });
+      }
+      case "bf_team_cross_check": {
+        const project = resolveProjectOrThrow(ctx.db, args.projectId);
+        const builderEngagementId =
+          typeof args.builderEngagementId === "string" ? args.builderEngagementId.trim() : "";
+        if (!builderEngagementId) throw new Error("builderEngagementId_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "engagement.cross_check",
+          projectId: project.id,
+          builderEngagementId,
+          ...(typeof args.reviewerEngagementId === "string" && args.reviewerEngagementId.trim()
+            ? { reviewerEngagementId: args.reviewerEngagementId.trim() }
+            : {}),
+          ...(typeof args.scopeSummary === "string" && args.scopeSummary.trim()
+            ? { scopeSummary: ctx.scrubber.scrub(args.scopeSummary.trim()) }
+            : {}),
+        });
+      }
+      case "bf_bot_feedback": {
+        return ctx.executeCommand(
+          buildBotFeedbackCommand(ctx, args, {
+            sourceRole: "main_agent",
+            sourceAgentId: ctx.metaAgentId,
+          }),
+        );
+      }
+      case "bf_bot_new_context": {
+        return ctx.executeCommand(buildBotNewContextCommand(ctx, args));
+      }
       default:
         throw new Error(`unknown_main_manager_tool:${name}`);
     }
@@ -1872,6 +2452,106 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
             },
           ],
         }));
+      }
+      case "bf_task_triage_request": {
+        const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
+        if (!taskId) throw new Error("taskId_required");
+        const decision = args.decision === "approved" || args.decision === "rejected" ? args.decision : null;
+        if (!decision) throw new Error("invalid_triage_decision");
+        const assignAgentId =
+          typeof args.assignAgentId === "string" && args.assignAgentId.trim()
+            ? resolveAgentRef(ctx.db, args.assignAgentId.trim(), project.id).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "task.triage_request",
+          projectId: project.id,
+          taskId,
+          decision,
+          ...(typeof args.triageNote === "string" && args.triageNote.trim()
+            ? { triageNote: ctx.scrubber.scrub(args.triageNote.trim()) }
+            : {}),
+          ...(assignAgentId ? { assignAgentId } : {}),
+        });
+      }
+      case "bf_bot_spawn_from_profile": {
+        const profileId = typeof args.profileId === "string" ? args.profileId.trim() : "";
+        if (!profileId) throw new Error("profileId_required");
+        const profileDb = ctx.db as unknown as {
+          getBotProfile?: (id: string) => { name?: string; scope?: AgentRecord["scope"] } | null;
+        };
+        const profile = typeof profileDb.getBotProfile === "function" ? profileDb.getBotProfile(profileId) : null;
+        const rawName = typeof args.name === "string" && args.name.trim() ? args.name.trim() : profile?.name?.trim() || "";
+        if (!rawName) throw new Error("bot_name_required");
+        const scope =
+          args.scope !== undefined
+            ? AgentScopeSchema.parse(args.scope)
+            : profile?.scope && profile.scope !== "global"
+              ? profile.scope
+              : "peer";
+        const engagementId =
+          typeof args.engagementId === "string" && args.engagementId.trim()
+            ? args.engagementId.trim()
+            : pmAgent.engagementId ?? undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "bot.spawn",
+          projectId: project.id,
+          name: ctx.scrubber.scrub(rawName),
+          scope,
+          profileId,
+          ...(engagementId ? { engagementId } : {}),
+          ...(typeof args.taskId === "string" && args.taskId.trim() ? { taskId: args.taskId.trim() } : {}),
+          ...(typeof args.provider === "string" && args.provider.trim() ? { provider: args.provider.trim() } : {}),
+          ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
+          ...(args.autonomyLevel !== undefined ? { autonomyLevel: AutonomyLevelSchema.parse(args.autonomyLevel) } : {}),
+          ...(args.reasoningEffort !== undefined
+            ? { reasoningEffort: ReasoningEffortSchema.parse(args.reasoningEffort) }
+            : {}),
+        });
+      }
+      case "bf_bot_feedback": {
+        return ctx.executeCommand(
+          buildBotFeedbackCommand(ctx, args, {
+            sourceRole: "project_manager",
+            sourceAgentId: pmAgent.id,
+            projectId: project.id,
+            ...(pmAgent.engagementId ? { engagementId: pmAgent.engagementId } : {}),
+          }),
+        );
+      }
+      case "bf_bot_new_context": {
+        return ctx.executeCommand(buildBotNewContextCommand(ctx, args, project.id));
+      }
+      case "bf_ask_main_agent": {
+        const rawQuestion = typeof args.question === "string" ? args.question.trim() : "";
+        if (!rawQuestion) throw new Error("question_required");
+        const targetProject =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId)
+            : project;
+        const cleanQuestion = ctx.scrubber.scrub(rawQuestion);
+        const cleanContext =
+          typeof args.context === "string" && args.context.trim() ? ctx.scrubber.scrub(args.context.trim()) : "";
+        const text = [
+          `[Question from Project Manager ${pmAgent.name} (${targetProject.name})]: ${cleanQuestion}`,
+          cleanContext ? `Context:\n${cleanContext}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const res = ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "chat.send",
+          text,
+          projectId: targetProject.id,
+        });
+        return {
+          ok: true,
+          projectId: targetProject.id,
+          pmAgentId: pmAgent.id,
+          metaAgentId: ctx.metaAgentId,
+          chatSend: res,
+        };
       }
       default:
         throw new Error(`unknown_team_lead_tool:${name}`);

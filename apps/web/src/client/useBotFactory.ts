@@ -3,18 +3,27 @@ import type {
   AgentRecord,
   AnnotationRecord,
   ArtifactEntry,
+  BotEvolutionRecord,
+  BotFeedbackRecord,
+  BotPerformanceMetrics,
+  BotProfileRecord,
   CheckpointRecord,
+  CrewRecord,
+  CrossTeamAuditRecord,
   DebateMessageRecord,
   DebateRecord,
   GitDiffResponse,
+  HtirSpanRecord,
   HubConfig,
   MemoryFactRecord,
   PermissionRequestRecord,
+  ProjectEngagementRecord,
   ProjectRecord,
   QuietStatusProjection,
   RepoFileEntry,
   RpcCommand,
   SelfModProposalRecord,
+  SkillRecord,
   SubscriptionTopic,
   TaskRecord,
   TeamGoalRecord,
@@ -263,6 +272,36 @@ export interface MergeFailureNotice {
   at: number;
 }
 
+export interface TraceSummary {
+  traceId: string;
+  rootSpan: HtirSpanRecord;
+  spanCount: number;
+  startTs: number;
+  endTs: number | null;
+  status: string;
+}
+
+export interface ProfileMemoryResponse {
+  profileId: string;
+  path: string;
+  content: string;
+  facts: MemoryFactRecord[];
+}
+
+export interface ProfileEvolutionResponse {
+  profileId: string;
+  evolutions: BotEvolutionRecord[];
+  feedback: BotFeedbackRecord[];
+}
+
+export interface ProfileDetailsPayload {
+  profile: BotProfileRecord | null;
+  memory: ProfileMemoryResponse | null;
+  metrics: BotPerformanceMetrics | null;
+  evolutions: BotEvolutionRecord[];
+  feedback: BotFeedbackRecord[];
+}
+
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 export type RpcCommandInput = DistributiveOmit<RpcCommand, "commandId"> & { commandId?: string };
 
@@ -351,6 +390,17 @@ export function useBotFactory() {
   const [secretsPresence, setSecretsPresence] = useState<SecretPresenceEntry[]>([]);
   const [l1Memory, setL1Memory] = useState<Record<string, L1MemoryEntry>>({});
   const [l2Facts, setL2Facts] = useState<MemoryFactRecord[]>([]);
+
+  const [profiles, setProfiles] = useState<BotProfileRecord[]>([]);
+  const [crews, setCrews] = useState<CrewRecord[]>([]);
+  const [engagementsByProject, setEngagementsByProject] = useState<Record<string, ProjectEngagementRecord[]>>({});
+  const [crossTeamAuditsByProject, setCrossTeamAuditsByProject] = useState<Record<string, CrossTeamAuditRecord[]>>({});
+  const [traces, setTraces] = useState<TraceSummary[]>([]);
+  const [skillsCatalog, setSkillsCatalog] = useState<SkillRecord[]>([]);
+  const [botMemoryByProfile, setBotMemoryByProfile] = useState<Record<string, ProfileMemoryResponse>>({});
+  const [botMetricsByProfile, setBotMetricsByProfile] = useState<Record<string, BotPerformanceMetrics>>({});
+  const [botEvolutionsByProfile, setBotEvolutionsByProfile] = useState<Record<string, BotEvolutionRecord[]>>({});
+  const [botFeedbackByProfile, setBotFeedbackByProfile] = useState<Record<string, BotFeedbackRecord[]>>({});
 
   const setActiveCodeContext = useCallback((projectId: string | null, agentId: string | null) => {
     activeCodeContextRef.current = { projectId, agentId };
@@ -608,6 +658,180 @@ export function useBotFactory() {
     [sendCommand],
   );
 
+  const fetchProfiles = useCallback(async (): Promise<BotProfileRecord[]> => {
+    const res = await fetch("/api/profiles", { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch bot profiles (${res.status})`);
+    const json = (await res.json()) as { profiles?: BotProfileRecord[] };
+    const list = json.profiles ?? [];
+    setProfiles(list);
+    return list;
+  }, []);
+
+  const fetchCrews = useCallback(async (projectId?: string): Promise<CrewRecord[]> => {
+    const url = projectId ? `/api/crews?projectId=${encodeURIComponent(projectId)}` : "/api/crews";
+    const res = await fetch(url, { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch crews (${res.status})`);
+    const json = (await res.json()) as { crews?: CrewRecord[] };
+    const list = json.crews ?? [];
+    if (!projectId) {
+      setCrews(list);
+    } else {
+      setCrews((prev) => {
+        let next = prev;
+        for (const item of list) next = upsertById(next, item);
+        return next;
+      });
+    }
+    return list;
+  }, []);
+
+  const fetchSkillsCatalog = useCallback(async (): Promise<SkillRecord[]> => {
+    const res = await fetch("/api/skills", { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch skills (${res.status})`);
+    const json = (await res.json()) as { skills?: SkillRecord[] };
+    const list = json.skills ?? [];
+    setSkillsCatalog(list);
+    return list;
+  }, []);
+
+  const fetchProjectEngagements = useCallback(async (projectId: string): Promise<ProjectEngagementRecord[]> => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/engagements`, { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch project engagements (${res.status})`);
+    const json = (await res.json()) as { engagements?: ProjectEngagementRecord[] };
+    const list = json.engagements ?? [];
+    setEngagementsByProject((prev) => ({ ...prev, [projectId]: list }));
+    return list;
+  }, []);
+
+  const fetchProjectAudits = useCallback(async (projectId: string): Promise<CrossTeamAuditRecord[]> => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/audits`, { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch cross-team audits (${res.status})`);
+    const json = (await res.json()) as { audits?: CrossTeamAuditRecord[] };
+    const list = json.audits ?? [];
+    setCrossTeamAuditsByProject((prev) => ({ ...prev, [projectId]: list }));
+    return list;
+  }, []);
+
+  const fetchProfileDetails = useCallback(async (profileId: string): Promise<ProfileDetailsPayload> => {
+    const encoded = encodeURIComponent(profileId);
+    const [profilesRes, memRes, metricsRes, evoRes] = await Promise.all([
+      fetch("/api/profiles", { cache: "no-store" }),
+      fetch(`/api/profiles/${encoded}/memory`, { cache: "no-store" }),
+      fetch(`/api/profiles/${encoded}/metrics`, { cache: "no-store" }),
+      fetch(`/api/profiles/${encoded}/evolution`, { cache: "no-store" }),
+    ]);
+    if (
+      profilesRes.status === 401 ||
+      memRes.status === 401 ||
+      metricsRes.status === 401 ||
+      evoRes.status === 401
+    ) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+
+    let matchedProfile: BotProfileRecord | null = null;
+    if (profilesRes.ok) {
+      const pJson = (await profilesRes.json()) as { profiles?: BotProfileRecord[] };
+      const list = pJson.profiles ?? [];
+      setProfiles(list);
+      matchedProfile = list.find((p) => p.id === profileId) ?? null;
+    }
+
+    let memory: ProfileMemoryResponse | null = null;
+    if (memRes.ok) {
+      const mJson = (await memRes.json()) as {
+        profileId?: string;
+        path?: string;
+        content?: string;
+        facts?: MemoryFactRecord[];
+      };
+      memory = {
+        profileId: mJson.profileId ?? profileId,
+        path: mJson.path ?? "",
+        content: mJson.content ?? "",
+        facts: mJson.facts ?? [],
+      };
+      setBotMemoryByProfile((prev) => ({ ...prev, [profileId]: memory as ProfileMemoryResponse }));
+    }
+
+    let metrics: BotPerformanceMetrics | null = null;
+    if (metricsRes.ok) {
+      const mtJson = (await metricsRes.json()) as { metrics?: BotPerformanceMetrics };
+      if (mtJson.metrics) {
+        metrics = mtJson.metrics;
+        setBotMetricsByProfile((prev) => ({ ...prev, [profileId]: mtJson.metrics as BotPerformanceMetrics }));
+      }
+    }
+
+    let evolutions: BotEvolutionRecord[] = [];
+    let feedback: BotFeedbackRecord[] = [];
+    if (evoRes.ok) {
+      const eJson = (await evoRes.json()) as {
+        evolutions?: BotEvolutionRecord[];
+        feedback?: BotFeedbackRecord[];
+      };
+      evolutions = eJson.evolutions ?? [];
+      feedback = eJson.feedback ?? [];
+      setBotEvolutionsByProfile((prev) => ({ ...prev, [profileId]: evolutions }));
+      setBotFeedbackByProfile((prev) => ({ ...prev, [profileId]: feedback }));
+    }
+
+    return { profile: matchedProfile, memory, metrics, evolutions, feedback };
+  }, []);
+
+  const fetchTraces = useCallback(
+    async (opts?: { projectId?: string; profileId?: string; limit?: number }): Promise<TraceSummary[]> => {
+      const params = new URLSearchParams();
+      if (opts?.projectId) params.set("projectId", opts.projectId);
+      if (opts?.profileId) params.set("profileId", opts.profileId);
+      if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+      const qs = params.toString();
+      const res = await fetch(qs ? `/api/traces?${qs}` : "/api/traces", { cache: "no-store" });
+      if (res.status === 401) {
+        setAuthRequired(true);
+        throw new Error("Authentication required");
+      }
+      if (!res.ok) throw new Error(`Failed to fetch traces (${res.status})`);
+      const json = (await res.json()) as { traces?: TraceSummary[] };
+      const list = json.traces ?? [];
+      setTraces(list);
+      return list;
+    },
+    [],
+  );
+
+  const fetchTraceSpans = useCallback(async (traceId: string): Promise<HtirSpanRecord[]> => {
+    const res = await fetch(`/api/traces/${encodeURIComponent(traceId)}`, { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch trace spans (${res.status})`);
+    const json = (await res.json()) as { spans?: HtirSpanRecord[] };
+    return json.spans ?? [];
+  }, []);
+
   const unlockWithToken = useCallback(async (token: string) => {
     const trimmed = token.trim();
     if (!trimmed) {
@@ -811,6 +1035,10 @@ export function useBotFactory() {
               projects: ProjectRecord[];
               agents: AgentRecord[];
               goals?: TeamGoalRecord[];
+              profiles?: BotProfileRecord[];
+              crews?: CrewRecord[];
+              engagements?: ProjectEngagementRecord[];
+              traces?: TraceSummary[];
               providers: ProviderSummary[];
             };
             setQuietStatus(snap.status ?? INITIAL_QUIET_STATUS);
@@ -818,6 +1046,23 @@ export function useBotFactory() {
             setAgents(snap.agents ?? []);
             setProviders(snap.providers ?? []);
             setPendingPermissions(snap.status?.pendingPermissions ?? []);
+            if (Array.isArray(snap.profiles)) {
+              setProfiles(snap.profiles);
+            }
+            if (Array.isArray(snap.crews)) {
+              setCrews(snap.crews);
+            }
+            if (Array.isArray(snap.engagements)) {
+              const groupedEng: Record<string, ProjectEngagementRecord[]> = {};
+              for (const eng of snap.engagements) {
+                groupedEng[eng.projectId] = groupedEng[eng.projectId] ?? [];
+                groupedEng[eng.projectId]?.push(eng);
+              }
+              setEngagementsByProject(groupedEng);
+            }
+            if (Array.isArray(snap.traces)) {
+              setTraces(snap.traces);
+            }
             if (Array.isArray(snap.goals)) {
               const grouped: Record<string, TeamGoalRecord[]> = {};
               for (const g of snap.goals) {
@@ -841,6 +1086,9 @@ export function useBotFactory() {
               tasks?: TaskRecord[];
               agents?: AgentRecord[];
               goals?: TeamGoalRecord[];
+              engagements?: ProjectEngagementRecord[];
+              crossTeamAudits?: CrossTeamAuditRecord[];
+              botFeedback?: BotFeedbackRecord[];
             };
             const snapshotTasks = snap.tasks ?? [];
             setTasksByProject((prev) => ({ ...prev, [projectId]: snapshotTasks }));
@@ -862,6 +1110,22 @@ export function useBotFactory() {
                 ...prev,
                 [projectId]: mergeGoals(prev[projectId] ?? [], snapshotGoals),
               }));
+            }
+            if (Array.isArray(snap.engagements)) {
+              const snapEngagements = snap.engagements;
+              setEngagementsByProject((prev) => ({ ...prev, [projectId]: snapEngagements }));
+            }
+            if (Array.isArray(snap.crossTeamAudits)) {
+              const snapAudits = snap.crossTeamAudits;
+              setCrossTeamAuditsByProject((prev) => ({ ...prev, [projectId]: snapAudits }));
+            }
+            if (Array.isArray(snap.botFeedback)) {
+              const groupedFb: Record<string, BotFeedbackRecord[]> = {};
+              for (const fb of snap.botFeedback) {
+                groupedFb[fb.profileId] = groupedFb[fb.profileId] ?? [];
+                groupedFb[fb.profileId]?.push(fb);
+              }
+              setBotFeedbackByProfile((prev) => ({ ...prev, ...groupedFb }));
             }
           } else if (msg.topic.endsWith(":previews")) {
             const projectId = topicEntityId(msg.topic);
@@ -995,6 +1259,44 @@ export function useBotFactory() {
                   };
                 });
               }
+            } else if (msg.eventType === "profile.created" || msg.eventType === "profile.updated") {
+              const payload = msg.data as Partial<BotProfileRecord> & { profileId?: string };
+              if (payload?.id && payload?.name) {
+                setProfiles((prev) => upsertById(prev, payload as BotProfileRecord));
+              } else if (payload?.profileId) {
+                void fetchProfileDetails(payload.profileId).catch(() => {});
+              }
+            } else if (msg.eventType === "profile.deleted") {
+              const { profileId } = msg.data as { profileId?: string };
+              if (profileId) {
+                setProfiles((prev) => prev.filter((p) => p.id !== profileId));
+              }
+            } else if (msg.eventType === "crew.created" || msg.eventType === "crew.updated") {
+              const crew = msg.data as CrewRecord;
+              if (crew?.id) {
+                setCrews((prev) => upsertById(prev, crew));
+              }
+            } else if (msg.eventType === "crew.deleted") {
+              const { crewId } = msg.data as { crewId?: string };
+              if (crewId) {
+                setCrews((prev) => prev.filter((c) => c.id !== crewId));
+              }
+            } else if (msg.eventType === "bot.context_reset") {
+              const reset = msg.data as { agentId?: string; sessionId?: string };
+              if (reset?.agentId) {
+                resetAgentStreamingBuffers(reset.agentId);
+                setAgents((prev) =>
+                  prev.map((a) =>
+                    a.id === reset.agentId
+                      ? {
+                          ...a,
+                          ...(reset.sessionId ? { activeSessionId: reset.sessionId } : {}),
+                          status: a.status === "stopped" ? "stopped" : "idle",
+                        }
+                      : a,
+                  ),
+                );
+              }
             }
           } else if (msg.topic === "global:selfmod") {
             if (msg.eventType === "selfmod.updated") {
@@ -1044,6 +1346,9 @@ export function useBotFactory() {
                 tasks?: TaskRecord[];
                 agents?: AgentRecord[];
                 goals?: TeamGoalRecord[];
+                engagements?: ProjectEngagementRecord[];
+                crossTeamAudits?: CrossTeamAuditRecord[];
+                botFeedback?: BotFeedbackRecord[];
               };
               const boardTasks = snap.tasks ?? [];
               setTasksByProject((prev) => ({ ...prev, [projectId]: boardTasks }));
@@ -1066,8 +1371,45 @@ export function useBotFactory() {
                   [projectId]: mergeGoals(prev[projectId] ?? [], boardGoals),
                 }));
               }
+              if (Array.isArray(snap.engagements)) {
+                const boardEngagements = snap.engagements;
+                setEngagementsByProject((prev) => ({ ...prev, [projectId]: boardEngagements }));
+              }
+              if (Array.isArray(snap.crossTeamAudits)) {
+                const boardAudits = snap.crossTeamAudits;
+                setCrossTeamAuditsByProject((prev) => ({ ...prev, [projectId]: boardAudits }));
+              }
+              if (Array.isArray(snap.botFeedback)) {
+                const groupedFb: Record<string, BotFeedbackRecord[]> = {};
+                for (const fb of snap.botFeedback) {
+                  groupedFb[fb.profileId] = groupedFb[fb.profileId] ?? [];
+                  groupedFb[fb.profileId]?.push(fb);
+                }
+                setBotFeedbackByProfile((prev) => ({ ...prev, ...groupedFb }));
+              }
               if (activeCodeContextRef.current.projectId === projectId) {
                 scheduleProjectContextRefresh(projectId);
+              }
+            } else if (msg.eventType === "engagement.assigned" || msg.eventType === "engagement.updated") {
+              const eng = msg.data as ProjectEngagementRecord;
+              if (eng?.id) {
+                setEngagementsByProject((prev) => ({
+                  ...prev,
+                  [projectId]: upsertById(prev[projectId] ?? [], eng),
+                }));
+              }
+            } else if (msg.eventType === "audit.created" || msg.eventType === "audit.updated") {
+              const audit = msg.data as CrossTeamAuditRecord;
+              if (audit?.id) {
+                setCrossTeamAuditsByProject((prev) => ({
+                  ...prev,
+                  [projectId]: upsertById(prev[projectId] ?? [], audit, true),
+                }));
+              }
+            } else if (msg.eventType === "crew.created" || msg.eventType === "crew.updated") {
+              const crew = msg.data as CrewRecord;
+              if (crew?.id) {
+                setCrews((prev) => upsertById(prev, crew));
               }
             } else if (msg.eventType === "agent.spawned") {
               const bot = msg.data as AgentRecord;
@@ -1200,6 +1542,20 @@ export function useBotFactory() {
               if (targetId) {
                 setPendingPermissions((prev) => prev.filter((p) => p.id !== targetId));
               }
+            } else if (msg.eventType === "bot.context_reset") {
+              const reset = msg.data as { agentId?: string; sessionId?: string };
+              resetAgentStreamingBuffers(agentId);
+              setAgents((prev) =>
+                prev.map((a) =>
+                  a.id === agentId
+                    ? {
+                        ...a,
+                        ...(reset?.sessionId ? { activeSessionId: reset.sessionId } : {}),
+                        status: a.status === "stopped" ? "stopped" : "idle",
+                      }
+                    : a,
+                ),
+              );
             }
           }
         }
@@ -1242,7 +1598,7 @@ export function useBotFactory() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [scheduleProjectContextRefresh, sendRaw, streamingController]);
+  }, [fetchProfileDetails, scheduleProjectContextRefresh, sendRaw, streamingController]);
 
   return useMemo(
     () => ({
@@ -1277,6 +1633,16 @@ export function useBotFactory() {
       secretsPresence,
       l1Memory,
       l2Facts,
+      profiles,
+      crews,
+      engagementsByProject,
+      crossTeamAuditsByProject,
+      traces,
+      skillsCatalog,
+      botMemoryByProfile,
+      botMetricsByProfile,
+      botEvolutionsByProfile,
+      botFeedbackByProfile,
       setActiveCodeContext,
       refreshProjectCodeContext,
       fetchConfigAndSecrets,
@@ -1285,6 +1651,14 @@ export function useBotFactory() {
       testProviderConnection,
       fetchMemoryStudio,
       fetchCheckpoints,
+      fetchProfiles,
+      fetchCrews,
+      fetchSkillsCatalog,
+      fetchProjectEngagements,
+      fetchProjectAudits,
+      fetchProfileDetails,
+      fetchTraces,
+      fetchTraceSpans,
       subscribe,
       unsubscribe,
       sendCommand,
@@ -1321,6 +1695,16 @@ export function useBotFactory() {
       secretsPresence,
       l1Memory,
       l2Facts,
+      profiles,
+      crews,
+      engagementsByProject,
+      crossTeamAuditsByProject,
+      traces,
+      skillsCatalog,
+      botMemoryByProfile,
+      botMetricsByProfile,
+      botEvolutionsByProfile,
+      botFeedbackByProfile,
       setActiveCodeContext,
       refreshProjectCodeContext,
       fetchConfigAndSecrets,
@@ -1329,6 +1713,14 @@ export function useBotFactory() {
       testProviderConnection,
       fetchMemoryStudio,
       fetchCheckpoints,
+      fetchProfiles,
+      fetchCrews,
+      fetchSkillsCatalog,
+      fetchProjectEngagements,
+      fetchProjectAudits,
+      fetchProfileDetails,
+      fetchTraces,
+      fetchTraceSpans,
       subscribe,
       unsubscribe,
       sendCommand,

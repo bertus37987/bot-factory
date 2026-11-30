@@ -179,7 +179,11 @@ export function TodoRow({
   const deps = (task.dependsOn ?? []).map((id) => ({ id, depTask: taskById.get(id) ?? null }));
   const unmetDeps = deps.filter((d) => !d.depTask || !isDoneStatus(d.depTask.status));
   const canDispatch = (task.status === "ready" || task.status === "backlog") && unmetDeps.length === 0;
-  const canVerify = task.status === "in_review" || task.status === "blocked" || task.status === "verified";
+  const canVerify =
+    task.status === "in_review" ||
+    task.status === "completed" ||
+    task.status === "blocked" ||
+    task.status === "verified";
   const canMerge = task.status === "verified";
   const suggestedIdleBot = dispatchCandidates[0] ?? null;
   const handoffPath = task.handoffPath;
@@ -337,7 +341,7 @@ export function TodoRow({
             </button>
           )}
 
-          {(task.status === "in_review" || task.status === "blocked") && (
+          {(task.status === "in_review" || task.status === "completed" || task.status === "blocked") && (
             <button
               type="button"
               className="todo-board-btn is-xs is-accent"

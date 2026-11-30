@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Bot-Factory Studio — Nous Obsidian Design Tokens ("Vanta" + "Light" Paper)
-   Obsidian Plates · Alabaster Ink · Restrained Nous Cobalt · Zero Purple Neon
+   Bot-Factory Studio — Monochrome SaaS Design Tokens ("vanta" + "light")
+   Vercel × Linear Classical Black & White · Inter + Geist Mono
    ========================================================================== */
 
 :root,
@@ -8,166 +8,167 @@
   color-scheme: dark;
 
   /* ------------------------------------------------------------------------
-     1. Vanta Obsidian Surface & Ink Palette
+     1. Dark Monochrome Surface & Ink Palette (#09090b)
      ------------------------------------------------------------------------ */
-  --bg-canvas: #080b0f;
-  --bg-surface: #0c1016;
-  --bg-surface-subtle: #12151b;
-  --bg-elevated: #141820;
-  --bg-hover: rgba(208, 222, 235, 0.06);
-  --bg-pill: #12151b;
-  --bg-active: rgba(8, 71, 196, 0.22);
-  --bg-overlay: rgba(0, 0, 0, 0.8);
+  --bg-canvas: #09090b;
+  --bg-surface: #111113;
+  --bg-surface-subtle: #18181b;
+  --bg-elevated: #18181b;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-pill: #18181b;
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-overlay: rgba(9, 9, 11, 0.78);
 
-  --studio-panel: #080b0f;
-  --studio-message: #12151b;
-  --studio-selected: rgba(8, 71, 196, 0.2);
-  --studio-outgoing: #12151b;
-  --studio-outgoing-ink: #f7fafd;
+  --studio-panel: #111113;
+  --studio-message: #111113;
+  --studio-selected: rgba(255, 255, 255, 0.09);
+  --studio-outgoing: #18181b;
+  --studio-outgoing-ink: #fafafa;
 
-  /* Architectural Geometry (0px razor edges) */
-  --studio-row-radius: 0px;
-  --studio-panel-radius: 0px;
-  --studio-message-radius: 0px;
-  --studio-composer-radius: 0px;
+  /* Crisp SaaS Radii */
+  --studio-row-radius: 6px;
+  --studio-panel-radius: 8px;
+  --studio-message-radius: 8px;
+  --studio-composer-radius: 12px;
 
-  /* Architectural 1px Hairlines */
-  --border-subtle: rgba(169, 198, 220, 0.07);
-  --border-hairline: rgba(169, 198, 220, 0.1);
-  --border-strong: rgba(169, 198, 220, 0.22);
+  /* Clean 1px Hairlines */
+  --border-subtle: #1f1f23;
+  --border-hairline: #27272a;
+  --border-strong: #3f3f46;
 
-  /* Alabaster Ink Scale (WCAG AA+ on #000000 / #080B0F) */
-  --ink-primary: #f7fafd;
-  --ink-secondary: #d0deeb;
-  --ink-muted: #8b9db0;
-  --ink-faint: #667788;
+  /* Monochrome Ink Scale */
+  --ink-primary: #fafafa;
+  --ink-secondary: #d4d4d8;
+  --ink-muted: #a1a1aa;
+  --ink-faint: #71717a;
 
-  /* Restrained Nous Cobalt Accent */
-  --accent-cobalt: #0847c4;
-  --accent-cobalt-deep: #023750;
-  --accent-cobalt-hover: #0e56e5;
-  --accent-cobalt-soft: rgba(8, 71, 196, 0.16);
-  --accent-cobalt-border: rgba(110, 221, 255, 0.34);
-  --accent-cobalt-ink: #6eddff;
+  /* Monochrome Accent Tokens (neutral grays/white — zero cobalt/purple) */
+  --accent-cobalt: #ffffff;
+  --accent-cobalt-deep: #27272a;
+  --accent-cobalt-hover: #e4e4e7;
+  --accent-cobalt-soft: rgba(255, 255, 255, 0.08);
+  --accent-cobalt-border: #3f3f46;
+  --accent-cobalt-ink: #fafafa;
 
-  /* Escalation Vermilion (Needs-You ONLY) & Amber/Mint Signals */
-  --accent-vermilion: #ff8442;
-  --accent-vermilion-soft: rgba(255, 132, 66, 0.14);
-  --accent-vermilion-border: rgba(255, 132, 66, 0.45);
-  --accent-amber: #ffcd42;
-  --accent-mint: #6effd6;
+  /* Semantic Status Signals (dots & subtle badges only) */
+  --accent-vermilion: #ef4444;
+  --accent-vermilion-soft: rgba(239, 68, 68, 0.12);
+  --accent-vermilion-border: rgba(239, 68, 68, 0.34);
+  --accent-amber: #f59e0b;
+  --accent-mint: #22c55e;
 
-  /* Primary Action (Nous Cobalt CTA) */
-  --action-primary-bg: #0847c4;
-  --action-primary-hover: #0e56e5;
-  --action-primary-active: #0639a0;
-  --action-primary-fg: #f7fafd;
+  /* Solid Inverted B&W Primary CTAs */
+  --action-primary-bg: #ffffff;
+  --action-primary-hover: #e4e4e7;
+  --action-primary-active: #d4d4d8;
+  --action-primary-fg: #09090b;
 
-  /* Semantic accent compatibility aliases (Cobalt default, Vermilion reserved for Needs-You) */
-  --accent-orange: var(--accent-cobalt);
-  --accent-orange-hover: var(--accent-cobalt-hover);
-  --accent-orange-soft: var(--accent-cobalt-soft);
-  --accent-orange-border: var(--accent-cobalt-border);
-  --accent-orange-ink: var(--accent-cobalt-ink);
+  /* Compatibility Aliases (Monochrome Neutral) */
+  --accent-orange: #ffffff;
+  --accent-orange-hover: #e4e4e7;
+  --accent-orange-soft: rgba(255, 255, 255, 0.08);
+  --accent-orange-border: #3f3f46;
+  --accent-orange-ink: #fafafa;
 
-  /* Per-Role Editorial Rule Tokens (Obsidian + Restrained Role Hairlines) */
-  --bubble-user-bg: rgba(208, 222, 235, 0.04);
-  --bubble-user-border: rgba(169, 198, 220, 0.24);
-  --bubble-user-fg: #f7fafd;
+  /* Per-Role Editorial Rule Tokens (Monochrome Zinc Scale) */
+  --bubble-user-bg: #18181b;
+  --bubble-user-border: #27272a;
+  --bubble-user-fg: #fafafa;
 
   --bubble-orch-bg: transparent;
-  --bubble-orch-border: rgba(169, 198, 220, 0.14);
-  --bubble-orch-accent: #0847c4;
-  --bubble-orch-fg: #f7fafd;
+  --bubble-orch-border: #27272a;
+  --bubble-orch-accent: #fafafa;
+  --bubble-orch-fg: #fafafa;
 
-  --bubble-lead-bg: rgba(110, 255, 214, 0.04);
-  --bubble-lead-border: rgba(110, 255, 214, 0.22);
-  --bubble-lead-accent: #6effd6;
-  --bubble-lead-fg: #f7fafd;
+  --bubble-lead-bg: rgba(255, 255, 255, 0.04);
+  --bubble-lead-border: #27272a;
+  --bubble-lead-accent: #d4d4d8;
+  --bubble-lead-fg: #fafafa;
 
-  --bubble-builder-bg: rgba(110, 221, 255, 0.04);
-  --bubble-builder-border: rgba(110, 221, 255, 0.24);
-  --bubble-builder-accent: #6eddff;
-  --bubble-builder-fg: #f7fafd;
+  --bubble-builder-bg: rgba(255, 255, 255, 0.04);
+  --bubble-builder-border: #27272a;
+  --bubble-builder-accent: #a1a1aa;
+  --bubble-builder-fg: #fafafa;
 
-  --bubble-artist-bg: rgba(208, 222, 235, 0.04);
-  --bubble-artist-border: rgba(208, 222, 235, 0.24);
-  --bubble-artist-accent: #d0deeb;
-  --bubble-artist-fg: #f7fafd;
+  --bubble-artist-bg: rgba(255, 255, 255, 0.04);
+  --bubble-artist-border: #27272a;
+  --bubble-artist-accent: #d4d4d8;
+  --bubble-artist-fg: #fafafa;
 
-  --bubble-research-bg: rgba(110, 221, 255, 0.03);
-  --bubble-research-border: rgba(110, 221, 255, 0.2);
-  --bubble-research-accent: #52b8d8;
-  --bubble-research-fg: #f7fafd;
+  --bubble-research-bg: rgba(255, 255, 255, 0.03);
+  --bubble-research-border: #27272a;
+  --bubble-research-accent: #a1a1aa;
+  --bubble-research-fg: #fafafa;
 
-  --bubble-verifier-bg: rgba(255, 205, 66, 0.05);
-  --bubble-verifier-border: rgba(255, 205, 66, 0.26);
-  --bubble-verifier-accent: #ffcd42;
-  --bubble-verifier-fg: #f7fafd;
+  --bubble-verifier-bg: rgba(245, 158, 11, 0.07);
+  --bubble-verifier-border: rgba(245, 158, 11, 0.28);
+  --bubble-verifier-accent: #f59e0b;
+  --bubble-verifier-fg: #fafafa;
 
-  --bubble-cub-bg: rgba(169, 198, 220, 0.04);
-  --bubble-cub-border: rgba(169, 198, 220, 0.22);
-  --bubble-cub-accent: #a9c6dc;
-  --bubble-cub-fg: #d0deeb;
+  --bubble-cub-bg: rgba(255, 255, 255, 0.03);
+  --bubble-cub-border: #27272a;
+  --bubble-cub-accent: #71717a;
+  --bubble-cub-fg: #d4d4d8;
 
   --human-bubble-bg: var(--bubble-user-bg);
   --human-bubble-fg: var(--bubble-user-fg);
 
   /* ------------------------------------------------------------------------
-     2. Semantic Status Tokens (Vanta Obsidian High-Contrast)
+     2. Semantic Status Tokens (Subtle Emerald / Amber / Red)
      ------------------------------------------------------------------------ */
-  --status-active-ink: #6eddff;
-  --status-active-bg: rgba(2, 55, 80, 0.45);
-  --status-active-border: rgba(110, 221, 255, 0.34);
+  --status-active-ink: #fafafa;
+  --status-active-bg: rgba(255, 255, 255, 0.08);
+  --status-active-border: #3f3f46;
 
-  --status-success-ink: #6effd6;
-  --status-success-bg: rgba(110, 255, 214, 0.08);
-  --status-success-border: rgba(110, 255, 214, 0.28);
+  --status-success-ink: #22c55e;
+  --status-success-bg: rgba(34, 197, 94, 0.1);
+  --status-success-border: rgba(34, 197, 94, 0.28);
 
-  --status-warning-ink: #ffcd42;
-  --status-warning-bg: rgba(255, 205, 66, 0.09);
-  --status-warning-border: rgba(255, 205, 66, 0.34);
+  --status-warning-ink: #f59e0b;
+  --status-warning-bg: rgba(245, 158, 11, 0.1);
+  --status-warning-border: rgba(245, 158, 11, 0.3);
 
-  --status-danger-ink: #ff8442;
-  --status-danger-bg: rgba(255, 132, 66, 0.12);
-  --status-danger-border: rgba(255, 132, 66, 0.42);
+  --status-danger-ink: #ef4444;
+  --status-danger-bg: rgba(239, 68, 68, 0.1);
+  --status-danger-border: rgba(239, 68, 68, 0.3);
 
   /* 3D Studio Stage */
-  --stage-3d-bg: #05070a;
-  --stage-3d-grid: rgba(169, 198, 220, 0.14);
-  --stage-3d-pin-bg: #0847c4;
-  --stage-3d-pin-fg: #f7fafd;
+  --stage-3d-bg: #09090b;
+  --stage-3d-grid: rgba(255, 255, 255, 0.12);
+  --stage-3d-pin-bg: #ffffff;
+  --stage-3d-pin-fg: #09090b;
 
   /* ------------------------------------------------------------------------
-     3. Thinking Orbs — Vanta Obsidian Shell & Cobalt Shimmers
+     3. Thinking Orbs — Monochrome Zinc Shell
      ------------------------------------------------------------------------ */
-  --orb-ink: #f7fafd;
-  --orb-ink-soft: rgba(247, 250, 253, 0.62);
-  --orb-shell-bg: linear-gradient(180deg, #12151b 0%, #080b0f 100%);
-  --orb-shell-border: rgba(110, 221, 255, 0.3);
-  --orb-shell-highlight: inset 0 1px 0 rgba(208, 222, 235, 0.14);
+  --orb-ink: #fafafa;
+  --orb-ink-soft: rgba(250, 250, 250, 0.62);
+  --orb-shell-bg: linear-gradient(180deg, #18181b 0%, #111113 100%);
+  --orb-shell-border: #3f3f46;
+  --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.1);
 
   --orb-idle-size: 7px;
-  --orb-idle-bg: #12151b;
-  --orb-idle-ring: rgba(169, 198, 220, 0.38);
+  --orb-idle-bg: #18181b;
+  --orb-idle-ring: #52525b;
 
-  --orb-shimmer-neutral: rgba(110, 221, 255, 0.22);
-  --orb-shimmer-active: rgba(8, 71, 196, 0.42);
-  --orb-shimmer-success: rgba(110, 255, 214, 0.26);
-  --orb-shimmer-warning: rgba(255, 205, 66, 0.28);
-  --orb-shimmer-danger: rgba(255, 132, 66, 0.34);
+  --orb-shimmer-neutral: rgba(255, 255, 255, 0.16);
+  --orb-shimmer-active: rgba(255, 255, 255, 0.24);
+  --orb-shimmer-success: rgba(34, 197, 94, 0.22);
+  --orb-shimmer-warning: rgba(245, 158, 11, 0.24);
+  --orb-shimmer-danger: rgba(239, 68, 68, 0.26);
 
   --orb-size-inline: 20px;
   --orb-size-focus: 64px;
 
   /* ------------------------------------------------------------------------
-     4. Typography — EB Garamond / Oswald / Mona Sans / Geist Mono
+     4. Pure Typography — Inter + Geist Mono
      ------------------------------------------------------------------------ */
-  --font-serif: "EB Garamond", Georgia, "Times New Roman", serif;
-  --font-display: "Oswald", "Mona Sans Variable", sans-serif;
-  --font-sans: "Mona Sans Variable", "Mona Sans", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-serif: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display-condensed: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-editorial: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
 
   --text-2xs: 0.6875rem; /* 11px */
   --text-xs: 0.75rem; /* 12px */
@@ -185,7 +186,7 @@
   --tracking-tight: -0.02em;
   --tracking-snug: -0.01em;
   --tracking-normal: 0em;
-  --tracking-wide: 0.08em;
+  --tracking-wide: 0.02em;
 
   --weight-regular: 400;
   --weight-medium: 500;
@@ -194,24 +195,24 @@
   --measure-prose: 68ch;
 
   /* ------------------------------------------------------------------------
-     5. Sharp Architectural Geometry (0px), 1px Hairlines & Overlays
+     5. Clean SaaS Geometry & Elevation
      ------------------------------------------------------------------------ */
-  --radius-xs: 0px;
-  --radius-sm: 0px;
-  --radius-md: 0px;
-  --radius-lg: 0px;
-  --radius-pill: 0px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 9999px;
 
   --hairline: 1px solid var(--border-hairline);
   --hairline-subtle: 1px solid var(--border-subtle);
   --hairline-strong: 1px solid var(--border-strong);
 
   --shadow-none: none;
-  --shadow-popover: 0 0 0 1px rgba(169, 198, 220, 0.14), 0 12px 30px rgba(0, 0, 0, 0.82);
-  --shadow-modal: 0 0 0 1px rgba(169, 198, 220, 0.2), 0 24px 56px rgba(0, 0, 0, 0.9);
+  --shadow-popover: 0 0 0 1px var(--border-hairline), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 0 0 1px var(--border-hairline), 0 20px 48px rgba(0, 0, 0, 0.65);
 
-  /* Accessible Cobalt Keyboard Focus Ring */
-  --focus-ring: 0 0 0 1px #6eddff, 0 0 0 3px rgba(8, 71, 196, 0.32);
+  /* Crisp Monochrome Focus Ring */
+  --focus-ring: 0 0 0 1px #fafafa, 0 0 0 3px rgba(255, 255, 255, 0.16);
 
   /* ------------------------------------------------------------------------
      6. Spacing Scale (4px Base)
@@ -253,154 +254,154 @@
   --z-toast: 60;
 
   --scrollbar-size: 6px;
-  --scrollbar-thumb: rgba(169, 198, 220, 0.2);
-  --scrollbar-thumb-hover: rgba(110, 221, 255, 0.42);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
 }
 
 /* ==========================================================================
-   Light Mode Override ("Alabaster Paper + Nous Cobalt")
+   Pure White Light Mode Override ([data-theme="light"])
    ========================================================================== */
 [data-theme="light"] {
   color-scheme: light;
 
-  --studio-panel: #eef3f8;
-  --studio-message: #f7fafd;
-  --studio-selected: rgba(8, 71, 196, 0.1);
-  --studio-outgoing: #e8f0fa;
-  --studio-outgoing-ink: #080b0f;
+  --studio-panel: #fafafa;
+  --studio-message: #ffffff;
+  --studio-selected: rgba(9, 9, 11, 0.08);
+  --studio-outgoing: #f4f4f5;
+  --studio-outgoing-ink: #09090b;
 
-  --bg-canvas: #f7fafd;
-  --bg-surface: #eef3f8;
-  --bg-surface-subtle: #e5edf5;
+  --bg-canvas: #ffffff;
+  --bg-surface: #fafafa;
+  --bg-surface-subtle: #f4f4f5;
   --bg-elevated: #ffffff;
-  --bg-hover: rgba(8, 11, 15, 0.05);
-  --bg-pill: #e8eff6;
-  --bg-active: rgba(8, 71, 196, 0.12);
-  --bg-overlay: rgba(8, 11, 15, 0.34);
+  --bg-hover: rgba(9, 9, 11, 0.05);
+  --bg-pill: #f4f4f5;
+  --bg-active: rgba(9, 9, 11, 0.08);
+  --bg-overlay: rgba(9, 9, 11, 0.28);
 
-  --border-subtle: rgba(8, 11, 15, 0.06);
-  --border-hairline: rgba(8, 11, 15, 0.1);
-  --border-strong: rgba(8, 11, 15, 0.22);
+  --border-subtle: #f4f4f5;
+  --border-hairline: #e4e4e7;
+  --border-strong: #d4d4d8;
 
-  --ink-primary: #080b0f;
-  --ink-secondary: #293544;
-  --ink-muted: #516377;
-  --ink-faint: #66788d;
+  --ink-primary: #09090b;
+  --ink-secondary: #3f3f46;
+  --ink-muted: #71717a;
+  --ink-faint: #a1a1aa;
 
-  --accent-cobalt: #0847c4;
-  --accent-cobalt-deep: #023750;
-  --accent-cobalt-hover: #0639a0;
-  --accent-cobalt-soft: rgba(8, 71, 196, 0.1);
-  --accent-cobalt-border: rgba(8, 71, 196, 0.34);
-  --accent-cobalt-ink: #0847c4;
+  --accent-cobalt: #09090b;
+  --accent-cobalt-deep: #27272a;
+  --accent-cobalt-hover: #27272a;
+  --accent-cobalt-soft: rgba(9, 9, 11, 0.06);
+  --accent-cobalt-border: #d4d4d8;
+  --accent-cobalt-ink: #09090b;
 
-  --accent-vermilion: #c94d10;
-  --accent-vermilion-soft: rgba(255, 132, 66, 0.14);
-  --accent-vermilion-border: rgba(201, 77, 16, 0.42);
-  --accent-amber: #9e6b00;
-  --accent-mint: #0e7c61;
+  --accent-vermilion: #ef4444;
+  --accent-vermilion-soft: rgba(239, 68, 68, 0.1);
+  --accent-vermilion-border: rgba(239, 68, 68, 0.32);
+  --accent-amber: #f59e0b;
+  --accent-mint: #22c55e;
 
-  --action-primary-bg: #0847c4;
-  --action-primary-hover: #0639a0;
-  --action-primary-active: #023750;
-  --action-primary-fg: #f7fafd;
+  --action-primary-bg: #09090b;
+  --action-primary-hover: #27272a;
+  --action-primary-active: #3f3f46;
+  --action-primary-fg: #ffffff;
 
-  --accent-orange: var(--accent-cobalt);
-  --accent-orange-hover: var(--accent-cobalt-hover);
-  --accent-orange-soft: var(--accent-cobalt-soft);
-  --accent-orange-border: var(--accent-cobalt-border);
-  --accent-orange-ink: var(--accent-cobalt-ink);
+  --accent-orange: #09090b;
+  --accent-orange-hover: #27272a;
+  --accent-orange-soft: rgba(9, 9, 11, 0.06);
+  --accent-orange-border: #d4d4d8;
+  --accent-orange-ink: #09090b;
 
-  /* Per-Role Editorial Tokens (Alabaster Paper) */
-  --bubble-user-bg: rgba(8, 71, 196, 0.05);
-  --bubble-user-border: rgba(8, 71, 196, 0.24);
-  --bubble-user-fg: #080b0f;
+  /* Per-Role Editorial Tokens (Pure White) */
+  --bubble-user-bg: #f4f4f5;
+  --bubble-user-border: #e4e4e7;
+  --bubble-user-fg: #09090b;
 
   --bubble-orch-bg: transparent;
-  --bubble-orch-border: rgba(8, 11, 15, 0.14);
-  --bubble-orch-accent: #0847c4;
-  --bubble-orch-fg: #080b0f;
+  --bubble-orch-border: #e4e4e7;
+  --bubble-orch-accent: #09090b;
+  --bubble-orch-fg: #09090b;
 
-  --bubble-lead-bg: rgba(14, 124, 97, 0.05);
-  --bubble-lead-border: rgba(14, 124, 97, 0.24);
-  --bubble-lead-accent: #0e7c61;
-  --bubble-lead-fg: #080b0f;
+  --bubble-lead-bg: #fafafa;
+  --bubble-lead-border: #e4e4e7;
+  --bubble-lead-accent: #3f3f46;
+  --bubble-lead-fg: #09090b;
 
-  --bubble-builder-bg: rgba(8, 71, 196, 0.05);
-  --bubble-builder-border: rgba(8, 71, 196, 0.24);
-  --bubble-builder-accent: #0847c4;
-  --bubble-builder-fg: #080b0f;
+  --bubble-builder-bg: #fafafa;
+  --bubble-builder-border: #e4e4e7;
+  --bubble-builder-accent: #71717a;
+  --bubble-builder-fg: #09090b;
 
-  --bubble-artist-bg: rgba(8, 11, 15, 0.04);
-  --bubble-artist-border: rgba(8, 11, 15, 0.2);
-  --bubble-artist-accent: #293544;
-  --bubble-artist-fg: #080b0f;
+  --bubble-artist-bg: #fafafa;
+  --bubble-artist-border: #e4e4e7;
+  --bubble-artist-accent: #3f3f46;
+  --bubble-artist-fg: #09090b;
 
-  --bubble-research-bg: rgba(2, 55, 80, 0.05);
-  --bubble-research-border: rgba(2, 55, 80, 0.24);
-  --bubble-research-accent: #023750;
-  --bubble-research-fg: #080b0f;
+  --bubble-research-bg: #fafafa;
+  --bubble-research-border: #e4e4e7;
+  --bubble-research-accent: #71717a;
+  --bubble-research-fg: #09090b;
 
-  --bubble-verifier-bg: rgba(158, 107, 0, 0.06);
-  --bubble-verifier-border: rgba(158, 107, 0, 0.26);
-  --bubble-verifier-accent: #9e6b00;
-  --bubble-verifier-fg: #080b0f;
+  --bubble-verifier-bg: rgba(245, 158, 11, 0.08);
+  --bubble-verifier-border: rgba(245, 158, 11, 0.3);
+  --bubble-verifier-accent: #d97706;
+  --bubble-verifier-fg: #09090b;
 
-  --bubble-cub-bg: rgba(81, 99, 119, 0.05);
-  --bubble-cub-border: rgba(81, 99, 119, 0.22);
-  --bubble-cub-accent: #516377;
-  --bubble-cub-fg: #293544;
+  --bubble-cub-bg: #fafafa;
+  --bubble-cub-border: #e4e4e7;
+  --bubble-cub-accent: #71717a;
+  --bubble-cub-fg: #3f3f46;
 
   --human-bubble-bg: var(--bubble-user-bg);
   --human-bubble-fg: var(--bubble-user-fg);
 
-  --status-active-ink: #0847c4;
-  --status-active-bg: rgba(8, 71, 196, 0.09);
-  --status-active-border: rgba(8, 71, 196, 0.28);
+  --status-active-ink: #09090b;
+  --status-active-bg: rgba(9, 9, 11, 0.06);
+  --status-active-border: #d4d4d8;
 
-  --status-success-ink: #0e7c61;
-  --status-success-bg: rgba(14, 124, 97, 0.09);
-  --status-success-border: rgba(14, 124, 97, 0.28);
+  --status-success-ink: #16a34a;
+  --status-success-bg: rgba(34, 197, 94, 0.1);
+  --status-success-border: rgba(34, 197, 94, 0.28);
 
-  --status-warning-ink: #9e6b00;
-  --status-warning-bg: rgba(255, 205, 66, 0.16);
-  --status-warning-border: rgba(158, 107, 0, 0.34);
+  --status-warning-ink: #d97706;
+  --status-warning-bg: rgba(245, 158, 11, 0.12);
+  --status-warning-border: rgba(245, 158, 11, 0.32);
 
-  --status-danger-ink: #c94d10;
-  --status-danger-bg: rgba(255, 132, 66, 0.12);
-  --status-danger-border: rgba(201, 77, 16, 0.36);
+  --status-danger-ink: #dc2626;
+  --status-danger-bg: rgba(239, 68, 68, 0.1);
+  --status-danger-border: rgba(239, 68, 68, 0.3);
 
-  --stage-3d-bg: #eef3f8;
-  --stage-3d-grid: rgba(8, 11, 15, 0.12);
-  --stage-3d-pin-bg: #0847c4;
-  --stage-3d-pin-fg: #f7fafd;
+  --stage-3d-bg: #fafafa;
+  --stage-3d-grid: rgba(9, 9, 11, 0.1);
+  --stage-3d-pin-bg: #09090b;
+  --stage-3d-pin-fg: #ffffff;
 
-  --orb-ink: #080b0f;
-  --orb-ink-soft: rgba(8, 11, 15, 0.56);
-  --orb-shell-bg: linear-gradient(180deg, #ffffff 0%, #e8eff6 100%);
-  --orb-shell-border: rgba(8, 71, 196, 0.26);
+  --orb-ink: #09090b;
+  --orb-ink-soft: rgba(9, 9, 11, 0.56);
+  --orb-shell-bg: linear-gradient(180deg, #ffffff 0%, #f4f4f5 100%);
+  --orb-shell-border: #d4d4d8;
   --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.92);
 
-  --orb-idle-bg: #f7fafd;
-  --orb-idle-ring: rgba(8, 11, 15, 0.28);
+  --orb-idle-bg: #ffffff;
+  --orb-idle-ring: #a1a1aa;
 
-  --orb-shimmer-neutral: rgba(8, 71, 196, 0.12);
-  --orb-shimmer-active: rgba(8, 71, 196, 0.22);
-  --orb-shimmer-success: rgba(14, 124, 97, 0.15);
-  --orb-shimmer-warning: rgba(158, 107, 0, 0.15);
-  --orb-shimmer-danger: rgba(201, 77, 16, 0.18);
+  --orb-shimmer-neutral: rgba(9, 9, 11, 0.1);
+  --orb-shimmer-active: rgba(9, 9, 11, 0.18);
+  --orb-shimmer-success: rgba(34, 197, 94, 0.16);
+  --orb-shimmer-warning: rgba(245, 158, 11, 0.16);
+  --orb-shimmer-danger: rgba(239, 68, 68, 0.18);
 
-  --shadow-popover: 0 0 0 1px rgba(8, 11, 15, 0.1), 0 8px 22px -4px rgba(8, 11, 15, 0.12);
-  --shadow-modal: 0 0 0 1px rgba(8, 11, 15, 0.14), 0 18px 44px -8px rgba(8, 11, 15, 0.18);
+  --shadow-popover: 0 0 0 1px var(--border-hairline), 0 8px 24px -4px rgba(9, 9, 11, 0.1);
+  --shadow-modal: 0 0 0 1px var(--border-hairline), 0 20px 44px -8px rgba(9, 9, 11, 0.16);
 
-  --focus-ring: 0 0 0 1.5px #0847c4, 0 0 0 3px rgba(8, 71, 196, 0.18);
+  --focus-ring: 0 0 0 1.5px #09090b, 0 0 0 3px rgba(9, 9, 11, 0.14);
 
-  --scrollbar-thumb: rgba(8, 11, 15, 0.18);
-  --scrollbar-thumb-hover: rgba(8, 71, 196, 0.42);
+  --scrollbar-thumb: rgba(9, 9, 11, 0.18);
+  --scrollbar-thumb-hover: rgba(9, 9, 11, 0.34);
 }
 
 /* ==========================================================================
-   Dual Information Density ("Deliberate Contrast")
+   Dual Information Density
    ========================================================================== */
 
 [data-density="airy"] {
@@ -449,7 +450,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 0px;
+  border-radius: var(--radius-sm);
   background: var(--orb-shell-bg);
   border: 1px solid var(--orb-shell-border);
   box-shadow: var(--orb-shell-highlight);
@@ -480,7 +481,7 @@
   display: inline-block;
   width: var(--orb-idle-size);
   height: var(--orb-idle-size);
-  border-radius: 0px;
+  border-radius: var(--radius-pill);
   background: var(--orb-idle-bg);
   border: 1px solid var(--orb-idle-ring);
   flex-shrink: 0;

@@ -21,11 +21,20 @@ import {
   type AnnotationStatus,
   type ArtifactLeaseRecord,
   type AutonomyLevel,
+  type BotEvolutionRecord,
+  type BotEvolutionSnapshot,
+  type BotEvolutionTriggerKind,
+  type BotFeedbackRating,
+  type BotFeedbackRecord,
+  type BotFeedbackSourceRole,
+  type BotPerformanceMetrics,
   type BotProfileRecord,
   type BudgetPolicyRecord,
   type BudgetScopeType,
   type CrewMemberSpec,
   type CrewRecord,
+  type CrossTeamAuditRecord,
+  type CrossTeamAuditStatus,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
@@ -33,16 +42,20 @@ import {
   type DecisionOption,
   type DecisionRecommendation,
   type DecisionSecondOpinion,
+  type EngagementRole,
   type EscalationKind,
   type EscalationRecord,
   type EscalationResumePolicy,
   type EscalationState,
   type FailurePolicy,
+  type HtirSpanRecord,
   type MemoryFactRecord,
   type MemoryKind,
   type MemoryRelation,
   type PermissionGrantRecord,
   type PermissionGrantScope,
+  type ProjectEngagementRecord,
+  type ProjectEngagementStatus,
   type ProjectRecord,
   type ReasoningEffort,
   type RiskTier,
@@ -75,7 +88,7 @@ import {
 import { isPidAlive, isWindowsProcessMatchingHint } from "../utils/fsUtil";
 import { expectDefined } from "../utils/assertions";
 
-export const CURRENT_SCHEMA_VERSION = 6;
+export const CURRENT_SCHEMA_VERSION = 7;
 
 export interface PersistedTeamGoalRow {
   goalId: string;
@@ -87,6 +100,7 @@ export interface PersistedTeamGoalRow {
   taskIds: string[];
   reported: boolean;
   crewId?: string | null;
+  engagementId?: string | null;
   lane?: "quick" | "crew";
   scheduleId?: string | null;
   budgetUsd?: number | null;
@@ -301,7 +315,7 @@ export class StateDatabase {
     if (prevMeta && Number(prevMeta.schema_version) < CURRENT_SCHEMA_VERSION) {
       if (this.dbPath !== ":memory:" && existsSync(this.dbPath)) {
         try {
-          copyFileSync(this.dbPath, `${this.dbPath}.pre-v6-${Date.now()}.bak`);
+          copyFileSync(this.dbPath, `${this.dbPath}.pre-v${CURRENT_SCHEMA_VERSION}-${Date.now()}.bak`);
         } catch {
           // best-effort pre-migration backup
         }
@@ -312,7 +326,7 @@ export class StateDatabase {
       CREATE TABLE IF NOT EXISTS runtime_meta (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         epoch INTEGER NOT NULL DEFAULT 0,
-        schema_version INTEGER NOT NULL DEFAULT 6,
+        schema_version INTEGER NOT NULL DEFAULT 7,
         instance_id TEXT NOT NULL,
         daemon_pid INTEGER NOT NULL,
         fts_stale INTEGER NOT NULL DEFAULT 0,
@@ -406,7 +420,7 @@ export class StateDatabase {
         parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
         title TEXT NOT NULL,
         spec_md TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'ready',
+        status TEXT NOT NULL CHECK(status IN ('backlog','ready','claimed','in_review','completed','verified','merged','blocked','awaiting_human')) DEFAULT 'ready',
         priority INTEGER NOT NULL DEFAULT 3,
         assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
         source_annotation_id TEXT,
@@ -875,6 +889,77 @@ export class StateDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_tracked_pids_agent ON tracked_pids(agent_id);
       CREATE INDEX IF NOT EXISTS idx_tracked_pids_status ON tracked_pids(status);
+
+      -- Schema v7 tables: Engagements, Profile Skills, Feedback, Evolution History, Cross-Team Audits
+      CREATE TABLE IF NOT EXISTS project_engagements (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        crew_id TEXT,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'primary',
+        lead_agent_id TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        worktree_prefix TEXT,
+        allow_peer_direct_complete INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_project_engagements_project ON project_engagements(project_id, status);
+
+      CREATE TABLE IF NOT EXISTS bot_profile_skills (
+        profile_id TEXT NOT NULL REFERENCES bot_profiles(id) ON DELETE CASCADE,
+        skill_id TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY(profile_id, skill_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_profile_skills_skill ON bot_profile_skills(skill_id);
+
+      CREATE TABLE IF NOT EXISTS bot_feedback (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        agent_id TEXT,
+        project_id TEXT,
+        engagement_id TEXT,
+        task_id TEXT,
+        source_role TEXT NOT NULL,
+        source_agent_id TEXT,
+        rating TEXT NOT NULL,
+        feedback_md TEXT NOT NULL,
+        applied_evolution_id TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_feedback_profile ON bot_feedback(profile_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS bot_evolution_history (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        trigger_kind TEXT NOT NULL,
+        trigger_ref_id TEXT,
+        summary TEXT NOT NULL,
+        prev_snapshot_json TEXT NOT NULL,
+        next_snapshot_json TEXT NOT NULL,
+        scanner_safe INTEGER NOT NULL DEFAULT 1,
+        regression_flagged INTEGER NOT NULL DEFAULT 0,
+        rolled_back_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_evolution_profile ON bot_evolution_history(profile_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS cross_team_audits (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        builder_engagement_id TEXT NOT NULL,
+        reviewer_engagement_id TEXT NOT NULL,
+        scope_summary TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued',
+        verdict TEXT,
+        findings_md TEXT NOT NULL DEFAULT '',
+        feedback_dispatched INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cross_team_audits_project ON cross_team_audits(project_id, updated_at);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -895,12 +980,12 @@ export class StateDatabase {
     this.ensureColumn("tasks", "goal_id", "TEXT");
     this.ensureColumn("tasks", "is_autonomous", "INTEGER NOT NULL DEFAULT 0");
 
-    // Schema v6: if an older DB has a restrictive CHECK constraint on tasks.status lacking 'awaiting_human', rebuild tasks cleanly
+    // Schema v6/v7: if an older DB has a restrictive CHECK constraint on tasks.status lacking 'awaiting_human' or 'completed', rebuild tasks cleanly
     const tasksMaster = this.db
       .query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")
       .get() as { sql?: string } | null;
     const tasksDdl = String(tasksMaster?.sql ?? "");
-    if (/CHECK\s*\(/i.test(tasksDdl) && !tasksDdl.includes("awaiting_human")) {
+    if (/CHECK\s*\(/i.test(tasksDdl) && (!tasksDdl.includes("awaiting_human") || !tasksDdl.includes("completed"))) {
       this.db.exec("PRAGMA foreign_keys = OFF;");
       try {
         const rebuildTasksTx = this.db.transaction(() => {
@@ -908,14 +993,14 @@ export class StateDatabase {
             this.db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>
           ).map((c) => c.name);
           this.db.exec(`
-            ALTER TABLE tasks RENAME TO tasks_pre_v6_legacy;
+            ALTER TABLE tasks RENAME TO tasks_pre_v7_legacy;
             CREATE TABLE tasks (
               id TEXT PRIMARY KEY,
               project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
               parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
               title TEXT NOT NULL,
               spec_md TEXT NOT NULL DEFAULT '',
-              status TEXT NOT NULL DEFAULT 'ready',
+              status TEXT NOT NULL CHECK(status IN ('backlog','ready','claimed','in_review','completed','verified','merged','blocked','awaiting_human')) DEFAULT 'ready',
               priority INTEGER NOT NULL DEFAULT 3,
               assigned_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
               source_annotation_id TEXT,
@@ -927,6 +1012,10 @@ export class StateDatabase {
               goal_id TEXT,
               is_autonomous INTEGER NOT NULL DEFAULT 0,
               mission_id TEXT,
+              engagement_id TEXT,
+              requested_by_agent_id TEXT,
+              request_status TEXT,
+              triage_note TEXT,
               lease_owner_agent_id TEXT,
               lease_token TEXT,
               lease_expires_at INTEGER,
@@ -959,6 +1048,10 @@ export class StateDatabase {
             "goal_id",
             "is_autonomous",
             "mission_id",
+            "engagement_id",
+            "requested_by_agent_id",
+            "request_status",
+            "triage_note",
             "lease_owner_agent_id",
             "lease_token",
             "lease_expires_at",
@@ -973,8 +1066,8 @@ export class StateDatabase {
           ]);
           const copyCols = existingCols.filter((c) => newColSet.has(c));
           const colList = copyCols.join(", ");
-          this.db.exec(`INSERT INTO tasks (${colList}) SELECT ${colList} FROM tasks_pre_v6_legacy;`);
-          this.db.exec("DROP TABLE tasks_pre_v6_legacy;");
+          this.db.exec(`INSERT INTO tasks (${colList}) SELECT ${colList} FROM tasks_pre_v7_legacy;`);
+          this.db.exec("DROP TABLE tasks_pre_v7_legacy;");
         });
         rebuildTasksTx();
       } finally {
@@ -1018,37 +1111,6 @@ export class StateDatabase {
         this.db.exec("PRAGMA foreign_keys = ON;");
       }
     }
-
-    // Idempotent v6 column upgrades for tasks, team_goals, and agents
-    this.ensureColumn("tasks", "mission_id", "TEXT");
-    this.ensureColumn("tasks", "lease_owner_agent_id", "TEXT");
-    this.ensureColumn("tasks", "lease_token", "TEXT");
-    this.ensureColumn("tasks", "lease_expires_at", "INTEGER");
-    this.ensureColumn("tasks", "last_heartbeat_at", "INTEGER");
-    this.ensureColumn("tasks", "base_commit_sha", "TEXT");
-    this.ensureColumn("tasks", "checkpoint_sha", "TEXT");
-    this.ensureColumn("tasks", "owned_paths_json", "TEXT NOT NULL DEFAULT '[]'");
-    this.ensureColumn("tasks", "done_conditions_json", "TEXT NOT NULL DEFAULT '[]'");
-    this.ensureColumn("tasks", "failure_policy", "TEXT");
-
-    this.ensureColumn("team_goals", "crew_id", "TEXT");
-    this.ensureColumn("team_goals", "lane", "TEXT");
-    this.ensureColumn("team_goals", "schedule_id", "TEXT");
-    this.ensureColumn("team_goals", "budget_usd", "REAL");
-    this.ensureColumn("team_goals", "failure_policy", "TEXT");
-    this.ensureColumn("team_goals", "completed_at", "INTEGER");
-
-    this.ensureColumn("agents", "profile_id", "TEXT");
-    this.ensureColumn("agents", "mission_id", "TEXT");
-    this.ensureColumn("agents", "seal_svg_path", "TEXT");
-    this.ensureColumn("agents", "seal_order", "TEXT");
-
-    this.db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_tasks_mission ON tasks(mission_id);
-      CREATE INDEX IF NOT EXISTS idx_tasks_lease_exp ON tasks(status, lease_expires_at);
-      CREATE INDEX IF NOT EXISTS idx_agents_mission ON agents(mission_id);
-      CREATE INDEX IF NOT EXISTS idx_team_goals_schedule ON team_goals(schedule_id);
-    `);
 
     // Schema v5: unify legacy v4 team_goals(goal_id, ..., task_ids_json) into normalized team_goals(id, ...)
     const tgCols = new Set(
@@ -1127,6 +1189,59 @@ export class StateDatabase {
       }
     }
 
+    // Idempotent v6 column upgrades for tasks, team_goals, and agents
+    this.ensureColumn("tasks", "mission_id", "TEXT");
+    this.ensureColumn("tasks", "lease_owner_agent_id", "TEXT");
+    this.ensureColumn("tasks", "lease_token", "TEXT");
+    this.ensureColumn("tasks", "lease_expires_at", "INTEGER");
+    this.ensureColumn("tasks", "last_heartbeat_at", "INTEGER");
+    this.ensureColumn("tasks", "base_commit_sha", "TEXT");
+    this.ensureColumn("tasks", "checkpoint_sha", "TEXT");
+    this.ensureColumn("tasks", "owned_paths_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("tasks", "done_conditions_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("tasks", "failure_policy", "TEXT");
+
+    this.ensureColumn("team_goals", "crew_id", "TEXT");
+    this.ensureColumn("team_goals", "lane", "TEXT");
+    this.ensureColumn("team_goals", "schedule_id", "TEXT");
+    this.ensureColumn("team_goals", "budget_usd", "REAL");
+    this.ensureColumn("team_goals", "failure_policy", "TEXT");
+    this.ensureColumn("team_goals", "completed_at", "INTEGER");
+
+    this.ensureColumn("agents", "profile_id", "TEXT");
+    this.ensureColumn("agents", "mission_id", "TEXT");
+    this.ensureColumn("agents", "seal_svg_path", "TEXT");
+    this.ensureColumn("agents", "seal_order", "TEXT");
+
+    // Idempotent v7 column upgrades for bot_profiles, agents, tasks, team_goals, and htir_spans
+    this.ensureColumn("bot_profiles", "purpose", "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn("bot_profiles", "tasks_completed", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("bot_profiles", "evolution_count", "INTEGER NOT NULL DEFAULT 0");
+
+    this.ensureColumn("agents", "engagement_id", "TEXT");
+
+    this.ensureColumn("tasks", "engagement_id", "TEXT");
+    this.ensureColumn("tasks", "requested_by_agent_id", "TEXT");
+    this.ensureColumn("tasks", "request_status", "TEXT");
+    this.ensureColumn("tasks", "triage_note", "TEXT");
+
+    this.ensureColumn("team_goals", "engagement_id", "TEXT");
+
+    this.ensureColumn("htir_spans", "profile_id", "TEXT");
+    this.ensureColumn("htir_spans", "engagement_id", "TEXT");
+    this.ensureColumn("htir_spans", "evolution_id", "TEXT");
+
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_tasks_mission ON tasks(mission_id);
+      CREATE INDEX IF NOT EXISTS idx_tasks_lease_exp ON tasks(status, lease_expires_at);
+      CREATE INDEX IF NOT EXISTS idx_tasks_engagement ON tasks(engagement_id);
+      CREATE INDEX IF NOT EXISTS idx_agents_mission ON agents(mission_id);
+      CREATE INDEX IF NOT EXISTS idx_agents_engagement ON agents(engagement_id);
+      CREATE INDEX IF NOT EXISTS idx_team_goals_schedule ON team_goals(schedule_id);
+      CREATE INDEX IF NOT EXISTS idx_htir_spans_profile ON htir_spans(profile_id, start_ts);
+      CREATE INDEX IF NOT EXISTS idx_htir_spans_project ON htir_spans(project_id, start_ts);
+    `);
+
     // Recreate live_memory_facts view cleanly for epoch-ms forget_after comparisons
     this.db.exec(`
       DROP VIEW IF EXISTS live_memory_facts;
@@ -1154,6 +1269,41 @@ export class StateDatabase {
       SET created_at = created_at * 1000
       WHERE created_at > 0 AND created_at < 100000000000;
     `);
+
+    // Schema v7 idempotent backfill: ensure every existing project has a Primary Team engagement
+    // and backfill orphaned tasks & team_goals for that project.
+    const projectsMissingEng = this.db
+      .query(
+        `SELECT p.id FROM projects p
+         WHERE NOT EXISTS (SELECT 1 FROM project_engagements pe WHERE pe.project_id = p.id)`,
+      )
+      .all() as Array<{ id: string }>;
+    if (projectsMissingEng.length > 0) {
+      const backfillTx = this.db.transaction(() => {
+        const now = Date.now();
+        const findPm = this.db.query(
+          "SELECT id FROM agents WHERE project_id = ? AND scope = 'project' ORDER BY updated_at DESC LIMIT 1",
+        );
+        const insertEng = this.db.query(
+          `INSERT INTO project_engagements (id, project_id, crew_id, name, role, lead_agent_id, status, worktree_prefix, allow_peer_direct_complete, created_at, updated_at)
+           VALUES (?, ?, NULL, 'Primary Team', 'primary', ?, 'active', NULL, 0, ?, ?)`,
+        );
+        const backfillTasks = this.db.query(
+          "UPDATE tasks SET engagement_id = ? WHERE project_id = ? AND engagement_id IS NULL",
+        );
+        const backfillGoals = this.db.query(
+          "UPDATE team_goals SET engagement_id = ? WHERE project_id = ? AND engagement_id IS NULL",
+        );
+        for (const proj of projectsMissingEng) {
+          const pm = findPm.get(proj.id) as { id: string } | null;
+          const engId = newId("eng");
+          insertEng.run(engId, proj.id, pm ? String(pm.id) : null, now, now);
+          backfillTasks.run(engId, proj.id);
+          backfillGoals.run(engId, proj.id);
+        }
+      });
+      backfillTx();
+    }
 
     if (prevMeta && Number(prevMeta.schema_version) < CURRENT_SCHEMA_VERSION) {
       this.db.query("UPDATE runtime_meta SET schema_version = ? WHERE id = 1").run(CURRENT_SCHEMA_VERSION);
@@ -1560,8 +1710,8 @@ export class StateDatabase {
     this.assertWritable();
     this.db
       .query(
-        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, profile_id, mission_id, seal_svg_path, seal_order, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, profile_id, mission_id, engagement_id, seal_svg_path, seal_order, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            status = excluded.status,
            worktree_path = excluded.worktree_path,
@@ -1579,6 +1729,7 @@ export class StateDatabase {
            reasoning_effort = CASE WHEN ? = 1 THEN excluded.reasoning_effort ELSE agents.reasoning_effort END,
            profile_id = CASE WHEN ? = 1 THEN excluded.profile_id ELSE agents.profile_id END,
            mission_id = CASE WHEN ? = 1 THEN excluded.mission_id ELSE agents.mission_id END,
+           engagement_id = CASE WHEN ? = 1 THEN excluded.engagement_id ELSE agents.engagement_id END,
            seal_svg_path = CASE WHEN ? = 1 THEN excluded.seal_svg_path ELSE agents.seal_svg_path END,
            seal_order = CASE WHEN ? = 1 THEN excluded.seal_order ELSE agents.seal_order END,
            updated_at = excluded.updated_at`,
@@ -1605,6 +1756,7 @@ export class StateDatabase {
         a.reasoningEffort ?? null,
         a.profileId ?? null,
         a.missionId ?? null,
+        a.engagementId ?? null,
         a.sealSvgPath ?? null,
         a.sealOrder ?? null,
         a.updatedAt,
@@ -1615,6 +1767,7 @@ export class StateDatabase {
         a.reasoningEffort !== undefined ? 1 : 0,
         a.profileId !== undefined ? 1 : 0,
         a.missionId !== undefined ? 1 : 0,
+        a.engagementId !== undefined ? 1 : 0,
         a.sealSvgPath !== undefined ? 1 : 0,
         a.sealOrder !== undefined ? 1 : 0,
       );
@@ -1701,21 +1854,22 @@ export class StateDatabase {
       ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
       ...(r.profile_id ? { profileId: String(r.profile_id) } : {}),
       ...(r.mission_id ? { missionId: String(r.mission_id) } : {}),
+      ...(r.engagement_id ? { engagementId: String(r.engagement_id) } : {}),
       ...(r.seal_svg_path ? { sealSvgPath: String(r.seal_svg_path) } : {}),
       ...(r.seal_order ? { sealOrder: String(r.seal_order) as SealOrder } : {}),
       updatedAt: Number(r.updated_at),
     };
   }
 
-  // --- Team Goals (Schema v5/v6 Normalized Autonomous DAG Persistence) ---
+  // --- Team Goals (Schema v5/v6/v7 Normalized Autonomous DAG Persistence) ---
 
   public upsertTeamGoal(g: PersistedTeamGoalRow): void {
     this.assertWritable();
     this.runAtomicWrite(() => {
       this.db
         .query(
-          `INSERT INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, crew_id, lane, schedule_id, budget_usd, failure_policy, completed_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO team_goals (id, project_id, goal, status, autonomy_level, reasoning_effort, reported, crew_id, engagement_id, lane, schedule_id, budget_usd, failure_policy, completed_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              goal = excluded.goal,
              status = excluded.status,
@@ -1723,6 +1877,7 @@ export class StateDatabase {
              reasoning_effort = excluded.reasoning_effort,
              reported = excluded.reported,
              crew_id = CASE WHEN ? = 1 THEN excluded.crew_id ELSE team_goals.crew_id END,
+             engagement_id = CASE WHEN ? = 1 THEN excluded.engagement_id ELSE team_goals.engagement_id END,
              lane = CASE WHEN ? = 1 THEN excluded.lane ELSE team_goals.lane END,
              schedule_id = CASE WHEN ? = 1 THEN excluded.schedule_id ELSE team_goals.schedule_id END,
              budget_usd = CASE WHEN ? = 1 THEN excluded.budget_usd ELSE team_goals.budget_usd END,
@@ -1739,6 +1894,7 @@ export class StateDatabase {
           g.reasoningEffort ?? null,
           g.reported ? 1 : 0,
           g.crewId ?? null,
+          g.engagementId ?? null,
           g.lane ?? null,
           g.scheduleId ?? null,
           g.budgetUsd ?? null,
@@ -1747,6 +1903,7 @@ export class StateDatabase {
           g.createdAt,
           g.updatedAt,
           g.crewId !== undefined ? 1 : 0,
+          g.engagementId !== undefined ? 1 : 0,
           g.lane !== undefined ? 1 : 0,
           g.scheduleId !== undefined ? 1 : 0,
           g.budgetUsd !== undefined ? 1 : 0,
@@ -1796,6 +1953,7 @@ export class StateDatabase {
         taskIds: taskIdsByGoal.get(goalId) ?? [],
         reported: Number(r.reported ?? 0) === 1,
         ...(r.crew_id ? { crewId: String(r.crew_id) } : {}),
+        ...(r.engagement_id ? { engagementId: String(r.engagement_id) } : {}),
         ...(r.lane ? { lane: String(r.lane) as "quick" | "crew" } : {}),
         ...(r.schedule_id ? { scheduleId: String(r.schedule_id) } : {}),
         ...(r.budget_usd !== null && r.budget_usd !== undefined ? { budgetUsd: Number(r.budget_usd) } : {}),
@@ -2278,8 +2436,8 @@ export class StateDatabase {
     this.assertWritable();
     this.db
       .query(
-        `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, mission_id, lease_owner_agent_id, lease_token, lease_expires_at, last_heartbeat_at, base_commit_sha, checkpoint_sha, owned_paths_json, done_conditions_json, failure_policy, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, mission_id, engagement_id, requested_by_agent_id, request_status, triage_note, lease_owner_agent_id, lease_token, lease_expires_at, last_heartbeat_at, base_commit_sha, checkpoint_sha, owned_paths_json, done_conditions_json, failure_policy, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            spec_md = excluded.spec_md,
@@ -2292,6 +2450,10 @@ export class StateDatabase {
            depends_on_json = CASE WHEN ? = 1 THEN excluded.depends_on_json ELSE tasks.depends_on_json END,
            auto_retry_count = CASE WHEN ? = 1 THEN excluded.auto_retry_count ELSE tasks.auto_retry_count END,
            mission_id = CASE WHEN ? = 1 THEN excluded.mission_id ELSE tasks.mission_id END,
+           engagement_id = CASE WHEN ? = 1 THEN excluded.engagement_id ELSE tasks.engagement_id END,
+           requested_by_agent_id = CASE WHEN ? = 1 THEN excluded.requested_by_agent_id ELSE tasks.requested_by_agent_id END,
+           request_status = CASE WHEN ? = 1 THEN excluded.request_status ELSE tasks.request_status END,
+           triage_note = CASE WHEN ? = 1 THEN excluded.triage_note ELSE tasks.triage_note END,
            lease_owner_agent_id = CASE WHEN ? = 1 THEN excluded.lease_owner_agent_id ELSE tasks.lease_owner_agent_id END,
            lease_token = CASE WHEN ? = 1 THEN excluded.lease_token ELSE tasks.lease_token END,
            lease_expires_at = CASE WHEN ? = 1 THEN excluded.lease_expires_at ELSE tasks.lease_expires_at END,
@@ -2319,6 +2481,10 @@ export class StateDatabase {
         JSON.stringify(t.dependsOn ?? []),
         t.autoRetryCount ?? 0,
         t.missionId ?? null,
+        t.engagementId ?? null,
+        t.requestedByAgentId ?? null,
+        t.requestStatus ?? null,
+        t.triageNote ?? null,
         t.leaseOwnerAgentId ?? null,
         t.leaseToken ?? null,
         t.leaseExpiresAt ?? null,
@@ -2333,6 +2499,10 @@ export class StateDatabase {
         t.dependsOn !== undefined ? 1 : 0,
         t.autoRetryCount !== undefined ? 1 : 0,
         t.missionId !== undefined ? 1 : 0,
+        t.engagementId !== undefined ? 1 : 0,
+        t.requestedByAgentId !== undefined ? 1 : 0,
+        t.requestStatus !== undefined ? 1 : 0,
+        t.triageNote !== undefined ? 1 : 0,
         t.leaseOwnerAgentId !== undefined ? 1 : 0,
         t.leaseToken !== undefined ? 1 : 0,
         t.leaseExpiresAt !== undefined ? 1 : 0,
@@ -2378,6 +2548,10 @@ export class StateDatabase {
       dependsOn: JSON.parse(String(r.depends_on_json || "[]")) as string[],
       autoRetryCount: Number(r.auto_retry_count ?? 0),
       ...(r.mission_id ? { missionId: String(r.mission_id) } : {}),
+      ...(r.engagement_id ? { engagementId: String(r.engagement_id) } : {}),
+      ...(r.requested_by_agent_id ? { requestedByAgentId: String(r.requested_by_agent_id) } : {}),
+      ...(r.request_status ? { requestStatus: String(r.request_status) as TaskRecord["requestStatus"] } : {}),
+      ...(r.triage_note ? { triageNote: String(r.triage_note) } : {}),
       ...(r.lease_owner_agent_id ? { leaseOwnerAgentId: String(r.lease_owner_agent_id) } : {}),
       ...(r.lease_token ? { leaseToken: String(r.lease_token) } : {}),
       ...(r.lease_expires_at !== null && r.lease_expires_at !== undefined
@@ -3719,63 +3893,138 @@ export class StateDatabase {
 
   public upsertBotProfile(p: BotProfileRecord): void {
     this.assertWritable();
-    this.db
-      .query(
-        `INSERT INTO bot_profiles (id, name, role, description, scope, default_provider, default_model, autonomy_level, reasoning_effort, system_prompt_suffix, allowed_tools_json, seal_order, seal_svg_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           name = excluded.name,
-           role = excluded.role,
-           description = excluded.description,
-           scope = excluded.scope,
-           default_provider = excluded.default_provider,
-           default_model = excluded.default_model,
-           autonomy_level = excluded.autonomy_level,
-           reasoning_effort = excluded.reasoning_effort,
-           system_prompt_suffix = excluded.system_prompt_suffix,
-           allowed_tools_json = excluded.allowed_tools_json,
-           seal_order = excluded.seal_order,
-           seal_svg_path = excluded.seal_svg_path,
-           updated_at = excluded.updated_at`,
-      )
-      .run(
-        p.id,
-        p.name,
-        p.role,
-        p.description,
-        p.scope,
-        p.defaultProvider ?? null,
-        p.defaultModel ?? null,
-        p.autonomyLevel ?? null,
-        p.reasoningEffort ?? null,
-        p.systemPromptSuffix ?? null,
-        JSON.stringify(p.allowedTools ?? []),
-        p.sealOrder,
-        p.sealSvgPath ?? null,
-        p.createdAt,
-        p.updatedAt,
-      );
+    this.runAtomicWrite(() => {
+      this.db
+        .query(
+          `INSERT INTO bot_profiles (id, name, role, description, purpose, scope, default_provider, default_model, autonomy_level, reasoning_effort, system_prompt_suffix, allowed_tools_json, tasks_completed, evolution_count, seal_order, seal_svg_path, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             role = excluded.role,
+             description = excluded.description,
+             purpose = CASE WHEN ? = 1 THEN excluded.purpose ELSE bot_profiles.purpose END,
+             scope = excluded.scope,
+             default_provider = excluded.default_provider,
+             default_model = excluded.default_model,
+             autonomy_level = excluded.autonomy_level,
+             reasoning_effort = excluded.reasoning_effort,
+             system_prompt_suffix = excluded.system_prompt_suffix,
+             allowed_tools_json = excluded.allowed_tools_json,
+             tasks_completed = CASE WHEN ? = 1 THEN excluded.tasks_completed ELSE bot_profiles.tasks_completed END,
+             evolution_count = CASE WHEN ? = 1 THEN excluded.evolution_count ELSE bot_profiles.evolution_count END,
+             seal_order = excluded.seal_order,
+             seal_svg_path = excluded.seal_svg_path,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          p.id,
+          p.name,
+          p.role,
+          p.description,
+          p.purpose ?? "",
+          p.scope,
+          p.defaultProvider ?? null,
+          p.defaultModel ?? null,
+          p.autonomyLevel ?? null,
+          p.reasoningEffort ?? null,
+          p.systemPromptSuffix ?? null,
+          JSON.stringify(p.allowedTools ?? []),
+          p.tasksCompleted ?? 0,
+          p.evolutionCount ?? 0,
+          p.sealOrder,
+          p.sealSvgPath ?? null,
+          p.createdAt,
+          p.updatedAt,
+          p.purpose !== undefined ? 1 : 0,
+          p.tasksCompleted !== undefined ? 1 : 0,
+          p.evolutionCount !== undefined ? 1 : 0,
+        );
+
+      if (p.boundSkillIds !== undefined) {
+        this.db.query("DELETE FROM bot_profile_skills WHERE profile_id = ?").run(p.id);
+        const now = p.updatedAt || Date.now();
+        const insertSkill = this.db.query(
+          `INSERT INTO bot_profile_skills (profile_id, skill_id, priority, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(profile_id, skill_id) DO UPDATE SET priority = excluded.priority`,
+        );
+        const seen = new Set<string>();
+        let priority = 0;
+        for (const skillId of p.boundSkillIds) {
+          const clean = skillId.trim();
+          if (!clean || seen.has(clean)) continue;
+          seen.add(clean);
+          insertSkill.run(p.id, clean, priority++, now);
+        }
+      }
+    });
   }
 
   public getBotProfile(id: string): BotProfileRecord | null {
     const r = this.db.query("SELECT * FROM bot_profiles WHERE id = ?").get(id) as Record<string, unknown> | null;
-    return r ? this.mapBotProfile(r) : null;
+    if (!r) return null;
+    return this.mapBotProfile(r, this.listProfileSkillIds(id));
   }
 
   public listBotProfiles(): BotProfileRecord[] {
     const rows = this.db.query("SELECT * FROM bot_profiles ORDER BY name ASC").all() as Array<
       Record<string, unknown>
     >;
-    return rows.map((r) => this.mapBotProfile(r));
+    const skillRows = this.db
+      .query("SELECT profile_id, skill_id FROM bot_profile_skills ORDER BY priority ASC, created_at ASC")
+      .all() as Array<{ profile_id: string; skill_id: string }>;
+    const skillsByProfile = new Map<string, string[]>();
+    for (const sr of skillRows) {
+      let arr = skillsByProfile.get(sr.profile_id);
+      if (!arr) {
+        arr = [];
+        skillsByProfile.set(sr.profile_id, arr);
+      }
+      arr.push(String(sr.skill_id));
+    }
+    return rows.map((r) => this.mapBotProfile(r, skillsByProfile.get(String(r.id)) ?? []));
   }
 
-  private mapBotProfile(r: Record<string, unknown>): BotProfileRecord {
+  public deleteBotProfile(id: string): boolean {
+    this.assertWritable();
+    const res = this.db.query("DELETE FROM bot_profiles WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  public bindSkillToProfile(profileId: string, skillId: string, priority = 0): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO bot_profile_skills (profile_id, skill_id, priority, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(profile_id, skill_id) DO UPDATE SET priority = excluded.priority`,
+      )
+      .run(profileId, skillId, priority, Date.now());
+  }
+
+  public unbindSkillFromProfile(profileId: string, skillId: string): boolean {
+    this.assertWritable();
+    const res = this.db
+      .query("DELETE FROM bot_profile_skills WHERE profile_id = ? AND skill_id = ?")
+      .run(profileId, skillId);
+    return res.changes > 0;
+  }
+
+  public listProfileSkillIds(profileId: string): string[] {
+    const rows = this.db
+      .query("SELECT skill_id FROM bot_profile_skills WHERE profile_id = ? ORDER BY priority ASC, created_at ASC")
+      .all(profileId) as Array<{ skill_id: string }>;
+    return rows.map((r) => String(r.skill_id));
+  }
+
+  private mapBotProfile(r: Record<string, unknown>, boundSkillIds: string[]): BotProfileRecord {
     const allowedTools = JSON.parse(String(r.allowed_tools_json || "[]")) as string[];
     return {
       id: String(r.id),
       name: String(r.name),
       role: String(r.role),
       description: String(r.description ?? ""),
+      purpose: String(r.purpose ?? ""),
       scope: String(r.scope) as AgentScope,
       defaultProvider: r.default_provider ? String(r.default_provider) : null,
       defaultModel: r.default_model ? String(r.default_model) : null,
@@ -3783,6 +4032,9 @@ export class StateDatabase {
       ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
       systemPromptSuffix: r.system_prompt_suffix ? String(r.system_prompt_suffix) : null,
       ...(allowedTools.length > 0 ? { allowedTools } : {}),
+      boundSkillIds,
+      tasksCompleted: Number(r.tasks_completed ?? 0),
+      evolutionCount: Number(r.evolution_count ?? 0),
       sealOrder: String(r.seal_order) as SealOrder,
       sealSvgPath: r.seal_svg_path ? String(r.seal_svg_path) : null,
       createdAt: Number(r.created_at),
@@ -3837,6 +4089,12 @@ export class StateDatabase {
               .query("SELECT * FROM crews WHERE project_id IS NULL OR project_id = ? ORDER BY updated_at DESC")
               .all(projectId) as Array<Record<string, unknown>>);
     return rows.map((r) => this.mapCrew(r));
+  }
+
+  public deleteCrew(id: string): boolean {
+    this.assertWritable();
+    const res = this.db.query("DELETE FROM crews WHERE id = ?").run(id);
+    return res.changes > 0;
   }
 
   private mapCrew(r: Record<string, unknown>): CrewRecord {
@@ -4276,6 +4534,569 @@ export class StateDatabase {
       taskId: r.task_id ? String(r.task_id) : null,
       detail,
       createdAt: Number(r.created_at),
+    };
+  }
+
+  // --- Schema v7: Project Engagements, Bot Feedback & Evolution, Cross-Team Audits, HTIR Traces ---
+
+  public upsertProjectEngagement(e: ProjectEngagementRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO project_engagements (id, project_id, crew_id, name, role, lead_agent_id, status, worktree_prefix, allow_peer_direct_complete, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           crew_id = excluded.crew_id,
+           name = excluded.name,
+           role = excluded.role,
+           lead_agent_id = excluded.lead_agent_id,
+           status = excluded.status,
+           worktree_prefix = excluded.worktree_prefix,
+           allow_peer_direct_complete = excluded.allow_peer_direct_complete,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        e.id,
+        e.projectId,
+        e.crewId ?? null,
+        e.name,
+        e.role,
+        e.leadAgentId ?? null,
+        e.status,
+        e.worktreePrefix ?? null,
+        e.allowPeerDirectComplete ? 1 : 0,
+        e.createdAt,
+        e.updatedAt,
+      );
+  }
+
+  public getProjectEngagement(id: string): ProjectEngagementRecord | null {
+    const r = this.db.query("SELECT * FROM project_engagements WHERE id = ?").get(id) as Record<
+      string,
+      unknown
+    > | null;
+    return r ? this.mapProjectEngagement(r) : null;
+  }
+
+  public listProjectEngagements(projectId?: string): ProjectEngagementRecord[] {
+    const rows = projectId
+      ? (this.db
+          .query("SELECT * FROM project_engagements WHERE project_id = ? ORDER BY created_at ASC")
+          .all(projectId) as Array<Record<string, unknown>>)
+      : (this.db.query("SELECT * FROM project_engagements ORDER BY created_at ASC").all() as Array<
+          Record<string, unknown>
+        >);
+    return rows.map((r) => this.mapProjectEngagement(r));
+  }
+
+  private mapProjectEngagement(r: Record<string, unknown>): ProjectEngagementRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      crewId: r.crew_id ? String(r.crew_id) : null,
+      name: String(r.name),
+      role: String(r.role) as EngagementRole,
+      leadAgentId: r.lead_agent_id ? String(r.lead_agent_id) : null,
+      status: String(r.status) as ProjectEngagementStatus,
+      worktreePrefix: r.worktree_prefix ? String(r.worktree_prefix) : null,
+      allowPeerDirectComplete: Number(r.allow_peer_direct_complete ?? 0) === 1,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public insertBotFeedback(f: BotFeedbackRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO bot_feedback (id, profile_id, agent_id, project_id, engagement_id, task_id, source_role, source_agent_id, rating, feedback_md, applied_evolution_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        f.id,
+        f.profileId,
+        f.agentId ?? null,
+        f.projectId ?? null,
+        f.engagementId ?? null,
+        f.taskId ?? null,
+        f.sourceRole,
+        f.sourceAgentId ?? null,
+        f.rating,
+        f.feedbackMd,
+        f.appliedEvolutionId ?? null,
+        f.createdAt,
+      );
+  }
+
+  public listBotFeedback(profileId: string, limit = 50): BotFeedbackRecord[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const rows = this.db
+      .query("SELECT * FROM bot_feedback WHERE profile_id = ? ORDER BY created_at DESC LIMIT ?")
+      .all(profileId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      profileId: String(r.profile_id),
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      projectId: r.project_id ? String(r.project_id) : null,
+      engagementId: r.engagement_id ? String(r.engagement_id) : null,
+      taskId: r.task_id ? String(r.task_id) : null,
+      sourceRole: String(r.source_role) as BotFeedbackSourceRole,
+      sourceAgentId: r.source_agent_id ? String(r.source_agent_id) : null,
+      rating: String(r.rating) as BotFeedbackRating,
+      feedbackMd: String(r.feedback_md ?? ""),
+      appliedEvolutionId: r.applied_evolution_id ? String(r.applied_evolution_id) : null,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  public markFeedbackApplied(feedbackId: string, evolutionId: string): boolean {
+    this.assertWritable();
+    const res = this.db
+      .query("UPDATE bot_feedback SET applied_evolution_id = ? WHERE id = ?")
+      .run(evolutionId, feedbackId);
+    return res.changes > 0;
+  }
+
+  public insertBotEvolution(e: BotEvolutionRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO bot_evolution_history (id, profile_id, trigger_kind, trigger_ref_id, summary, prev_snapshot_json, next_snapshot_json, scanner_safe, regression_flagged, rolled_back_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        e.id,
+        e.profileId,
+        e.triggerKind,
+        e.triggerRefId ?? null,
+        e.summary,
+        JSON.stringify(e.prevSnapshot),
+        JSON.stringify(e.nextSnapshot),
+        e.scannerSafe ? 1 : 0,
+        e.regressionFlagged ? 1 : 0,
+        e.rolledBackAt ?? null,
+        e.createdAt,
+      );
+  }
+
+  public getBotEvolution(id: string): BotEvolutionRecord | null {
+    const r = this.db.query("SELECT * FROM bot_evolution_history WHERE id = ?").get(id) as Record<
+      string,
+      unknown
+    > | null;
+    return r ? this.mapBotEvolution(r) : null;
+  }
+
+  public listBotEvolutions(profileId: string, limit = 50): BotEvolutionRecord[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const rows = this.db
+      .query("SELECT * FROM bot_evolution_history WHERE profile_id = ? ORDER BY created_at DESC LIMIT ?")
+      .all(profileId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapBotEvolution(r));
+  }
+
+  public markEvolutionRolledBack(evolutionId: string, ts = Date.now()): boolean {
+    this.assertWritable();
+    const res = this.db
+      .query("UPDATE bot_evolution_history SET rolled_back_at = ? WHERE id = ?")
+      .run(ts, evolutionId);
+    return res.changes > 0;
+  }
+
+  public flagEvolutionRegression(evolutionId: string): boolean {
+    this.assertWritable();
+    const res = this.db
+      .query("UPDATE bot_evolution_history SET regression_flagged = 1 WHERE id = ?")
+      .run(evolutionId);
+    return res.changes > 0;
+  }
+
+  private mapBotEvolution(r: Record<string, unknown>): BotEvolutionRecord {
+    const parseSnap = (raw: unknown): BotEvolutionSnapshot => {
+      try {
+        const obj = JSON.parse(String(raw ?? "{}")) as Partial<BotEvolutionSnapshot>;
+        return {
+          botMemoryMd: typeof obj.botMemoryMd === "string" ? obj.botMemoryMd : "",
+          systemPromptSuffix: typeof obj.systemPromptSuffix === "string" ? obj.systemPromptSuffix : null,
+          boundSkillIds: Array.isArray(obj.boundSkillIds) ? obj.boundSkillIds.map(String) : [],
+        };
+      } catch {
+        return { botMemoryMd: "", systemPromptSuffix: null, boundSkillIds: [] };
+      }
+    };
+    return {
+      id: String(r.id),
+      profileId: String(r.profile_id),
+      triggerKind: String(r.trigger_kind) as BotEvolutionTriggerKind,
+      triggerRefId: r.trigger_ref_id ? String(r.trigger_ref_id) : null,
+      summary: String(r.summary ?? ""),
+      prevSnapshot: parseSnap(r.prev_snapshot_json),
+      nextSnapshot: parseSnap(r.next_snapshot_json),
+      scannerSafe: Number(r.scanner_safe ?? 1) === 1,
+      regressionFlagged: Number(r.regression_flagged ?? 0) === 1,
+      rolledBackAt: r.rolled_back_at !== null && r.rolled_back_at !== undefined ? Number(r.rolled_back_at) : null,
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  public upsertCrossTeamAudit(a: CrossTeamAuditRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO cross_team_audits (id, project_id, builder_engagement_id, reviewer_engagement_id, scope_summary, status, verdict, findings_md, feedback_dispatched, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           scope_summary = excluded.scope_summary,
+           status = excluded.status,
+           verdict = excluded.verdict,
+           findings_md = excluded.findings_md,
+           feedback_dispatched = excluded.feedback_dispatched,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        a.id,
+        a.projectId,
+        a.builderEngagementId,
+        a.reviewerEngagementId,
+        a.scopeSummary,
+        a.status,
+        a.verdict ?? null,
+        a.findingsMd,
+        a.feedbackDispatched ? 1 : 0,
+        a.createdAt,
+        a.updatedAt,
+      );
+  }
+
+  public getCrossTeamAudit(id: string): CrossTeamAuditRecord | null {
+    const r = this.db.query("SELECT * FROM cross_team_audits WHERE id = ?").get(id) as Record<
+      string,
+      unknown
+    > | null;
+    return r ? this.mapCrossTeamAudit(r) : null;
+  }
+
+  public listCrossTeamAudits(projectId: string): CrossTeamAuditRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM cross_team_audits WHERE project_id = ? ORDER BY updated_at DESC")
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCrossTeamAudit(r));
+  }
+
+  private mapCrossTeamAudit(r: Record<string, unknown>): CrossTeamAuditRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      builderEngagementId: String(r.builder_engagement_id),
+      reviewerEngagementId: String(r.reviewer_engagement_id),
+      scopeSummary: String(r.scope_summary ?? ""),
+      status: String(r.status) as CrossTeamAuditStatus,
+      verdict: r.verdict ? String(r.verdict) : null,
+      findingsMd: String(r.findings_md ?? ""),
+      feedbackDispatched: Number(r.feedback_dispatched ?? 0) === 1,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public insertHtirSpan(span: HtirSpanRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO htir_spans (id, trace_id, parent_span_id, project_id, mission_id, task_id, agent_id, session_id, profile_id, engagement_id, evolution_id, name, kind, status, start_ts, end_ts, attributes_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        span.id,
+        span.traceId,
+        span.parentSpanId ?? null,
+        span.projectId ?? null,
+        span.missionId ?? null,
+        span.taskId ?? null,
+        span.agentId ?? null,
+        span.sessionId ?? null,
+        span.profileId ?? null,
+        span.engagementId ?? null,
+        span.evolutionId ?? null,
+        span.name,
+        span.kind,
+        span.status,
+        span.startTs,
+        span.endTs ?? null,
+        JSON.stringify(span.attributes ?? {}),
+      );
+  }
+
+  public finishHtirSpan(
+    spanId: string,
+    params: { status?: string; endTs?: number; attributesPatch?: Record<string, unknown> },
+  ): HtirSpanRecord | null {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const existing = this.db.query("SELECT * FROM htir_spans WHERE id = ?").get(spanId) as Record<
+        string,
+        unknown
+      > | null;
+      if (!existing) return null;
+      const mapped = this.mapHtirSpan(existing);
+      const mergedAttrs = params.attributesPatch
+        ? { ...mapped.attributes, ...params.attributesPatch }
+        : mapped.attributes;
+      const nextStatus = params.status ?? mapped.status;
+      const nextEndTs = params.endTs ?? Date.now();
+      const updated = this.db
+        .query(
+          `UPDATE htir_spans
+           SET status = ?, end_ts = ?, attributes_json = ?
+           WHERE id = ?
+           RETURNING *`,
+        )
+        .get(nextStatus, nextEndTs, JSON.stringify(mergedAttrs), spanId) as Record<string, unknown> | null;
+      return updated ? this.mapHtirSpan(updated) : null;
+    });
+  }
+
+  public getHtirTraceSpans(traceId: string): HtirSpanRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM htir_spans WHERE trace_id = ? ORDER BY start_ts ASC, rowid ASC")
+      .all(traceId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapHtirSpan(r));
+  }
+
+  public listHtirTraces(opts?: {
+    projectId?: string;
+    profileId?: string;
+    limit?: number;
+  }): Array<{
+    traceId: string;
+    rootSpan: HtirSpanRecord;
+    spanCount: number;
+    startTs: number;
+    endTs: number | null;
+    status: string;
+  }> {
+    const safeLimit = Math.max(1, Math.min(500, Math.trunc(opts?.limit ?? 50)));
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (opts?.profileId) {
+      clauses.push("profile_id = ?");
+      params.push(opts.profileId);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const summaryRows = this.db
+      .query(
+        `SELECT trace_id,
+                COUNT(*) AS span_count,
+                MIN(start_ts) AS min_start_ts,
+                CASE WHEN SUM(CASE WHEN end_ts IS NULL THEN 1 ELSE 0 END) > 0 THEN NULL ELSE MAX(end_ts) END AS max_end_ts,
+                CASE WHEN SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) > 0 THEN 'error' ELSE 'ok' END AS agg_status
+         FROM htir_spans
+         ${whereSql}
+         GROUP BY trace_id
+         ORDER BY min_start_ts DESC
+         LIMIT ?`,
+      )
+      .all(...params, safeLimit) as Array<{
+      trace_id: string;
+      span_count: number;
+      min_start_ts: number;
+      max_end_ts: number | null;
+      agg_status: string;
+    }>;
+
+    const results: Array<{
+      traceId: string;
+      rootSpan: HtirSpanRecord;
+      spanCount: number;
+      startTs: number;
+      endTs: number | null;
+      status: string;
+    }> = [];
+    for (const s of summaryRows) {
+      const spans = this.getHtirTraceSpans(String(s.trace_id));
+      const rootSpan = spans.find((sp) => sp.parentSpanId === null) ?? spans[0];
+      if (!rootSpan) continue;
+      results.push({
+        traceId: String(s.trace_id),
+        rootSpan,
+        spanCount: Number(s.span_count),
+        startTs: Number(s.min_start_ts),
+        endTs: s.max_end_ts !== null && s.max_end_ts !== undefined ? Number(s.max_end_ts) : null,
+        status: String(s.agg_status),
+      });
+    }
+    return results;
+  }
+
+  public getBotPerformanceMetrics(profileId: string, sinceTs?: number): BotPerformanceMetrics {
+    const taskSinceClause = sinceTs !== undefined ? "AND t.created_at >= ?" : "";
+    const taskParams: Array<string | number> = sinceTs !== undefined ? [profileId, sinceTs] : [profileId];
+    const taskRow = this.db
+      .query(
+        `SELECT COUNT(*) AS total_tasks,
+                COALESCE(SUM(CASE WHEN t.status IN ('completed', 'verified', 'merged') THEN 1 ELSE 0 END), 0) AS completed_tasks,
+                COALESCE(AVG(t.retry_count + t.auto_retry_count), 0) AS avg_retries
+         FROM tasks t
+         JOIN agents a ON a.id = t.assigned_agent_id
+         WHERE a.profile_id = ? ${taskSinceClause}`,
+      )
+      .get(...taskParams) as Record<string, unknown> | null;
+
+    const verifSinceClause = sinceTs !== undefined ? "AND v.created_at >= ?" : "";
+    const verifParams: Array<string | number> = sinceTs !== undefined ? [profileId, sinceTs] : [profileId];
+    const verifRow = this.db
+      .query(
+        `SELECT COALESCE(SUM(CASE WHEN v.verdict = 'pass' THEN 1 ELSE 0 END), 0) AS pass_cnt,
+                COALESCE(SUM(CASE WHEN v.verdict = 'fail' THEN 1 ELSE 0 END), 0) AS fail_cnt
+         FROM verifications v
+         JOIN agents a ON a.id = v.author_agent_id
+         WHERE a.profile_id = ? ${verifSinceClause}`,
+      )
+      .get(...verifParams) as Record<string, unknown> | null;
+
+    const spanSinceClause = sinceTs !== undefined ? "AND s.start_ts >= ?" : "";
+    const spanParams: Array<string | number> =
+      sinceTs !== undefined ? [profileId, profileId, sinceTs] : [profileId, profileId];
+    const toolRow = this.db
+      .query(
+        `SELECT COUNT(*) AS total_tools,
+                COALESCE(SUM(CASE WHEN s.status = 'error' THEN 1 ELSE 0 END), 0) AS failed_tools
+         FROM htir_spans s
+         WHERE (s.profile_id = ? OR s.agent_id IN (SELECT id FROM agents WHERE profile_id = ?))
+           AND (s.kind = 'tool' OR s.name LIKE 'tool.%')
+           ${spanSinceClause}`,
+      )
+      .get(...spanParams) as Record<string, unknown> | null;
+
+    const turnRow = this.db
+      .query(
+        `SELECT COALESCE(AVG(s.end_ts - s.start_ts), 0) AS avg_latency_ms
+         FROM htir_spans s
+         WHERE (s.profile_id = ? OR s.agent_id IN (SELECT id FROM agents WHERE profile_id = ?))
+           AND s.end_ts IS NOT NULL
+           AND s.end_ts >= s.start_ts
+           AND (s.kind IN ('turn', 'agent') OR s.name LIKE '%turn%')
+           ${spanSinceClause}`,
+      )
+      .get(...spanParams) as Record<string, unknown> | null;
+
+    const usageSinceClause = sinceTs !== undefined ? "AND u.ts >= ?" : "";
+    const usageParams: Array<string | number> = sinceTs !== undefined ? [profileId, sinceTs] : [profileId];
+    const costRow = this.db
+      .query(
+        `SELECT COALESCE(SUM(u.cost_usd), 0) AS total_cost_usd
+         FROM usage_ledger u
+         JOIN agents a ON a.id = u.agent_id
+         WHERE a.profile_id = ? ${usageSinceClause}`,
+      )
+      .get(...usageParams) as Record<string, unknown> | null;
+
+    const failedVerifs = this.db
+      .query(
+        `SELECT v.summary
+         FROM verifications v
+         JOIN agents a ON a.id = v.author_agent_id
+         WHERE a.profile_id = ? AND v.verdict = 'fail' ${verifSinceClause}
+         ORDER BY v.created_at DESC LIMIT 8`,
+      )
+      .all(...verifParams) as Array<{ summary: string }>;
+
+    const errorSpans = this.db
+      .query(
+        `SELECT s.name, s.attributes_json
+         FROM htir_spans s
+         WHERE (s.profile_id = ? OR s.agent_id IN (SELECT id FROM agents WHERE profile_id = ?))
+           AND s.status = 'error' ${spanSinceClause}
+         ORDER BY s.start_ts DESC LIMIT 8`,
+      )
+      .all(...spanParams) as Array<{ name: string; attributes_json: string }>;
+
+    const patterns = new Set<string>();
+    for (const fv of failedVerifs) {
+      const s = String(fv.summary ?? "").trim();
+      if (s) patterns.add(s);
+    }
+    for (const es of errorSpans) {
+      try {
+        const attrs = JSON.parse(String(es.attributes_json ?? "{}")) as Record<string, unknown>;
+        const msg = typeof attrs.errorMessage === "string" ? attrs.errorMessage.trim() : "";
+        patterns.add(msg ? `${es.name}: ${msg}` : String(es.name));
+      } catch {
+        patterns.add(String(es.name));
+      }
+      if (patterns.size >= 10) break;
+    }
+
+    const totalTasks = Number(taskRow?.total_tasks ?? 0);
+    const completedTasks = Number(taskRow?.completed_tasks ?? 0);
+    const verifiedPassCount = Number(verifRow?.pass_cnt ?? 0);
+    const verifiedFailCount = Number(verifRow?.fail_cnt ?? 0);
+    const totalVerifs = verifiedPassCount + verifiedFailCount;
+    const totalToolCalls = Number(toolRow?.total_tools ?? 0);
+    const failedToolCalls = Number(toolRow?.failed_tools ?? 0);
+
+    return {
+      profileId,
+      totalTasks,
+      completedTasks,
+      verifiedPassCount,
+      verifiedFailCount,
+      verifiedPassRate: totalVerifs > 0 ? verifiedPassCount / totalVerifs : 0,
+      avgRetries: totalTasks > 0 ? Number(taskRow?.avg_retries ?? 0) : 0,
+      totalToolCalls,
+      failedToolCalls,
+      toolErrorRate: totalToolCalls > 0 ? failedToolCalls / totalToolCalls : 0,
+      avgTurnLatencyMs: Number(turnRow?.avg_latency_ms ?? 0),
+      totalCostUsd: Number(costRow?.total_cost_usd ?? 0),
+      recentFailurePatterns: [...patterns].slice(0, 10),
+    };
+  }
+
+  public pruneOldHtirSpans(maxRows = 50_000): number {
+    this.assertWritable();
+    const safeMax = Math.max(0, Math.floor(maxRows));
+    return this.runAtomicWrite(() => {
+      const res = this.db
+        .query(
+          "DELETE FROM htir_spans WHERE rowid NOT IN (SELECT rowid FROM htir_spans ORDER BY start_ts DESC, rowid DESC LIMIT ?)",
+        )
+        .run(safeMax);
+      return res.changes;
+    });
+  }
+
+  private mapHtirSpan(r: Record<string, unknown>): HtirSpanRecord {
+    let attributes: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(String(r.attributes_json ?? "{}"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        attributes = parsed as Record<string, unknown>;
+      }
+    } catch {
+      attributes = {};
+    }
+    return {
+      id: String(r.id),
+      traceId: String(r.trace_id),
+      parentSpanId: r.parent_span_id ? String(r.parent_span_id) : null,
+      projectId: r.project_id ? String(r.project_id) : null,
+      missionId: r.mission_id ? String(r.mission_id) : null,
+      taskId: r.task_id ? String(r.task_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      sessionId: r.session_id ? String(r.session_id) : null,
+      profileId: r.profile_id ? String(r.profile_id) : null,
+      engagementId: r.engagement_id ? String(r.engagement_id) : null,
+      evolutionId: r.evolution_id ? String(r.evolution_id) : null,
+      name: String(r.name),
+      kind: String(r.kind ?? "internal"),
+      status: String(r.status ?? "ok"),
+      startTs: Number(r.start_ts),
+      endTs: r.end_ts !== null && r.end_ts !== undefined ? Number(r.end_ts) : null,
+      attributes,
     };
   }
 

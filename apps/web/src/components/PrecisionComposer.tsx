@@ -142,48 +142,47 @@ function formatProviderLabel(provider: string): string {
 }
 
 function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number }): JSX.Element {
-  const gradientId = useId().replace(/:/g, "");
   const key = provider.toLowerCase();
   const label = formatProviderLabel(provider);
   let mark: JSX.Element;
   if (key.includes("mistral")) {
     mark = (
       <>
-        <rect x="4" y="4" width="16" height="3" rx="1.5" fill="#ff9d42" />
-        <rect x="6" y="9" width="12" height="3" rx="1.5" fill="#ff5f45" />
-        <rect x="8" y="14" width="8" height="3" rx="1.5" fill="#d93662" />
+        <rect x="4" y="5" width="16" height="2.6" rx="1" fill="currentColor" />
+        <rect x="6" y="10.7" width="12" height="2.6" rx="1" fill="currentColor" opacity="0.72" />
+        <rect x="8" y="16.4" width="8" height="2.6" rx="1" fill="currentColor" opacity="0.48" />
       </>
     );
   } else if (key.includes("google") || key.includes("gemini")) {
     mark = (
       <path
-        d="M12 3 L14 10 L21 12 L14 14 L12 21 L10 14 L3 12 L10 10 Z"
-        fill={`url(#${gradientId})`}
+        d="M12 4 L14 10 L20 12 L14 14 L12 20 L10 14 L4 12 L10 10 Z"
+        fill="currentColor"
       />
     );
   } else if (key.includes("anthropic") || key.includes("claude")) {
     mark = (
       <path
-        d="M5 18 L12 5 L19 18 H15.7 L12 10.8 L8.3 18 Z"
-        fill="var(--accent-orange-ink, #ff8442)"
+        d="M5.5 17.5 L12 5.5 L18.5 17.5 H15.5 L12 10.8 L8.5 17.5 Z"
+        fill="currentColor"
       />
     );
   } else if (key.includes("openai")) {
     mark = (
-      <g fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-        <circle cx="12" cy="12" r="7" />
-        <path d="M12 5 V19 M5 12 H19 M7 7 L17 17 M17 7 L7 17" opacity="0.58" />
+      <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+        <circle cx="12" cy="12" r="6.5" />
+        <path d="M12 5.5 V18.5 M5.5 12 H18.5 M7.4 7.4 L16.6 16.6 M16.6 7.4 L7.4 16.6" opacity="0.6" />
       </g>
     );
   } else if (key.includes("devin") || key.includes("acp")) {
     mark = (
       <>
         <path
-          d="M12 3 L19 7 V17 L12 21 L5 17 V7 Z"
-          fill="var(--status-active-ink, #6eddff)"
-          opacity="0.92"
+          d="M12 3.5 L18.5 7.2 V16.8 L12 20.5 L5.5 16.8 V7.2 Z"
+          fill="currentColor"
+          opacity="0.9"
         />
-        <path d="M9 8 H12.3 A4.2 4.2 0 0 1 12.3 16 H9 Z" fill="var(--bg-canvas)" />
+        <path d="M9.2 8.2 H12.2 A3.8 3.8 0 0 1 12.2 15.8 H9.2 Z" fill="var(--bg-canvas)" />
       </>
     );
   } else {
@@ -200,7 +199,7 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
         textAnchor="middle"
         fontSize="8.5"
         fontWeight="700"
-        fill="var(--ink-secondary)"
+        fill="currentColor"
       >
         {initials}
       </text>
@@ -215,20 +214,14 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
       role="img"
       aria-label={`${label} provider`}
     >
-      <defs>
-        <linearGradient id={gradientId} x1="4" y1="4" x2="20" y2="20">
-          <stop offset="0" stopColor="var(--nous-cobalt, #0847c4)" />
-          <stop offset="1" stopColor="var(--nous-ice, #6eddff)" />
-        </linearGradient>
-      </defs>
       <rect
         x="1.5"
         y="1.5"
         width="21"
         height="21"
-        rx="0"
+        rx="4"
         fill="var(--bg-surface-subtle)"
-        stroke="var(--border-strong)"
+        stroke="var(--border-hairline)"
       />
       {mark}
     </svg>
@@ -296,10 +289,10 @@ function ContextRingGauge({
   const filledBars = Math.max(0, Math.min(4, Math.ceil((clamped / 100) * 4)));
   const activeFill =
     clamped >= 85
-      ? "var(--status-danger-ink, #ff8442)"
+      ? "var(--status-danger-ink, #ef4444)"
       : clamped >= 65
-        ? "var(--status-warning-ink, #ffcd42)"
-        : "var(--nous-ice, #6eddff)";
+        ? "var(--status-warning-ink, #f59e0b)"
+        : "var(--ink-primary, #fafafa)";
 
   return (
     <span

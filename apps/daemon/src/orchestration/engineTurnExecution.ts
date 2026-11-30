@@ -432,6 +432,45 @@ export async function runAgentTurn(
   let receivedUsage = false;
   let abortedByBudget = false;
 
+  const turnStartedAt = Date.now();
+  const turnSpan = ctx.traceService.startSpan({
+    projectId: effectiveProjectId ?? null,
+    missionId: effectiveMissionId ?? null,
+    taskId: effectiveTaskId ?? null,
+    agentId: agent.id,
+    sessionId: session.id,
+    profileId: agent.profileId ?? null,
+    engagementId: agent.engagementId ?? null,
+    name: "agent.turn",
+    kind: "turn",
+    attributes: {
+      runtime: agent.runtimeType,
+      provider: agent.provider,
+      model: agent.model,
+      scope: agent.scope,
+    },
+  });
+  let spanEnded = false;
+  let turnTokensIn = 0;
+  let turnTokensOut = 0;
+  let turnCostUsd = 0;
+  const finishTurnSpan = (status: "ok" | "error", extra?: Record<string, unknown>) => {
+    if (spanEnded) return;
+    spanEnded = true;
+    turnSpan.end(status, {
+      durationMs: Math.max(0, Date.now() - turnStartedAt),
+      runtime: agent.runtimeType,
+      provider: agent.provider,
+      model: agent.model,
+      ...(agent.profileId ? { profileId: agent.profileId } : {}),
+      ...(agent.engagementId ? { engagementId: agent.engagementId } : {}),
+      tokenIn: turnTokensIn,
+      tokenOut: turnTokensOut,
+      costUsd: turnCostUsd,
+      ...extra,
+    });
+  };
+
   ctx.bumpActiveAgentTurns(agent.id, 1);
   try {
     admission = ctx.db.runAtomicWrite(() => ctx.db.enqueueAdmission(session.id, userText, "started"));
@@ -467,38 +506,41 @@ export async function runAgentTurn(
         ctx.db.runAtomicWrite(() => {
           if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
         });
-        return { ok: false, text: "", error: `agent_${latestAfterClose?.status ?? "missing"}`, aborted: true };
+        const errCode = `agent_${latestAfterClose?.status ?? "missing"}`;
+        finishTurnSpan("error", { errorMessage: errCode, aborted: true });
+        return { ok: false, text: "", error: errCode, aborted: true };
       }
     }
     if (!handle) {
       ctx.revokeMcpTokensForAgent(agent.id);
-      const supportsMcp = Boolean(
-        (agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream") && agent.projectId,
-      );
-      const mcpToken = supportsMcp && agent.projectId ? ctx.mintMcpToken(agent.projectId, agent.id, session.id) : "";
+      const supportsMcp = agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream";
+      const mcpToken = supportsMcp
+        ? ctx.mintMcpToken(agent.projectId ?? null, agent.id, session.id, agent.scope, agent.engagementId ?? null)
+        : "";
       const mcpBridgeScript = resolve(import.meta.dir, "../mcp/mcpBridge.ts");
-      const mcpServers =
-        supportsMcp && agent.projectId
-          ? [
-              {
-                name: "bot-factory",
-                command: "bun",
-                args: [
-                  "run",
-                  mcpBridgeScript,
-                  "--daemon-url",
-                  ctx.getDaemonUrl(),
-                  "--project",
-                  agent.projectId,
-                  "--agent",
-                  agent.id,
-                ],
-                env: {
-                  BOT_FACTORY_TOKEN: mcpToken,
-                },
+      const mcpServers = supportsMcp
+        ? [
+            {
+              name: "bot-factory",
+              command: "bun",
+              args: [
+                "run",
+                mcpBridgeScript,
+                "--daemon-url",
+                ctx.getDaemonUrl(),
+                "--agent",
+                agent.id,
+                "--scope",
+                agent.scope,
+                ...(agent.projectId ? ["--project", agent.projectId] : []),
+                ...(agent.engagementId ? ["--engagement", agent.engagementId] : []),
+              ],
+              env: {
+                BOT_FACTORY_TOKEN: mcpToken,
               },
-            ]
-          : undefined;
+            },
+          ]
+        : undefined;
 
       handle = await runtime.startSession({
         agentId: agent.id,
@@ -528,10 +570,12 @@ export async function runAgentTurn(
           if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
         });
         ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+        const errMsg = `Agent ${latestAfterStart?.status ?? "missing"} during session startup`;
+        finishTurnSpan("error", { errorMessage: errMsg, aborted: true });
         return {
           ok: false,
           text: "",
-          error: `Agent ${latestAfterStart?.status ?? "missing"} during session startup`,
+          error: errMsg,
           aborted: true,
         };
       }
@@ -580,13 +624,24 @@ export async function runAgentTurn(
     } catch {
       recalled = "";
     }
+    let botRecalled = "";
+    if (agent.profileId) {
+      try {
+        botRecalled = await ctx.botMemoryService.recallForBot(agent.profileId, userText, 6);
+      } catch {
+        botRecalled = "";
+      }
+    }
     const memoryContext = recalled || ctx.memory.prefetch(opts.namespace);
     const projectSummary = opts.projectId ? ctx.buildConciseProjectSummary(opts.projectId) : "";
     const skillMatch = ctx.skillMatcher.matchForTurn({
       userText,
       taskSpec: activeTask ? `${activeTask.title}\n${activeTask.specMd}` : undefined,
+      profileId: agent.profileId ?? undefined,
     });
-    const ephemeralContext = [projectSummary, memoryContext, skillMatch.contextBlock].filter(Boolean).join("\n\n");
+    const ephemeralContext = [projectSummary, memoryContext, botRecalled, skillMatch.contextBlock]
+      .filter(Boolean)
+      .join("\n\n");
 
     let turnTools: ToolDefinition[] | undefined;
     let turnToolExecutor: ToolCallExecutor | undefined;
@@ -709,6 +764,8 @@ export async function runAgentTurn(
         ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
       } else if (evt.type === "usage") {
         receivedUsage = true;
+        turnTokensIn += evt.tokenIn;
+        turnTokensOut += evt.tokenOut;
         ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, evt.tokenIn, evt.tokenOut));
         const usageRes = ctx.costLedgerService.recordTurnUsage({
           provider: agent.provider,
@@ -725,6 +782,7 @@ export async function runAgentTurn(
           cacheWriteTokens: evt.cacheWriteTokens,
           reportedCostUsd: evt.reportedCostUsd,
         });
+        turnCostUsd += usageRes.entry.costUsd;
         if (usageRes.breached) {
           abortedByBudget = true;
           ctx.agentControlGen.set(agent.id, (ctx.agentControlGen.get(agent.id) ?? 0) + 1);
@@ -781,6 +839,7 @@ export async function runAgentTurn(
       ctx.db.runAtomicWrite(() => {
         if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
       });
+      finishTurnSpan("error", { errorMessage: "budget_cap_breached", aborted: true });
       return { ok: false, text: finalText, error: "budget_cap_breached", aborted: true };
     }
 
@@ -791,6 +850,7 @@ export async function runAgentTurn(
       ctx.db.runAtomicWrite(() => {
         if (admission) ctx.db.updateAdmissionStatus(admission.id, "terminal");
       });
+      finishTurnSpan("error", { errorMessage: "turn_aborted_by_control", aborted: true });
       return { ok: false, text: finalText, error: "turn_aborted_by_control", aborted: true };
     }
 
@@ -827,6 +887,7 @@ export async function runAgentTurn(
         }
       });
       ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+      finishTurnSpan("error", { errorMessage: runtimeError });
       return { ok: false, text: finalText, error: runtimeError };
     }
 
@@ -837,9 +898,11 @@ export async function runAgentTurn(
     if (!receivedUsage) {
       const estIn = Math.ceil(userText.length / 4);
       const estOut = Math.ceil((finalText.length + thoughtText.length) / 4);
+      turnTokensIn += estIn;
+      turnTokensOut += estOut;
       ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, estIn, estOut));
       if (estIn > 0 || estOut > 0) {
-        ctx.costLedgerService.recordTurnUsage({
+        const estUsage = ctx.costLedgerService.recordTurnUsage({
           provider: agent.provider,
           model: agent.model,
           runtimeKind: agent.runtimeType,
@@ -852,6 +915,7 @@ export async function runAgentTurn(
           tokenOut: estOut,
           tokensEstimated: true,
         });
+        turnCostUsd += estUsage.entry.costUsd;
       }
     }
 
@@ -957,6 +1021,7 @@ export async function runAgentTurn(
 
     // Non-blocking memory pre-warm for next turn
     ctx.memory.queuePrefetch(opts.namespace, `${userText}\n${finalText}`);
+    finishTurnSpan("ok");
     return { ok: true, text: finalText };
   } catch (err) {
     const msg = ctx.scrubber.scrub(err instanceof Error ? err.message : String(err));
@@ -983,8 +1048,12 @@ export async function runAgentTurn(
       }
     });
     ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+    finishTurnSpan("error", { errorMessage: msg, ...(isAbortedByControl() ? { aborted: true } : {}) });
     return { ok: false, text: finalText, error: msg, ...(isAbortedByControl() ? { aborted: true } : {}) };
   } finally {
+    if (!spanEnded) {
+      finishTurnSpan("error", { errorMessage: "turn_aborted_or_incomplete" });
+    }
     ctx.bumpActiveAgentTurns(agent.id, -1);
     ctx.evictAgentControlStateIfInactive(agent.id);
   }

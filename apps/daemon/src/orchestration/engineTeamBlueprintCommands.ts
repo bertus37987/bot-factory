@@ -84,11 +84,13 @@ export function handleProfileCreate(ctx: EngineOperations, cmd: Extract<RpcComma
   }
 
   const now = Date.now();
+  const profileId = newId("prof");
   const profile: BotProfileRecord = {
-    id: newId("prof"),
+    id: profileId,
     name,
     role,
     description: ctx.scrubber.scrub(cmd.description?.trim() ?? ""),
+    purpose: cmd.purpose ? ctx.scrubber.scrub(cmd.purpose.trim()) : "",
     scope: cmd.scope ?? "peer",
     defaultProvider: cmd.defaultProvider?.trim() || null,
     defaultModel: cmd.defaultModel?.trim() || null,
@@ -96,17 +98,24 @@ export function handleProfileCreate(ctx: EngineOperations, cmd: Extract<RpcComma
     reasoningEffort: cmd.reasoningEffort,
     systemPromptSuffix: cmd.systemPromptSuffix ? ctx.scrubber.scrub(cmd.systemPromptSuffix) : null,
     allowedTools: cmd.allowedTools ? [...new Set(cmd.allowedTools.map((t) => t.trim()).filter(Boolean))] : undefined,
+    boundSkillIds: cmd.boundSkillIds ? [...new Set(cmd.boundSkillIds.map((s) => s.trim()).filter(Boolean))] : undefined,
+    memoryFilePath: ctx.botMemoryService.getMemoryPath(profileId),
     sealOrder: cmd.sealOrder ?? "round",
     sealSvgPath: cmd.sealSvgPath?.trim() || null,
     createdAt: now,
     updatedAt: now,
   };
 
+  let savedProfile: BotProfileRecord = profile;
   const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
   return ctx.core.commitCommand(cmd.commandId, cmd.type, () => ({
-    result: { profile },
+    result: { profile: savedProfile },
     applyProjections: () => {
       ctx.db.upsertBotProfile(profile);
+      const loaded = ctx.db.getBotProfile(profileId);
+      if (loaded) {
+        savedProfile = { ...loaded, memoryFilePath: profile.memoryFilePath };
+      }
       statusEvt.payload = ctx.getQuietStatusProjection();
     },
     events: [
@@ -256,6 +265,7 @@ function spawnSpecialistFromProfile(params: {
   ctx: EngineOperations;
   project: ProjectRecord;
   missionId: string;
+  engagementId?: string | null;
   profile?: BotProfileRecord | null;
   nameHint: string;
   taskId?: string;
@@ -291,10 +301,27 @@ function spawnSpecialistFromProfile(params: {
     worktreesDir: ctx.runtimeCfg.worktreesDir,
   });
 
-  const pm = ctx.db.listAgents(project.id).find((a) => a.scope === "project" && a.status !== "stopped") ?? null;
+  const projectPms = ctx.db.listAgents(project.id).filter((a) => a.scope === "project" && a.status !== "stopped");
+  const pm =
+    (params.engagementId ? projectPms.find((a) => a.engagementId === params.engagementId) : undefined) ??
+    projectPms[0] ??
+    null;
   const profileSuffix = profile?.systemPromptSuffix?.trim()
     ? `\n\nRole Specialization (${profile.role}):\n${profile.systemPromptSuffix.trim()}`
     : "";
+  const botIdentityBrief = profile
+    ? [
+        `Profile: ${profile.name} (${profile.role})`,
+        profile.purpose?.trim() ? `Purpose: ${profile.purpose.trim()}` : "",
+        profile.systemPromptSuffix?.trim() ? `Directives:\n${profile.systemPromptSuffix.trim()}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : undefined;
+  const botMemoryL1 = profile ? ctx.botMemoryService.readMemoryMd(profile.id) : undefined;
+  const botProfileFacts = profile
+    ? ctx.db.listLiveMemoryFacts(`bot:${profile.id}`, { isStatic: true, limit: 12 }).map((f) => f.factText)
+    : undefined;
   const { systemPrompt, hash } = ctx.memory.buildFrozenSystemPrompt({
     identity: `You are autonomous peer specialist '${uniqueName}' (${profile?.role ?? "engineer"}) working on project '${project.name}' for mission '${missionId}'.`,
     toolsBrief:
@@ -304,8 +331,11 @@ function spawnSpecialistFromProfile(params: {
     namespace: `project:${project.slug}`,
     projectRoot: project.rootPath,
     modelLabel: `${route.provider}/${route.model}`,
-    skillsIndex: ctx.skillRegistry.renderSkillsIndex(),
+    skillsIndex: ctx.skillRegistry.renderSkillsIndex(profile ? { profileId: profile.id } : undefined),
     pluginBlocks: loadActivePluginBlocks(ctx.runtimeCfg.pluginsDir),
+    botIdentityBrief,
+    botMemoryL1,
+    botProfileFacts,
   });
 
   const autonomyLevel = params.autonomyLevel ?? profile?.autonomyLevel ?? "high";
@@ -330,6 +360,7 @@ function spawnSpecialistFromProfile(params: {
     reasoningEffort,
     profileId: profile?.id ?? null,
     missionId,
+    ...(params.engagementId ? { engagementId: params.engagementId } : {}),
     sealOrder: profile?.sealOrder ?? "round",
     sealSvgPath: profile?.sealSvgPath ?? null,
     updatedAt: now,
@@ -374,7 +405,9 @@ export function handleMissionBlueprintSpawn(
   const rawNodes = cmd.tasks && cmd.tasks.length > 0 ? cmd.tasks : (blueprint?.tasks ?? []);
   const keyToId = validateBlueprintDag(project.id, rawNodes, ctx);
 
-  const pm = ctx.db.listAgents(project.id).find((a) => a.scope === "project" && a.status !== "stopped");
+  const projectPms = ctx.db.listAgents(project.id).filter((a) => a.scope === "project" && a.status !== "stopped");
+  const pm =
+    (cmd.engagementId ? projectPms.find((a) => a.engagementId === cmd.engagementId) : undefined) ?? projectPms[0];
   if (!pm) {
     throw new Error(`team_pm_required_for_mission:${project.id}`);
   }
@@ -431,6 +464,7 @@ export function handleMissionBlueprintSpawn(
               ctx,
               project,
               missionId: goalId,
+              engagementId: cmd.engagementId ?? null,
               profile,
               nameHint: profile.name,
               taskId,
@@ -480,6 +514,7 @@ export function handleMissionBlueprintSpawn(
         dependsOn: (node.dependsOnKeys ?? []).map((k) => keyToId.get(k.trim()) ?? k.trim()),
         autoRetryCount: 0,
         missionId: goalId,
+        ...(cmd.engagementId ? { engagementId: cmd.engagementId } : {}),
         ownedPaths: node.ownedPaths,
         doneConditions,
         failurePolicy: node.failurePolicy ?? failurePolicy,
@@ -499,6 +534,7 @@ export function handleMissionBlueprintSpawn(
           ctx,
           project,
           missionId: goalId,
+          engagementId: cmd.engagementId ?? null,
           profile,
           nameHint: member.roleLabel ?? profile.name,
           autonomyLevel: cmd.autonomyLevel,
@@ -579,6 +615,7 @@ export function handleMissionBlueprintSpawn(
           taskIds: tasks.map((t) => t.id),
           reported: false,
           crewId,
+          ...(cmd.engagementId ? { engagementId: cmd.engagementId } : {}),
           lane: "crew",
           budgetUsd,
           failurePolicy,
@@ -715,6 +752,7 @@ export function handleMissionQuickRun(
       ctx,
       project,
       missionId: goalId,
+      engagementId: cmd.engagementId ?? null,
       profile,
       nameHint: profile?.name ?? `Quick-${goalId.slice(-4)}`,
       taskId,
@@ -743,6 +781,7 @@ export function handleMissionQuickRun(
     dependsOn: [],
     autoRetryCount: 0,
     missionId: goalId,
+    ...(cmd.engagementId ? { engagementId: cmd.engagementId } : {}),
     doneConditions: ["Handoff written and blind cross-family verification passes"],
     failurePolicy: "retry_then_escalate",
     createdAt: now,
@@ -782,6 +821,7 @@ export function handleMissionQuickRun(
           reasoningEffort: cmd.reasoningEffort,
           taskIds: [task.id],
           reported: false,
+          ...(cmd.engagementId ? { engagementId: cmd.engagementId } : {}),
           lane: "quick",
           budgetUsd: cmd.budgetUsd ?? null,
           failurePolicy: "retry_then_escalate",

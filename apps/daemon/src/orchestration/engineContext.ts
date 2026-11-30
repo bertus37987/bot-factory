@@ -9,9 +9,11 @@ import type {
   SubscriptionTopic,
 } from "@bot-factory/shared";
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
+import type { BotEvolutionService, BotMemoryService } from "../bots";
 import type { CommandCore } from "../core/commandCore";
 import type { CostLedgerService } from "../cost/costLedgerService";
 import type { StateDatabase } from "../db/database";
+import type { TraceService } from "../diagnostics/traceService";
 import type { EscalationService } from "../escalations/escalationService";
 import type { DaemonKernel } from "../kernel";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
@@ -95,6 +97,9 @@ export interface EngineOperations {
   skillRegistry: SkillRegistry;
   skillMatcher: SkillMatcher;
   skillForge: SkillForge;
+  traceService: TraceService;
+  botMemoryService: BotMemoryService;
+  botEvolutionService: BotEvolutionService;
   subagentManager: SubagentManager;
   autonomyLoop: AutonomyLoop;
   metaAgentId: string;
@@ -105,7 +110,13 @@ export interface EngineOperations {
 
   getBoundPort(): number | null;
   getDaemonUrl(): string;
-  mintMcpToken(projectId: string, agentId: string, sessionId: string): string;
+  mintMcpToken(
+    projectId: string | null,
+    agentId: string,
+    sessionId: string,
+    scope?: AgentRecord["scope"],
+    engagementId?: string | null,
+  ): string;
   revokeMcpTokensForAgent(agentId: string): void;
   getRuntime(kind: AgentRecord["runtimeType"]): AgentRuntime;
   toPermissionRequestRecord(req: PendingAcpPermissionRecord): PermissionRequestRecord;
@@ -115,7 +126,10 @@ export interface EngineOperations {
 
   ensureMetaOrchestrator(): AgentRecord;
   buildAgentSystemPrompt(
-    agent: Pick<AgentRecord, "scope" | "name" | "projectId" | "worktreePath" | "provider" | "model">,
+    agent: Pick<
+      AgentRecord,
+      "scope" | "name" | "projectId" | "worktreePath" | "provider" | "model" | "profileId" | "engagementId"
+    >,
   ): { systemPrompt: string; hash: string };
   buildConciseProjectSummary(projectId: string): string;
   getScrubbedConfigSnapshot(): unknown;
@@ -133,6 +147,13 @@ export interface EngineOperations {
   executeCheckpointRollback(projectId: string, agentId: string, currentCwd: string, checkpointId: string): Promise<void>;
   executeTaskMerge(params: ExecuteTaskMergeParams): Promise<void>;
   executeQuickRun(params: { projectId: string; goalId: string; taskId: string; agentId: string }): Promise<void>;
+  executeEngagementCrossCheck(params: {
+    auditId: string;
+    projectId: string;
+    builderEngagementId: string;
+    reviewerEngagementId: string;
+  }): Promise<void>;
+  executeBotEvolution(payload: Record<string, unknown>): Promise<void>;
   executeScheduleDispatch(params: {
     scheduleId: string;
     runId: string;

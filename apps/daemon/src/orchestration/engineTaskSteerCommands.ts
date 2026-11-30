@@ -81,6 +81,7 @@ export function handleTaskCreate(ctx: EngineOperations, cmd: Extract<RpcCommand,
     retryCount: 0,
     dependsOn,
     autoRetryCount: 0,
+    ...(cmd.engagementId ? { engagementId: cmd.engagementId } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -125,8 +126,10 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
       throw new Error(`agent_unavailable:${bot.status}`);
     }
   } else {
+    const idlePeers = ctx.db.listAgents(project.id).filter((a) => a.scope === "peer" && a.status === "idle");
     bot =
-      ctx.db.listAgents(project.id).find((a) => a.scope === "peer" && a.status === "idle") ??
+      (task.engagementId ? idlePeers.find((a) => a.engagementId === task.engagementId) : undefined) ??
+      idlePeers[0] ??
       (ctx.handleBotSpawn({
         commandId: newId("cmd"),
         type: "bot.spawn",
@@ -134,6 +137,7 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
         name: `Peer-${Math.floor(Math.random() * 90 + 10)}`,
         scope: "peer",
         taskId: task.id,
+        ...(task.engagementId ? { engagementId: task.engagementId } : {}),
       }) as { agent: AgentRecord }).agent;
   }
 
