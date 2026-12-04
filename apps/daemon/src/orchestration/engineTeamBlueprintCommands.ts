@@ -94,11 +94,19 @@ export function handleProfileCreate(ctx: EngineOperations, cmd: Extract<RpcComma
     scope: cmd.scope ?? "peer",
     defaultProvider: cmd.defaultProvider?.trim() || null,
     defaultModel: cmd.defaultModel?.trim() || null,
+    providerInstanceId: cmd.providerInstanceId?.trim() || null,
+    harness: cmd.harness ?? null,
     autonomyLevel: cmd.autonomyLevel,
     reasoningEffort: cmd.reasoningEffort,
     systemPromptSuffix: cmd.systemPromptSuffix ? ctx.scrubber.scrub(cmd.systemPromptSuffix) : null,
     allowedTools: cmd.allowedTools ? [...new Set(cmd.allowedTools.map((t) => t.trim()).filter(Boolean))] : undefined,
     boundSkillIds: cmd.boundSkillIds ? [...new Set(cmd.boundSkillIds.map((s) => s.trim()).filter(Boolean))] : undefined,
+    disabledSkills: cmd.disabledSkills
+      ? [...new Set(cmd.disabledSkills.map((s) => s.trim()).filter(Boolean))]
+      : undefined,
+    boundMcpServerIds: cmd.boundMcpServerIds
+      ? [...new Set(cmd.boundMcpServerIds.map((s) => s.trim()).filter(Boolean))]
+      : undefined,
     memoryFilePath: ctx.botMemoryService.getMemoryPath(profileId),
     sealOrder: cmd.sealOrder ?? "round",
     sealSvgPath: cmd.sealSvgPath?.trim() || null,
@@ -293,6 +301,22 @@ function spawnSpecialistFromProfile(params: {
   const agentId = newId("bot");
   const sessionId = newId("ses");
   const now = Date.now();
+  const activeProjectPms = ctx.db
+    .listAgents(project.id)
+    .filter((a) => a.scope === "project" && a.status !== "stopped" && a.status !== "paused");
+  let pm: AgentRecord | null = null;
+  if (params.engagementId) {
+    pm = activeProjectPms.find((a) => a.engagementId === params.engagementId) ?? null;
+    if (!pm) {
+      throw new Error(`engagement_pm_unavailable:${params.engagementId}`);
+    }
+  } else {
+    pm =
+      activeProjectPms[0] ??
+      ctx.db.listAgents(project.id).find((a) => a.scope === "project" && a.status !== "stopped") ??
+      null;
+  }
+
   const wt = createBotWorktree({
     projectRoot: project.rootPath,
     repoPath: project.repoPath,
@@ -300,12 +324,6 @@ function spawnSpecialistFromProfile(params: {
     taskId: params.taskId ?? newId("wk"),
     worktreesDir: ctx.runtimeCfg.worktreesDir,
   });
-
-  const projectPms = ctx.db.listAgents(project.id).filter((a) => a.scope === "project" && a.status !== "stopped");
-  const pm =
-    (params.engagementId ? projectPms.find((a) => a.engagementId === params.engagementId) : undefined) ??
-    projectPms[0] ??
-    null;
   const profileSuffix = profile?.systemPromptSuffix?.trim()
     ? `\n\nRole Specialization (${profile.role}):\n${profile.systemPromptSuffix.trim()}`
     : "";

@@ -121,6 +121,11 @@ function parseOpacityValue(raw: string | undefined): number {
   return Math.max(0, Math.min(1, parsed));
 }
 
+function readCssToken(name: string): string {
+  if (typeof document === "undefined") return "";
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
 function toHexColorOrFallback(raw: string | undefined, fallback: string): string {
   if (!raw) return fallback;
   const trimmed = raw.trim();
@@ -1374,7 +1379,7 @@ export function VisualEditDrawer({
                   type="color"
                   value={toHexColorOrFallback(
                     whatIf.color || inspectedEdit?.computedStyles.color,
-                    "#f7fafd",
+                    readCssToken("--ved-default-color"),
                   )}
                   onChange={(e) =>
                     pushWhatIfOverrides({ ...whatIf, color: e.target.value }, "color")
@@ -1384,7 +1389,7 @@ export function VisualEditDrawer({
                 <input
                   type="text"
                   data-testid="ved-whatif-color"
-                  placeholder={inspectedEdit?.computedStyles.color || "#f7fafd"}
+                  placeholder={inspectedEdit?.computedStyles.color || readCssToken("--ved-default-color")}
                   value={whatIf.color}
                   onChange={(e) =>
                     pushWhatIfOverrides({ ...whatIf, color: e.target.value }, "color")
@@ -1399,7 +1404,7 @@ export function VisualEditDrawer({
                   type="color"
                   value={toHexColorOrFallback(
                     whatIf.background || inspectedEdit?.computedStyles.backgroundColor,
-                    "#0847c4",
+                    readCssToken("--ved-default-bg"),
                   )}
                   onChange={(e) =>
                     pushWhatIfOverrides({ ...whatIf, background: e.target.value }, "background")
@@ -1409,7 +1414,7 @@ export function VisualEditDrawer({
                 <input
                   type="text"
                   data-testid="ved-whatif-background"
-                  placeholder={inspectedEdit?.computedStyles.backgroundColor || "#0847c4"}
+                  placeholder={inspectedEdit?.computedStyles.backgroundColor || readCssToken("--ved-default-bg")}
                   value={whatIf.background}
                   onChange={(e) =>
                     pushWhatIfOverrides({ ...whatIf, background: e.target.value }, "background")

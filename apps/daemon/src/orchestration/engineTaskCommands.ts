@@ -15,12 +15,19 @@ function resolveEngagementPm(
   projectId: string,
   engagementId?: string | null,
 ): AgentRecord | null {
-  const agents = ctx.db.listAgents(projectId).filter((a) => a.scope === "project" && a.status !== "stopped");
+  const activePms = ctx.db
+    .listAgents(projectId)
+    .filter((a) => a.scope === "project" && a.status !== "stopped" && a.status !== "paused");
   if (engagementId) {
-    const exact = agents.find((a) => a.engagementId === engagementId);
-    if (exact) return exact;
+    // P1 #2: When an engagement is known, NEVER silently fall back to another team's PM.
+    return activePms.find((a) => a.engagementId === engagementId) ?? null;
   }
-  return agents[0] ?? ctx.db.listAgents(projectId).find((a) => a.scope === "project") ?? null;
+  return (
+    activePms[0] ??
+    ctx.db.listAgents(projectId).find((a) => a.scope === "project" && a.status !== "stopped") ??
+    ctx.db.listAgents(projectId).find((a) => a.scope === "project") ??
+    null
+  );
 }
 
 export function handleTaskRequest(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "task.request" }>) {
@@ -46,6 +53,9 @@ export function handleTaskRequest(ctx: EngineOperations, cmd: Extract<RpcCommand
 
   const engagementId = cmd.engagementId ?? requester.engagementId ?? null;
   const pm = resolveEngagementPm(ctx, project.id, engagementId);
+  if (engagementId && !pm) {
+    throw new Error(`engagement_pm_unavailable:${engagementId}`);
+  }
   const now = Date.now();
   const cleanTitle = ctx.scrubber.scrub(cmd.title.trim());
   const cleanSpec = ctx.scrubber.scrub(cmd.specMd?.trim() ?? "");

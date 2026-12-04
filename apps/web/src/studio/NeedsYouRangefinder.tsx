@@ -19,6 +19,18 @@ import {
 import { type JSX, useCallback, useEffect, useState } from "react";
 import "../components/PrecisionComposer.css";
 
+const ESCALATION_KIND_LABEL: Record<EscalationRecord["kind"], string> = {
+  decision: "Entscheidung",
+  pr_merge: "Merge-Freigabe",
+  permission: "Berechtigung",
+  report_fyi: "Info",
+  merge_approval: "Freigabe · Merge",
+  verifier_needs_human: "Prüfung",
+  unknown_admission: "Unklare Sitzung",
+  budget_breach: "Budget",
+  mission_blocked: "Mission blockiert",
+};
+
 export interface NeedsYouRangefinderProps {
   open: boolean;
   escalations: EscalationRecord[];
@@ -26,15 +38,35 @@ export interface NeedsYouRangefinderProps {
   projects: ProjectRecord[];
   onClose: () => void;
   onRespond: (escalationId: string, decision: string) => Promise<void>;
+  onDecide?: (escalationId: string, decision: string, customReply?: string) => Promise<void>;
+  onSnooze?: (escalationId: string, snoozeUntil: number) => Promise<void>;
   onRequestSecondOpinion: (escalationId: string) => Promise<void>;
   onOpenMerge?: (projectId: string) => void;
 }
 
 function formatReversibility(rev: DecisionOption["reversibility"]): string {
-  if (rev === "reversible") return "Reversible: High";
-  if (rev === "partial") return "Reversible: Med";
-  return "Reversible: Low";
+  if (rev === "reversible") return "Umkehrbar: hoch";
+  if (rev === "partial") return "Umkehrbar: teilweise";
+  return "Umkehrbar: gering";
 }
+
+function formatClockTime(epochMs: number): string {
+  const date = new Date(epochMs);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+const RISK_TIER_LABEL: Record<EscalationRecord["riskTier"], string> = {
+  low: "Risiko niedrig",
+  medium: "Risiko mittel",
+  high: "Risiko hoch",
+  critical: "Risiko kritisch",
+};
+
+const ASSUMPTION_CONFIDENCE_LABEL: Record<string, string> = {
+  high: "hoch",
+  medium: "mittel",
+  low: "niedrig",
+};
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -50,13 +82,16 @@ export function NeedsYouRangefinder({
   projects,
   onClose,
   onRespond,
+  onDecide,
+  onSnooze,
   onRequestSecondOpinion,
   onOpenMerge,
 }: NeedsYouRangefinderProps): JSX.Element | null {
   const [activeIdx, setActiveIdx] = useState(0);
   const [selectedOptionById, setSelectedOptionById] = useState<Record<string, string>>({});
+  const [replyById, setReplyById] = useState<Record<string, string>>({});
   const [revealedById, setRevealedById] = useState<Record<string, boolean>>({});
-  const [busyAction, setBusyAction] = useState<"respond" | "second_opinion" | null>(null);
+  const [busyAction, setBusyAction] = useState<"respond" | "snooze" | "second_opinion" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -78,6 +113,7 @@ export function NeedsYouRangefinder({
   const activeEscalation = escalations[activeIdx] ?? null;
   const activeId = activeEscalation?.id ?? null;
   const selectedOptionId = activeId ? (selectedOptionById[activeId] ?? null) : null;
+  const currentReply = activeId ? (replyById[activeId] ?? "") : "";
 
   const handleRespond = useCallback(
     async (decision: string) => {
@@ -85,15 +121,39 @@ export function NeedsYouRangefinder({
       setBusyAction("respond");
       setErrorMsg(null);
       try {
-        await onRespond(activeEscalation.id, decision);
+        const reply = currentReply.trim() || undefined;
+        if (onDecide) {
+          await onDecide(activeEscalation.id, decision, reply);
+        } else {
+          await onRespond(activeEscalation.id, decision);
+        }
+        setReplyById((prev) => {
+          if (!(activeEscalation.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[activeEscalation.id];
+          return next;
+        });
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       } finally {
         setBusyAction(null);
       }
     },
-    [activeEscalation, busyAction, onRespond],
+    [activeEscalation, busyAction, currentReply, onDecide, onRespond],
   );
+
+  const handleSnooze = useCallback(async () => {
+    if (!activeEscalation || !onSnooze || busyAction) return;
+    setBusyAction("snooze");
+    setErrorMsg(null);
+    try {
+      await onSnooze(activeEscalation.id, Date.now() + 15 * 60_000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }, [activeEscalation, busyAction, onSnooze]);
 
   const handleSecondOpinion = useCallback(async () => {
     if (!activeEscalation || busyAction) return;
@@ -190,12 +250,12 @@ export function NeedsYouRangefinder({
             <div className="nyr-eyebrow">
               <span className="nyr-badge">
                 <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
-                <span>Needs You</span>
+                <span>Braucht dich</span>
               </span>
             </div>
-            <h3 className="nyr-title">Decision gate clear</h3>
+            <h3 className="nyr-title">Keine offenen Entscheidungen</h3>
             <p className="nyr-summary">
-              No pending escalations, merge sign-offs, or permission gates require attention.
+              Aktuell warten keine Eskalationen, Merge-Freigaben oder Berechtigungen auf deine Rückmeldung.
             </p>
           </div>
           <div className="nyr-head-controls">
@@ -203,8 +263,8 @@ export function NeedsYouRangefinder({
               type="button"
               className="nyr-icon-btn"
               onClick={onClose}
-              aria-label="Close Needs You decision gate"
-              title="Close (Esc)"
+              aria-label="Entscheidungsfenster schließen"
+              title="Schließen (Esc)"
             >
               <X size={13} strokeWidth={1.8} />
             </button>
@@ -222,15 +282,19 @@ export function NeedsYouRangefinder({
     : undefined;
   const { report } = activeEscalation;
   const options = report.options;
+  const typedOptions = activeEscalation.options ?? [];
   const isRevealed = Boolean(revealedById[activeEscalation.id]);
-  const isMergeGate = activeEscalation.kind === "merge_approval";
+  const isMergeGate = activeEscalation.kind === "merge_approval" || activeEscalation.kind === "pr_merge";
   const remainingSec =
     typeof activeEscalation.expiresAt === "number"
       ? Math.max(0, Math.ceil((activeEscalation.expiresAt - nowMs) / 1000))
       : null;
+  const isSnoozed =
+    typeof activeEscalation.snoozeUntil === "number" && activeEscalation.snoozeUntil > nowMs;
 
-  const recommendedOption = report.recommendation
-    ? options.find((o) => o.id === report.recommendation?.optionId)
+  const recommendedId = activeEscalation.recommendedOption ?? report.recommendation?.optionId ?? null;
+  const recommendedOption = recommendedId
+    ? options.find((o) => o.id === recommendedId) ?? typedOptions.find((o) => o.id === recommendedId)
     : undefined;
   const secondOpinionOption = report.secondOpinion
     ? options.find((o) => o.id === report.secondOpinion?.preferredOptionId)
@@ -256,18 +320,38 @@ export function NeedsYouRangefinder({
           <div className="nyr-eyebrow">
             <span className="nyr-badge">
               <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
-              <span>Needs You</span>
+              <span>Braucht dich</span>
             </span>
             <span className={`nyr-meta-tag risk-${activeEscalation.riskTier}`}>
-              {activeEscalation.riskTier} risk
+              {RISK_TIER_LABEL[activeEscalation.riskTier] ?? activeEscalation.riskTier}
             </span>
-            <span className="nyr-meta-tag">{activeEscalation.kind.replaceAll("_", " ")}</span>
+            <span className="nyr-meta-tag">{ESCALATION_KIND_LABEL[activeEscalation.kind]}</span>
+            {recommendedOption && (
+              <span className="nyr-meta-tag">
+                <Sparkles size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} />
+                Empfohlen: {recommendedOption.label}
+              </span>
+            )}
             {agent && <span className="nyr-meta-tag">{agent.name}</span>}
             {project && <span className="nyr-meta-tag">{project.name}</span>}
+            {isSnoozed && activeEscalation.snoozeUntil && (
+              <span
+                className="nyr-meta-tag nyr-meta-snoozed"
+                data-testid="nyr-snoozed"
+                title="Zurückgestellt; erscheint erst nach Ablauf der Frist wieder"
+              >
+                <Clock size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} aria-hidden="true" />
+                Zurückgestellt bis {formatClockTime(activeEscalation.snoozeUntil)}
+              </span>
+            )}
             {remainingSec !== null && (
-              <span className="nyr-meta-tag" title="Time before park/expiry">
-                <Clock size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} />
-                {remainingSec}s
+              <span className="nyr-meta-tag" title="Restzeit vor Ablauf">
+                <Clock size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} aria-hidden="true" />
+                {remainingSec >= 3600
+                  ? `${Math.floor(remainingSec / 3600)}:${String(Math.floor((remainingSec % 3600) / 60)).padStart(2, "0")} h`
+                  : remainingSec >= 60
+                    ? `${Math.floor(remainingSec / 60)}:${String(remainingSec % 60).padStart(2, "0")} min`
+                    : `${remainingSec} s`}
               </span>
             )}
           </div>
@@ -281,7 +365,7 @@ export function NeedsYouRangefinder({
               <button
                 type="button"
                 className="nyr-icon-btn"
-                aria-label="Previous escalation"
+                aria-label="Vorherige Eskalation"
                 onClick={() =>
                   setActiveIdx((i) => (i - 1 + escalations.length) % escalations.length)
                 }
@@ -294,7 +378,7 @@ export function NeedsYouRangefinder({
               <button
                 type="button"
                 className="nyr-icon-btn"
-                aria-label="Next escalation"
+                aria-label="Nächste Eskalation"
                 onClick={() => setActiveIdx((i) => (i + 1) % escalations.length)}
               >
                 <ChevronRight size={13} strokeWidth={1.8} />
@@ -305,8 +389,8 @@ export function NeedsYouRangefinder({
             type="button"
             className="nyr-icon-btn"
             onClick={onClose}
-            aria-label="Close Needs You decision gate"
-            title="Close (Esc)"
+            aria-label="Entscheidungsfenster schließen"
+            title="Schließen (Esc)"
           >
             <X size={13} strokeWidth={1.8} />
           </button>
@@ -317,7 +401,7 @@ export function NeedsYouRangefinder({
         {errorMsg && (
           <div className="inline-error" role="alert">
             <span>{errorMsg}</span>
-            <button type="button" className="btn xs ghost" onClick={() => setErrorMsg(null)}>
+            <button type="button" className="btn xs ghost" onClick={() => setErrorMsg(null)} aria-label="Fehlermeldung schließen">
               <X size={11} />
             </button>
           </div>
@@ -325,7 +409,7 @@ export function NeedsYouRangefinder({
 
         {report.evidence.length > 0 && (
           <div>
-            <div className="nyr-section-label">Evidence Summary</div>
+            <div className="nyr-section-label">Belege</div>
             <div className="nyr-evidence-list">
               {report.evidence.map((item, idx) => (
                 <span key={`${activeEscalation.id}-ev-${idx}`} className="nyr-evidence-chip">
@@ -337,17 +421,18 @@ export function NeedsYouRangefinder({
         )}
 
         <div>
-          <div className="nyr-section-label">Options (Randomized · Options-First)</div>
+          <div className="nyr-section-label">Optionen (gereiht nach Zufall · Optionen zuerst)</div>
           <div className="nyr-options-grid">
             {options.map((opt, idx) => {
               const letter = String.fromCharCode(65 + idx);
               const isSelected = selectedOptionId === opt.id;
+              const isRecommended = recommendedId === opt.id;
               const steelmanText = report.steelman[opt.id];
               return (
                 <button
                   key={opt.id}
                   type="button"
-                  className={`nyr-option-card ${isSelected ? "selected" : ""}`}
+                  className={`nyr-option-card ${isSelected ? "selected" : ""} ${isRecommended ? "is-recommended" : ""}`.trim()}
                   aria-pressed={isSelected}
                   data-testid={`nyr-option-${idx + 1}`}
                   onClick={() =>
@@ -366,6 +451,13 @@ export function NeedsYouRangefinder({
                       {formatReversibility(opt.reversibility)}
                     </span>
                   </div>
+
+                  {isRecommended && (
+                    <span className="nyr-rec-tag" data-testid="nyr-recommended">
+                      <Sparkles size={10} strokeWidth={1.8} aria-hidden="true" />
+                      <span>Empfohlen</span>
+                    </span>
+                  )}
 
                   <div className="nyr-option-label">{opt.label}</div>
                   <div className="nyr-option-summary">{opt.summary}</div>
@@ -387,13 +479,13 @@ export function NeedsYouRangefinder({
 
                   {typeof opt.estimatedCostUsd === "number" && (
                     <div className="nyr-reversibility">
-                      Est. cost: ${opt.estimatedCostUsd.toFixed(4)}
+                      Kosten ca. {opt.estimatedCostUsd.toFixed(4).replace(".", ",")} $
                     </div>
                   )}
 
                   {steelmanText && (
                     <div className="nyr-steelman">
-                      <span className="nyr-steelman-title">Strongest counter-case</span>
+                      <span className="nyr-steelman-title">Stärkster Gegeneinwand</span>
                       <span>{steelmanText}</span>
                     </div>
                   )}
@@ -405,15 +497,17 @@ export function NeedsYouRangefinder({
 
         {report.assumptions.length > 0 && (
           <div>
-            <div className="nyr-section-label">Typed Assumptions</div>
+            <div className="nyr-section-label">Annahmen</div>
             <div className="nyr-assumptions">
               {report.assumptions.map((asm) => (
                 <div key={asm.id} className="nyr-assumption-row">
                   <span>{asm.statement}</span>
                   <span className="nyr-assumption-meta">
-                    <span>{asm.confidence}</span>
+                    <span>
+                      {ASSUMPTION_CONFIDENCE_LABEL[asm.confidence] ?? asm.confidence}
+                    </span>
                     <span className={asm.verified ? "nyr-verified" : "nyr-unverified"}>
-                      {asm.verified ? "Verified" : "Unverified"}
+                      {asm.verified ? "geprüft" : "ungeprüft"}
                     </span>
                   </span>
                 </div>
@@ -430,7 +524,7 @@ export function NeedsYouRangefinder({
             onClick={toggleReveal}
           >
             {isRevealed ? <EyeOff size={13} /> : <Eye size={13} />}
-            <span>{isRevealed ? "Hide model lean" : "Reveal model lean"}</span>
+            <span>{isRevealed ? "Modelltendenz verbergen" : "Modelltendenz zeigen"}</span>
           </button>
 
           <button
@@ -443,8 +537,8 @@ export function NeedsYouRangefinder({
             <Sparkles size={13} />
             <span>
               {busyAction === "second_opinion"
-                ? "Requesting 2nd Opinion…"
-                : "Request 2nd Opinion [V]"}
+                ? "Zweitmeinung wird angefragt…"
+                : "Zweitmeinung anfragen [V]"}
             </span>
           </button>
         </div>
@@ -454,16 +548,16 @@ export function NeedsYouRangefinder({
             {report.recommendation ? (
               <div>
                 <strong>
-                  Model lean:{" "}
+                  Modelltendenz:{" "}
                   {recommendedOption?.label ?? report.recommendation.optionId} (
-                  {Math.round(report.recommendation.confidence * 100)}% confidence)
+                  {Math.round(report.recommendation.confidence * 100)} % Sicherheit)
                 </strong>
                 <div>{report.recommendation.rationale}</div>
               </div>
             ) : (
               <div>
-                Model recommendation is redacted by the server anti-anchoring guard. Use{" "}
-                <strong>Request 2nd Opinion [V]</strong> for a blind cross-family critique.
+                Die Modell-Empfehlung wird vom Anti-Anker-Schutz des Servers zurückgehalten. Mit{" "}
+                <strong>Zweitmeinung anfragen [V]</strong> gibt es eine blinde Kritik über Anbietergrenzen hinweg.
               </div>
             )}
           </div>
@@ -472,12 +566,12 @@ export function NeedsYouRangefinder({
         {report.secondOpinion && (
           <div className="nyr-second-opinion" data-testid="nyr-second-opinion">
             <div className="nyr-section-label" style={{ marginBottom: 4 }}>
-              Blind Cross-Family 2nd Opinion · {report.secondOpinion.provider}/
+              Blinde Zweitmeinung · anderer Anbieter · {report.secondOpinion.provider}/
               {report.secondOpinion.model}
             </div>
             <div>
               <strong>
-                Prefers:{" "}
+                Bevorzugt:{" "}
                 {secondOpinionOption?.label ?? report.secondOpinion.preferredOptionId}
               </strong>
             </div>
@@ -493,9 +587,20 @@ export function NeedsYouRangefinder({
         )}
       </div>
 
-      <div className="nyr-foot">
-        <div className="nyr-hotkeys-hint">
-          <span>1 / 2 select · V 2nd opinion · Enter commit · Esc close</span>
+      <div className="nyr-foot" style={{ flexWrap: "wrap", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "1 1 220px", minWidth: 0 }}>
+          <input
+            type="text"
+            className="field-input"
+            style={{ minWidth: 0, flex: 1, height: 30, fontSize: "var(--text-xs)" }}
+            aria-label="Optionale Antwort an den Bot"
+            placeholder="Antwort (optional)…"
+            value={currentReply}
+            disabled={busyAction !== null}
+            onChange={(e) =>
+              setReplyById((prev) => ({ ...prev, [activeEscalation.id]: e.target.value }))
+            }
+          />
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -510,7 +615,21 @@ export function NeedsYouRangefinder({
               }}
             >
               <GitMerge size={12} />
-              <span>Open Merge Queue</span>
+              <span>Merge-Queue öffnen</span>
+            </button>
+          )}
+
+          {onSnooze && (
+            <button
+              type="button"
+              className="nyr-ghost-btn"
+              data-testid="nyr-snooze-btn"
+              disabled={busyAction !== null}
+              onClick={() => void handleSnooze()}
+              title="Um 15 Minuten zurückstellen"
+            >
+              <Clock size={12} />
+              <span>{busyAction === "snooze" ? "Wird verschoben…" : "Später"}</span>
             </button>
           )}
 
@@ -522,7 +641,7 @@ export function NeedsYouRangefinder({
                 disabled={busyAction !== null}
                 onClick={() => void handleRespond("reject_merge")}
               >
-                REQUEST FIX
+                Ablehnen
               </button>
               <button
                 type="button"
@@ -530,7 +649,7 @@ export function NeedsYouRangefinder({
                 disabled={busyAction !== null}
                 onClick={() => void handleRespond("approve_merge")}
               >
-                APPROVE &amp; MERGE
+                Freigeben
               </button>
             </div>
           ) : options.length >= 2 ? (
@@ -540,22 +659,23 @@ export function NeedsYouRangefinder({
                 className="nyr-ship-btn secondary"
                 disabled={busyAction !== null}
                 onClick={() => {
-                  const opt = options[0];
-                  if (opt) void handleRespond(opt.id);
+                  const denyOpt = options.find((o) => o.id !== recommendedId) ?? options[1];
+                  if (denyOpt) void handleRespond(denyOpt.id);
                 }}
               >
-                Choose Option 1
+                Ablehnen
               </button>
               <button
                 type="button"
                 className="nyr-ship-btn primary"
                 disabled={busyAction !== null}
                 onClick={() => {
-                  const opt = options[1];
-                  if (opt) void handleRespond(opt.id);
+                  const approveOpt =
+                    options.find((o) => o.id === (selectedOptionId ?? recommendedId)) ?? options[0];
+                  if (approveOpt) void handleRespond(approveOpt.id);
                 }}
               >
-                Choose Option 2
+                Freigeben
               </button>
             </div>
           ) : options[0] ? (
@@ -570,7 +690,7 @@ export function NeedsYouRangefinder({
                 }}
               >
                 <CheckCircle2 size={12} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-                {options[0].label}
+                {options[0].label || "Freigeben"}
               </button>
             </div>
           ) : (
@@ -581,7 +701,7 @@ export function NeedsYouRangefinder({
                 disabled={busyAction !== null}
                 onClick={() => void handleRespond("deny")}
               >
-                Deny
+                Ablehnen
               </button>
               <button
                 type="button"
@@ -589,7 +709,7 @@ export function NeedsYouRangefinder({
                 disabled={busyAction !== null}
                 onClick={() => void handleRespond("allow_once")}
               >
-                Allow Once
+                Freigeben
               </button>
             </div>
           )}

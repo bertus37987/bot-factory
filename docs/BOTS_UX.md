@@ -1,5 +1,7 @@
 # Bots Team Inbox
 
+> **PARTIALLY SUPERSEDED — legacy visual rules.** The interaction model below (navigation, drafts, drawer, portrait clusters) still applies, but the visual rules — "human messages on the right, bot messages on the left, role color in attribution rather than whole bubbles" and any bubble/hex styling — are superseded by [STYLE_CONTRACT.md](./STYLE_CONTRACT.md): monochrome ramp `#171717`–`#242424`, no own-message bubble, 6 type steps 22/15/14/13/12/11px, German UI copy, enforced by `npm run check:style` in `apps/web`.
+
 The Main Orchestrator decides whether teams work in separate projects or
 share one. Switching conversations is navigation, not a reassignment or
 an instruction to an agent. Today the API exposes one team per project;

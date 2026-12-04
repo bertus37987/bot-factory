@@ -5,16 +5,25 @@ import {
   newId,
   type AnnotationRecord,
   type AutonomyLevel,
+  type ChatToolCallEvent,
+  type ChatTurnCompletionEvent,
+  type ExplicitRouteOverride,
   type ReasoningEffort,
   type SubscriptionTopic,
   type TaskRecord,
   type TimelineItem,
 } from "@bot-factory/shared";
+import { scrubToolCallTitle } from "../config";
 import { captureCheckpoint, listWorktreeChangedFiles, runGit, writeTaskHandoff } from "../git/worktrees";
+import { isExternalMcpToolName } from "../mcp/mcpServerRegistry";
+import { DEFAULT_TURN_RECALL_BUDGET_MS } from "../memory/memoryEngine";
+import { resolveTurnExecutionTarget } from "../runtimes/providerInstances";
 import { resolveSafeProjectFile } from "../rpc/server";
 import type { RuntimeSessionHandle, ToolCallExecutor, ToolDefinition } from "../runtimes/types";
 import { expectDefined } from "../utils/assertions";
 import { getMainManagerTools, getTeamLeadTools } from "./agentTools";
+import { filterToolsByAllowlist, getPeerBotTools, wrapExecutorWithAllowlist } from "./codingTools";
+import { handleMcpToolCall } from "./engineMcpTools";
 import type { EngineOperations } from "./engineContext";
 import type { AcquireLeaseResult } from "./taskLeaseManager";
 
@@ -100,6 +109,7 @@ export async function executePeerTask(
   projectId: string,
   taskId: string,
   agentId: string,
+  opts?: { explicitOverride?: ExplicitRouteOverride },
 ): Promise<void> {
   const project = ctx.db.getProject(projectId);
   const task = ctx.db.getTask(taskId);
@@ -107,7 +117,10 @@ export async function executePeerTask(
   if (!project || !task || !agent) return;
   if (agent.status === "stopped" || agent.status === "paused") return;
 
-  const cwd = agent.worktreePath ?? project.repoPath;
+  const cwd =
+    (task.worktreePath && existsSync(task.worktreePath) ? task.worktreePath : null) ??
+    agent.worktreePath ??
+    project.repoPath;
   let lease: AcquireLeaseResult | null = null;
   try {
     lease = ctx.taskLeaseManager.acquireLease(projectId, taskId, agentId, task.ownedPaths ?? []);
@@ -173,6 +186,7 @@ export async function executePeerTask(
         imageDataUrl: annotation?.snapshotDataUrl ?? null,
         taskId: task.id,
         missionId: task.missionId ?? undefined,
+        ...(opts?.explicitOverride ? { explicitOverride: opts.explicitOverride } : {}),
       },
     );
 
@@ -376,7 +390,7 @@ export async function executePeerTask(
     if (persisted.updatedAnn) {
       ctx.core.emitDirectEvent(`project:${project.id}:previews`, "annotation.updated", persisted.updatedAnn);
     }
-    ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+    ctx.core.emitEphemeralEvent("global:status", "status.updated", ctx.db.getQuietStatusCounts());
     ctx.autonomyLoop.onPeerTaskCompleted(project.id, task.id);
   } finally {
     stopHeartbeat();
@@ -397,6 +411,8 @@ export async function runAgentTurn(
     missionId?: string;
     reasoningEffort?: ReasoningEffort;
     autonomyLevel?: AutonomyLevel;
+    recallBudgetMs?: number;
+    explicitOverride?: ExplicitRouteOverride;
   },
 ): Promise<{ ok: boolean; text: string; error?: string; aborted?: boolean }> {
   const agent = ctx.db.getAgent(agentId);
@@ -411,9 +427,26 @@ export async function runAgentTurn(
   const reasoningEffort = opts.reasoningEffort ?? prefs?.reasoningEffort ?? agent.reasoningEffort;
   const autonomyLevel = opts.autonomyLevel ?? prefs?.autonomyLevel ?? agent.autonomyLevel;
   const botTimelineTopic: SubscriptionTopic = `bot:${agent.id}:timeline`;
-  const runtime = ctx.getRuntime(agent.runtimeType);
-
   const effectiveProjectId = opts.projectId ?? agent.projectId ?? undefined;
+  const projectForRoute = effectiveProjectId ? ctx.db.getProject(effectiveProjectId) : null;
+  const turnTarget = resolveTurnExecutionTarget({
+    db: ctx.db,
+    router: ctx.router,
+    config: ctx.runtimeCfg.config,
+    secrets: ctx.runtimeCfg.secrets,
+    baseProvider: agent.provider,
+    baseModel: agent.model,
+    baseRuntimeKind: agent.runtimeType,
+    agentProviderInstanceId: agent.providerInstanceId ?? null,
+    agentHarness: agent.harness ?? null,
+    explicitOverride: opts.explicitOverride ?? null,
+    projectOverrides: projectForRoute?.routingOverrides,
+  });
+  const effectiveRuntimeKind = turnTarget.route.runtimeKind;
+  const effectiveProvider = turnTarget.route.provider;
+  const effectiveModel = turnTarget.route.model;
+  const effectiveInstanceId = turnTarget.instance?.id ?? null;
+  const runtime = ctx.getRuntime(effectiveRuntimeKind);
   const activeTask =
     opts.taskId
       ? ctx.db.getTask(opts.taskId)
@@ -444,9 +477,13 @@ export async function runAgentTurn(
     name: "agent.turn",
     kind: "turn",
     attributes: {
-      runtime: agent.runtimeType,
-      provider: agent.provider,
-      model: agent.model,
+      runtime: effectiveRuntimeKind,
+      driver: turnTarget.driver,
+      provider: effectiveProvider,
+      model: effectiveModel,
+      ...(effectiveInstanceId ? { providerInstanceId: effectiveInstanceId } : {}),
+      ...(turnTarget.configDir ? { configDir: turnTarget.configDir } : {}),
+      explicitOverride: turnTarget.usedExplicitOverride,
       scope: agent.scope,
     },
   });
@@ -454,14 +491,27 @@ export async function runAgentTurn(
   let turnTokensIn = 0;
   let turnTokensOut = 0;
   let turnCostUsd = 0;
+  const toolCallStates = new Map<
+    string,
+    {
+      startedAt: number;
+      finishedAt: number | null;
+      durationMs: number | null;
+      emittedChatStatus: TimelineItem["toolStatus"] | null;
+    }
+  >();
   const finishTurnSpan = (status: "ok" | "error", extra?: Record<string, unknown>) => {
     if (spanEnded) return;
     spanEnded = true;
     turnSpan.end(status, {
       durationMs: Math.max(0, Date.now() - turnStartedAt),
-      runtime: agent.runtimeType,
-      provider: agent.provider,
-      model: agent.model,
+      runtime: effectiveRuntimeKind,
+      driver: turnTarget.driver,
+      provider: effectiveProvider,
+      model: effectiveModel,
+      ...(effectiveInstanceId ? { providerInstanceId: effectiveInstanceId } : {}),
+      ...(turnTarget.configDir ? { configDir: turnTarget.configDir } : {}),
+      explicitOverride: turnTarget.usedExplicitOverride,
       ...(agent.profileId ? { profileId: agent.profileId } : {}),
       ...(agent.engagementId ? { engagementId: agent.engagementId } : {}),
       tokenIn: turnTokensIn,
@@ -492,9 +542,11 @@ export async function runAgentTurn(
     // old model.
     if (
       handle &&
-      ((handle.provider !== undefined && handle.provider !== agent.provider) ||
-        (handle.model !== undefined && handle.model !== agent.model) ||
-        handle.runtimeKind !== agent.runtimeType)
+      ((handle.provider !== undefined && handle.provider !== effectiveProvider) ||
+        (handle.model !== undefined && handle.model !== effectiveModel) ||
+        handle.runtimeKind !== effectiveRuntimeKind ||
+        (handle.providerInstanceId ?? null) !== effectiveInstanceId ||
+        (handle.driver !== undefined && handle.driver !== turnTarget.driver))
     ) {
       const staleHandle = handle;
       ctx.sessionHandles.delete(session.id);
@@ -513,11 +565,23 @@ export async function runAgentTurn(
     }
     if (!handle) {
       ctx.revokeMcpTokensForAgent(agent.id);
-      const supportsMcp = agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream";
+      const supportsMcp = effectiveRuntimeKind === "acp_stdio" || effectiveRuntimeKind === "cli_stream";
       const mcpToken = supportsMcp
         ? ctx.mintMcpToken(agent.projectId ?? null, agent.id, session.id, agent.scope, agent.engagementId ?? null)
         : "";
       const mcpBridgeScript = resolve(import.meta.dir, "../mcp/mcpBridge.ts");
+      const startProfile = agent.profileId ? ctx.db.getBotProfile(agent.profileId) : null;
+      const startAllowedTools =
+        startProfile?.allowedTools && startProfile.allowedTools.length > 0 ? startProfile.allowedTools : undefined;
+      const startCwd =
+        (activeTask?.worktreePath && existsSync(activeTask.worktreePath) ? activeTask.worktreePath : null) ??
+        agent.worktreePath ??
+        ctx.runtimeCfg.rootDir;
+
+      const boundExternalMcpServers =
+        supportsMcp && agent.profileId
+          ? ctx.mcpServerRegistry.getBoundMcpServersForProfile(agent.profileId)
+          : [];
       const mcpServers = supportsMcp
         ? [
             {
@@ -537,22 +601,35 @@ export async function runAgentTurn(
               ],
               env: {
                 BOT_FACTORY_TOKEN: mcpToken,
+                ...(startAllowedTools ? { BOT_FACTORY_ALLOWED_TOOLS: startAllowedTools.join(",") } : {}),
               },
             },
+            ...boundExternalMcpServers,
           ]
         : undefined;
 
       handle = await runtime.startSession({
         agentId: agent.id,
         sessionId: session.id,
-        provider: agent.provider,
-        model: agent.model,
-        cwd: agent.worktreePath ?? ctx.runtimeCfg.rootDir,
+        provider: effectiveProvider,
+        model: effectiveModel,
+        cwd: startCwd,
         systemPrompt: session.systemPrompt,
         mcpServers,
         reasoningEffort,
         autonomyLevel,
+        ...(startAllowedTools ? { allowedTools: startAllowedTools } : {}),
+        ...(effectiveInstanceId ? { providerInstanceId: effectiveInstanceId } : {}),
+        driver: turnTarget.driver,
+        ...(turnTarget.configDir ? { configDir: turnTarget.configDir } : {}),
+        ...(turnTarget.isolatedEnv ? { isolatedEnv: turnTarget.isolatedEnv } : {}),
+        ...(turnTarget.instance?.command ? { commandOverride: turnTarget.instance.command } : {}),
+        ...(turnTarget.instance?.args && turnTarget.instance.args.length > 0
+          ? { argsOverride: turnTarget.instance.args }
+          : {}),
       });
+      handle.providerInstanceId = effectiveInstanceId;
+      handle.driver = turnTarget.driver;
       const latestAfterStart = ctx.db.getAgent(agent.id);
       if (isAbortedByControl() || !latestAfterStart || latestAfterStart.status === "stopped" || latestAfterStart.status === "paused") {
         const abortMode = latestAfterStart?.status === "paused" ? "pause" : "hard_stop";
@@ -618,30 +695,62 @@ export async function runAgentTurn(
     const spillDir = projectForSpill ? join(projectForSpill.rootPath, "artifacts", "observations") : undefined;
     const history = applyObservationMasking(rawHistory, { keepRecent: 10, spillDir });
 
-    let recalled = "";
-    try {
-      recalled = await ctx.memory.recallForTurn(opts.namespace, userText, 6);
-    } catch {
-      recalled = "";
+    const recallBudgetMs = opts.recallBudgetMs ?? DEFAULT_TURN_RECALL_BUDGET_MS;
+    const teamNamespace = agent.engagementId ? `team:${agent.engagementId}` : null;
+    const [recallResult, teamRecallResult, botRecalled] = await Promise.all([
+      ctx.memory
+        .recallForTurnWithBudget(opts.namespace, userText, 6, undefined, { budgetMs: recallBudgetMs })
+        .catch(() => ({ block: "", timedOut: false, elapsedMs: 0, usedEmbeddings: false, fallbackUsed: false })),
+      teamNamespace && teamNamespace !== opts.namespace
+        ? ctx.memory
+            .recallForTurnWithBudget(teamNamespace, userText, 6, undefined, { budgetMs: recallBudgetMs })
+            .catch(() => ({ block: "", timedOut: false, elapsedMs: 0, usedEmbeddings: false, fallbackUsed: false }))
+        : Promise.resolve({ block: "", timedOut: false, elapsedMs: 0, usedEmbeddings: false, fallbackUsed: false }),
+      agent.profileId
+        ? ctx.botMemoryService.recallForBot(agent.profileId, userText, 6, { budgetMs: recallBudgetMs }).catch(() => "")
+        : Promise.resolve(""),
+    ]);
+    if (recallResult.timedOut) {
+      const recallSpan = ctx.traceService.startSpan({
+        traceId: turnSpan.traceId,
+        parentSpanId: turnSpan.spanId,
+        projectId: effectiveProjectId ?? null,
+        missionId: effectiveMissionId ?? null,
+        taskId: effectiveTaskId ?? null,
+        agentId: agent.id,
+        sessionId: session.id,
+        profileId: agent.profileId ?? null,
+        engagementId: agent.engagementId ?? null,
+        name: "memory.recall",
+        kind: "memory",
+        attributes: {
+          namespace: opts.namespace,
+          skippedByBudget: true,
+          budgetMs: recallBudgetMs,
+          elapsedMs: recallResult.elapsedMs,
+          fallbackUsed: recallResult.fallbackUsed,
+        },
+      });
+      recallSpan.end("ok", { skippedByBudget: true, elapsedMs: recallResult.elapsedMs });
+      process.stderr.write(
+        `[bot-factory] memory recall embedding exceeded ${recallBudgetMs}ms budget (${recallResult.elapsedMs}ms); continuing with fast FTS/cache fallback\n`,
+      );
     }
-    let botRecalled = "";
-    if (agent.profileId) {
-      try {
-        botRecalled = await ctx.botMemoryService.recallForBot(agent.profileId, userText, 6);
-      } catch {
-        botRecalled = "";
-      }
-    }
-    const memoryContext = recalled || ctx.memory.prefetch(opts.namespace);
+    const memoryContext = recallResult.block || ctx.memory.prefetch(opts.namespace);
     const projectSummary = opts.projectId ? ctx.buildConciseProjectSummary(opts.projectId) : "";
     const skillMatch = ctx.skillMatcher.matchForTurn({
       userText,
       taskSpec: activeTask ? `${activeTask.title}\n${activeTask.specMd}` : undefined,
       profileId: agent.profileId ?? undefined,
     });
-    const ephemeralContext = [projectSummary, memoryContext, botRecalled, skillMatch.contextBlock]
+    const teamMemoryContext = teamRecallResult.block || (teamNamespace ? ctx.memory.prefetch(teamNamespace) : "");
+    const ephemeralContext = [projectSummary, memoryContext, teamMemoryContext, botRecalled, skillMatch.contextBlock]
       .filter(Boolean)
       .join("\n\n");
+
+    const turnProfile = agent.profileId ? ctx.db.getBotProfile(agent.profileId) : null;
+    const turnAllowedTools =
+      turnProfile?.allowedTools && turnProfile.allowedTools.length > 0 ? turnProfile.allowedTools : undefined;
 
     let turnTools: ToolDefinition[] | undefined;
     let turnToolExecutor: ToolCallExecutor | undefined;
@@ -652,6 +761,8 @@ export async function runAgentTurn(
         memory: ctx.memory,
         scrubber: ctx.scrubber,
         autonomyLoop: ctx.autonomyLoop,
+        escalationService: ctx.escalationService,
+        mcpServerRegistry: ctx.mcpServerRegistry,
         metaAgentId: ctx.metaAgentId,
         executeCommand: (cmd) => ctx.executeCommand(cmd),
         getQuietStatusProjection: () => ctx.getQuietStatusProjection(),
@@ -669,6 +780,7 @@ export async function runAgentTurn(
           memory: ctx.memory,
           scrubber: ctx.scrubber,
           autonomyLoop: ctx.autonomyLoop,
+          escalationService: ctx.escalationService,
           pmAgent: agent,
           project: pmProject,
           metaAgentId: ctx.metaAgentId,
@@ -679,6 +791,56 @@ export async function runAgentTurn(
         turnTools = teamTools.tools;
         turnToolExecutor = teamTools.onToolCall;
       }
+    } else if (
+      (agent.scope === "peer" || agent.scope === "sidekick" || agent.scope === "verifier") &&
+      agent.projectId
+    ) {
+      const peerProject = ctx.db.getProject(agent.projectId);
+      if (peerProject) {
+        const worktreeRoot =
+          (activeTask?.worktreePath && existsSync(activeTask.worktreePath) ? activeTask.worktreePath : null) ??
+          (agent.worktreePath && existsSync(agent.worktreePath) ? agent.worktreePath : null) ??
+          peerProject.repoPath;
+        const readonlyOnly =
+          agent.scope === "verifier" || (agent.scope === "sidekick" && agent.subagentMode === "readonly");
+        const peerTools = getPeerBotTools({
+          db: ctx.db,
+          scrubber: ctx.scrubber,
+          escalationService: ctx.escalationService,
+          agent,
+          project: peerProject,
+          worktreeRoot,
+          readonlyOnly,
+          allowedTools: turnAllowedTools,
+          executeMcpFallback: (toolName, args) =>
+            handleMcpToolCall(ctx, toolName, { projectId: peerProject.id, agentId: agent.id, args }),
+        });
+        turnTools = peerTools.tools;
+        turnToolExecutor = peerTools.onToolCall;
+      }
+    }
+
+    if (agent.profileId && effectiveRuntimeKind === "native_http") {
+      const extMcpTools = ctx.mcpServerRegistry.getBoundToolDefinitionsForProfile(agent.profileId);
+      if (extMcpTools.length > 0) {
+        const boundProfileId = agent.profileId;
+        const baseExecutor = turnToolExecutor;
+        turnTools = [...(turnTools ?? []), ...extMcpTools];
+        turnToolExecutor = async (call) => {
+          if (isExternalMcpToolName(call.name)) {
+            return await ctx.mcpServerRegistry.invokeBoundToolForProfile(boundProfileId, call.name, call.args);
+          }
+          if (!baseExecutor) {
+            throw new Error(`unknown_tool:${call.name}`);
+          }
+          return await baseExecutor(call);
+        };
+      }
+    }
+
+    if (turnAllowedTools && turnTools && turnToolExecutor) {
+      turnTools = filterToolsByAllowlist(turnTools, turnAllowedTools);
+      turnToolExecutor = wrapExecutorWithAllowlist(turnToolExecutor, turnAllowedTools);
     }
 
     for await (const evt of runtime.sendTurn(handle, {
@@ -715,6 +877,19 @@ export async function runAgentTurn(
           { agentId: agent.id, sessionId: session.id, kind: "thought", text: evt.text },
         );
       } else if (evt.type === "tool_call") {
+        const now = Date.now();
+        let state = toolCallStates.get(evt.toolCallId);
+        if (!state) {
+          state = { startedAt: now, finishedAt: null, durationMs: null, emittedChatStatus: null };
+          toolCallStates.set(evt.toolCallId, state);
+        }
+        const terminal = evt.status === "completed" || evt.status === "failed";
+        if (terminal && state.finishedAt === null) {
+          state.finishedAt = now;
+          state.durationMs = Math.max(0, now - state.startedAt);
+        }
+        const safeTitle = scrubToolCallTitle(evt.title, ctx.scrubber);
+        const safeFilePath = evt.filePath ? ctx.scrubber.scrub(evt.filePath) : undefined;
         const item: TimelineItem = {
           id: newId("msg"),
           agentId: agent.id,
@@ -722,20 +897,44 @@ export async function runAgentTurn(
           seq: 0,
           kind: "tool_call",
           role: "tool",
-          title: evt.title,
-          content: evt.output ?? evt.diffPreview ?? evt.title,
+          title: safeTitle,
+          content: ctx.scrubber.scrub(evt.output ?? evt.diffPreview ?? safeTitle),
           toolCallId: evt.toolCallId,
           toolStatus: evt.status,
           exitCode: evt.exitCode ?? null,
-          filePath: evt.filePath,
-          diffPreview: evt.diffPreview,
-          createdAt: Date.now(),
+          filePath: safeFilePath,
+          diffPreview: evt.diffPreview ? ctx.scrubber.scrub(evt.diffPreview) : undefined,
+          startedAt: state.startedAt,
+          finishedAt: state.finishedAt,
+          durationMs: state.durationMs,
+          createdAt: now,
         };
-        // Strict Anti-Log-Spam invariant: tool_calls are persisted & emitted ONLY on bot timeline, NEVER pushed to chat:meta!
-        if (opts.emitTopic !== "chat:meta") {
-          ctx.db.runAtomicWrite(() => ctx.db.upsertToolCallMessage(item));
-        }
+        ctx.db.runAtomicWrite(() => ctx.db.upsertToolCallMessage(item));
         ctx.core.emitDirectEvent(botTimelineTopic, "timeline.item", item);
+        if (opts.emitTopic === "chat:meta") {
+          // Main-chat clients get one filtered update per tool state transition. Raw
+          // output and diff bodies stay in the persisted bot timeline only.
+          if (state.emittedChatStatus !== evt.status) {
+            state.emittedChatStatus = evt.status;
+            const payload = {
+              id: item.id,
+              agentId: agent.id,
+              sessionId: session.id,
+              kind: "tool_call",
+              role: "tool",
+              title: safeTitle,
+              toolCallId: evt.toolCallId,
+              toolStatus: evt.status,
+              exitCode: evt.exitCode ?? null,
+              filePath: safeFilePath,
+              startedAt: state.startedAt,
+              finishedAt: state.finishedAt,
+              durationMs: state.durationMs,
+              createdAt: now,
+            } satisfies ChatToolCallEvent;
+            ctx.core.emitDirectEvent("chat:meta", "chat.tool_call", payload);
+          }
+        }
       } else if (evt.type === "tool_result") {
         // Strict Anti-Log-Spam invariant: tool_results stay on bot timeline, NEVER pushed to chat:meta!
         ctx.core.emitDirectEvent(botTimelineTopic, "tool.result", {
@@ -768,9 +967,9 @@ export async function runAgentTurn(
         turnTokensOut += evt.tokenOut;
         ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, evt.tokenIn, evt.tokenOut));
         const usageRes = ctx.costLedgerService.recordTurnUsage({
-          provider: agent.provider,
-          model: agent.model,
-          runtimeKind: agent.runtimeType,
+          provider: effectiveProvider,
+          model: effectiveModel,
+          runtimeKind: effectiveRuntimeKind,
           projectId: effectiveProjectId ?? null,
           missionId: effectiveMissionId ?? null,
           taskId: effectiveTaskId ?? null,
@@ -903,9 +1102,9 @@ export async function runAgentTurn(
       ctx.db.runAtomicWrite(() => ctx.db.addSessionTokenUsage(session.id, estIn, estOut));
       if (estIn > 0 || estOut > 0) {
         const estUsage = ctx.costLedgerService.recordTurnUsage({
-          provider: agent.provider,
-          model: agent.model,
-          runtimeKind: agent.runtimeType,
+          provider: effectiveProvider,
+          model: effectiveModel,
+          runtimeKind: effectiveRuntimeKind,
           projectId: effectiveProjectId ?? null,
           missionId: effectiveMissionId ?? null,
           taskId: effectiveTaskId ?? null,
@@ -935,6 +1134,8 @@ export async function runAgentTurn(
           }
         : null;
 
+    const turnFinishedAt = now;
+    const turnDurationMs = Math.max(0, turnFinishedAt - turnStartedAt);
     const assistantItem: TimelineItem = {
       id: newId("msg"),
       agentId: agent.id,
@@ -943,6 +1144,9 @@ export async function runAgentTurn(
       kind: "message",
       role: "assistant",
       content: finalText || "(no output)",
+      startedAt: turnStartedAt,
+      finishedAt: turnFinishedAt,
+      durationMs: turnDurationMs,
       createdAt: now,
     };
 
@@ -966,7 +1170,18 @@ export async function runAgentTurn(
       opts.emitTopic === "chat:meta" ? "chat.message" : "timeline.item",
       assistantItem,
     );
-    ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+    if (opts.emitTopic === "chat:meta") {
+      const turnCompletion = {
+        agentId: agent.id,
+        sessionId: session.id,
+        messageId: assistantItem.id,
+        startedAt: turnStartedAt,
+        finishedAt: turnFinishedAt,
+        durationMs: turnDurationMs,
+      } satisfies ChatTurnCompletionEvent;
+      ctx.core.emitDirectEvent("chat:meta", "chat.turn_completed", turnCompletion);
+    }
+    ctx.core.emitEphemeralEvent("global:status", "status.updated", ctx.db.getQuietStatusCounts());
 
     if (opts.emitTopic === "chat:meta") {
       try {

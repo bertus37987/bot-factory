@@ -6,7 +6,28 @@ import {
   type TaskRecord,
 } from "@bot-factory/shared";
 import type { VisualQaEvidence, VisualQaRunnerHook } from "../phase3/verifier";
+import { resolveProjectPm } from "./agentTools";
 import type { EngineOperations } from "./engineContext";
+
+function inferDebateEngagementId(ctx: EngineOperations, debate: DebateRecord): string | null {
+  if (debate.taskId) {
+    const t = ctx.db.getTask(debate.taskId);
+    if (t?.engagementId) return t.engagementId;
+  }
+  const participantEngs = new Set<string>();
+  for (const aid of debate.participantAgentIds) {
+    const a = ctx.db.getAgent(aid);
+    if (a?.engagementId) participantEngs.add(a.engagementId);
+  }
+  if (participantEngs.size === 1) {
+    return [...participantEngs][0] ?? null;
+  }
+  for (const aid of debate.participantAgentIds) {
+    const a = ctx.db.getAgent(aid);
+    if (a?.engagementId) return a.engagementId;
+  }
+  return null;
+}
 
 
 export function handleTaskVerify(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "task.verify" }>) {
@@ -164,7 +185,8 @@ export function handleDebatePost(ctx: EngineOperations, cmd: Extract<RpcCommand,
     const participantCount = Math.max(1, debate.participantAgentIds.length);
     const nextRound = Math.ceil((existingMessages.length + 1) / participantCount);
     const hitCap = existingMessages.length + 1 >= debate.maxRounds * participantCount;
-    const pm = hitCap ? ctx.db.listAgents(debate.projectId).find((a) => a.scope === "project") ?? null : null;
+    const inferredEngagementId = hitCap ? inferDebateEngagementId(ctx, debate) : null;
+    const pm = hitCap ? resolveProjectPm(ctx.db, debate.projectId, inferredEngagementId) : null;
 
     const msg: DebateMessageRecord = {
       id: newId("dmsg"),
@@ -212,7 +234,9 @@ export async function executeDebatePmEscalation(ctx: EngineOperations, projectId
     const project = ctx.db.getProject(projectId);
     const debate = ctx.db.getDebate(debateId);
     if (!project || !debate) return;
-    const pm = ctx.db.listAgents(project.id).find((a) => a.scope === "project");
+    const pm =
+      (debate.escalatedToAgentId ? ctx.db.getAgent(debate.escalatedToAgentId) : null) ??
+      resolveProjectPm(ctx.db, project.id, inferDebateEngagementId(ctx, debate));
     if (!pm) return;
     const msgs = ctx.db.listDebateMessages(debate.id);
     const summaryLines = msgs.map((m) => `- Round ${m.roundNum} (${m.agentId}): ${m.position}`).join("\n");

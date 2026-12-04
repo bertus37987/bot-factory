@@ -183,10 +183,10 @@ export function BotSpawnModal({
                 id="bot-spawn-modal-title"
                 style={{ margin: 0, fontSize: "var(--text-base)", fontWeight: 600, color: "var(--ink-primary)" }}
               >
-                Spawn Project Bot
+                Projekt-Bot starten
               </h2>
               <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
-                {project ? `${project.name} · ${previewMeta.jobTitle}` : "No active project"}
+                {project ? `${project.name} · ${previewMeta.jobTitle}` : "Kein aktives Projekt"}
               </div>
             </div>
           </div>
@@ -195,7 +195,7 @@ export function BotSpawnModal({
             className="btn xs ghost"
             onClick={onClose}
             disabled={busy}
-            aria-label="Close modal"
+            aria-label="Dialog schließen"
           >
             <X size={14} strokeWidth={1.6} />
           </button>

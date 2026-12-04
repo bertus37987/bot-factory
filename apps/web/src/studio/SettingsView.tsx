@@ -1,30 +1,53 @@
 import type {
   HubConfig,
+  McpServerConfigRecord,
   ProjectRecord,
   ProviderConfig,
+  ProviderInstanceConfig,
   RouteTarget,
 } from "@bot-factory/shared";
 import {
   CheckCircle2,
   Cpu,
   KeyRound,
+  Layers,
+  Moon,
+  Plug,
   Plus,
   RefreshCw,
   Route,
   Server,
   Shield,
   Sliders,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
-import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
+import { lazy, Suspense, useEffect, useMemo, useState, type JSX } from "react";
+import type { ThemeMode } from "../appUtils";
+
+const LazyProviderInstancesPanel = lazy(() =>
+  import("./ProviderInstancesPanel").then((m) => ({ default: m.ProviderInstancesPanel })),
+);
+const LazyMcpPluginsPanel = lazy(() =>
+  import("./McpPluginsPanel").then((m) => ({ default: m.McpPluginsPanel })),
+);
+import type {
+  McpServerTestResponse,
+  McpServerUpsertInput,
+  ProviderInstanceTestResponse,
+  ProviderInstanceUpsertInput,
+  ProviderSummary,
+  RpcCommandInput,
+} from "../client/useBotFactory";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import { ModalDialog } from "../components/ModalDialog";
 
 export interface SettingsViewProps {
   open: boolean;
   onClose: () => void;
+  theme: ThemeMode;
+  onChangeTheme: (theme: ThemeMode) => void;
   config: HubConfig | null;
   projects: ProjectRecord[];
   activeProject: ProjectRecord | null;
@@ -35,9 +58,20 @@ export interface SettingsViewProps {
   onDeleteSecret: (key: string) => Promise<void>;
   onTestProvider: (provider: string) => Promise<{ ok: boolean; detail: string }>;
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
+  // Wave 6 wired BYOS Provider Instances & MCP Plugins (for Wave 7B UI integration)
+  providerInstances?: ProviderInstanceConfig[];
+  mcpServers?: McpServerConfigRecord[];
+  onRefreshProviderInstances?: () => Promise<ProviderInstanceConfig[]>;
+  onUpsertProviderInstance?: (input: ProviderInstanceUpsertInput) => Promise<{ instance: ProviderInstanceConfig }>;
+  onDeleteProviderInstance?: (id: string) => Promise<{ id: string; deleted: boolean }>;
+  onTestProviderInstance?: (id: string) => Promise<ProviderInstanceTestResponse>;
+  onRefreshMcpServers?: () => Promise<McpServerConfigRecord[]>;
+  onUpsertMcpServer?: (input: McpServerUpsertInput) => Promise<{ server: McpServerConfigRecord }>;
+  onDeleteMcpServer?: (id: string) => Promise<{ id: string; deleted: boolean }>;
+  onTestMcpServer?: (id: string) => Promise<McpServerTestResponse>;
 }
 
-type SettingsTab = "providers" | "secrets" | "routing" | "guardrails";
+type SettingsTab = "providers" | "instances" | "mcp" | "secrets" | "routing" | "guardrails";
 
 const STANDARD_INTENTS = [
   "meta_orchestrator",
@@ -56,6 +90,8 @@ const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 export function SettingsView({
   open,
   onClose,
+  theme,
+  onChangeTheme,
   config,
   projects,
   activeProject,
@@ -66,6 +102,16 @@ export function SettingsView({
   onDeleteSecret,
   onTestProvider,
   onSendCommand,
+  providerInstances = [],
+  mcpServers = [],
+  onRefreshProviderInstances,
+  onUpsertProviderInstance,
+  onDeleteProviderInstance,
+  onTestProviderInstance,
+  onRefreshMcpServers,
+  onUpsertMcpServer,
+  onDeleteMcpServer,
+  onTestMcpServer,
 }: SettingsViewProps): JSX.Element | null {
   const [tab, setTab] = useState<SettingsTab>("providers");
   const [busy, setBusy] = useState(false);
@@ -116,10 +162,16 @@ export function SettingsView({
     setErrorMsg(null);
     setStatusMsg(null);
     setConfirmDeleteKey(null);
-    void onRefresh().catch((err) => {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+    void Promise.allSettled([
+      onRefresh(),
+      ...(onRefreshProviderInstances ? [onRefreshProviderInstances()] : []),
+      ...(onRefreshMcpServers ? [onRefreshMcpServers()] : []),
+    ]).then(([cfgRes]) => {
+      if (cfgRes?.status === "rejected") {
+        setErrorMsg(cfgRes.reason instanceof Error ? cfgRes.reason.message : String(cfgRes.reason));
+      }
     });
-  }, [open, onRefresh]);
+  }, [open, onRefresh, onRefreshProviderInstances, onRefreshMcpServers]);
 
   const requestClose = () => {
     if (!busy) onClose();
@@ -233,7 +285,7 @@ export function SettingsView({
     const id = newProvId.trim();
     const modelId = newProvModelId.trim();
     if (!id || !modelId) {
-      setErrorMsg("Provider ID and initial Model ID are required.");
+      setErrorMsg("Anbieter-ID und Start-Modell-ID sind erforderlich.");
       return;
     }
     const providerEntry: Record<string, unknown> = {
@@ -269,7 +321,7 @@ export function SettingsView({
       setNewProvModelId("");
       setNewProvCommand("");
       setNewProvApiKeyEnv("");
-    }, `Provider "${id}" saved and hot-reloaded.`);
+    }, `Anbieter "${id}" gespeichert und aktiv.`);
   };
 
   const handleApplyPatch = async () => {
@@ -280,7 +332,7 @@ export function SettingsView({
       await onSendCommand({ type: "config.update", patchJson: raw });
       await onRefresh();
       setPatchJson("");
-    }, "Configuration patch applied and hot-reloaded.");
+    }, "Konfigurations-Patch angewendet und aktiv.");
   };
 
   const handleSaveGuardrails = async () => {
@@ -299,7 +351,7 @@ export function SettingsView({
         }),
       });
       await onRefresh();
-    }, "Guardrails and verification policy updated.");
+    }, "Leitplanken und Prüfregeln aktualisiert.");
   };
 
   return (
@@ -328,10 +380,10 @@ export function SettingsView({
                 id="settings-modal-title"
                 style={{ margin: 0, fontSize: "var(--text-base)", fontWeight: 600, color: "var(--ink-primary)" }}
               >
-                Studio Settings &amp; Open BYOS
+                Einstellungen &amp; Anbieter
               </h2>
               <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
-                Providers, write-only secrets, project routing overrides, and safety guardrails
+                Anbieter, API-Schlüssel, Projekt-Routing und Schutz-Leitplanken
               </div>
             </div>
           </div>
@@ -341,37 +393,31 @@ export function SettingsView({
               type="button"
               className="btn xs"
               disabled={busy}
-              onClick={() => void runSafe(() => onRefresh(), "Configuration refreshed.")}
-              title="Reload live config and secret presence"
+              onClick={() =>
+                void runSafe(async () => {
+                  await onRefresh();
+                  if (onRefreshProviderInstances) await onRefreshProviderInstances();
+                  if (onRefreshMcpServers) await onRefreshMcpServers();
+                }, "Konfiguration aktualisiert.")
+              }
+              title="Aktive Konfiguration und Schlüsselstatus neu laden"
             >
               <RefreshCw size={12} strokeWidth={1.6} />
-              <span>Refresh</span>
+              <span>Aktualisieren</span>
             </button>
             <button
               type="button"
               className="btn xs ghost"
               onClick={requestClose}
               disabled={busy}
-              aria-label="Close settings"
+              aria-label="Einstellungen schließen"
             >
               <X size={14} strokeWidth={1.6} />
             </button>
           </div>
         </div>
 
-        <div
-          className="settings-tabs-bar"
-          style={{
-            padding: "9px 16px",
-            borderBottom: "var(--hairline)",
-            background: "var(--bg-canvas)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            flexWrap: "wrap",
-          }}
-        >
+        <div className="settings-tabs-bar">
           <div className="subview-tabs">
             <button
               type="button"
@@ -379,7 +425,25 @@ export function SettingsView({
               onClick={() => setTab("providers")}
             >
               <Server size={12} strokeWidth={1.6} />
-              <span>Providers ({providerList.length})</span>
+              <span>Anbieter ({providerList.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "instances" ? "active" : ""}`}
+              onClick={() => setTab("instances")}
+              data-testid="settings-tab-instances"
+            >
+              <Layers size={12} strokeWidth={1.6} />
+              <span>Provider-Instanzen ({providerInstances.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "mcp" ? "active" : ""}`}
+              onClick={() => setTab("mcp")}
+              data-testid="settings-tab-mcp"
+            >
+              <Plug size={12} strokeWidth={1.6} />
+              <span>MCP-Plugins ({mcpServers.length})</span>
             </button>
             <button
               type="button"
@@ -387,7 +451,7 @@ export function SettingsView({
               onClick={() => setTab("secrets")}
             >
               <KeyRound size={12} strokeWidth={1.6} />
-              <span>API Keys ({allSecretEntries.filter((s) => s.present).length}/{allSecretEntries.length})</span>
+              <span>API-Schlüssel ({allSecretEntries.filter((s) => s.present).length}/{allSecretEntries.length})</span>
             </button>
             <button
               type="button"
@@ -395,7 +459,7 @@ export function SettingsView({
               onClick={() => setTab("routing")}
             >
               <Route size={12} strokeWidth={1.6} />
-              <span>Project Routing &amp; Checks</span>
+              <span>Routing &amp; Prüfungen</span>
             </button>
             <button
               type="button"
@@ -403,15 +467,39 @@ export function SettingsView({
               onClick={() => setTab("guardrails")}
             >
               <Shield size={12} strokeWidth={1.6} />
-              <span>Guardrails</span>
+              <span>Leitplanken</span>
             </button>
           </div>
 
-          {config && (
-            <span className="mono-tag">
-              {config.hub.host}:{config.hub.port} · {config.routing.policy}
-            </span>
-          )}
+          <div className="settings-tabs-meta" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div className="subview-tabs">
+              <button
+                type="button"
+                className={`subview-tab ${theme === "vanta" ? "active" : ""}`}
+                aria-pressed={theme === "vanta"}
+                onClick={() => onChangeTheme("vanta")}
+                title="Dunkles Erscheinungsbild"
+              >
+                <Moon size={12} strokeWidth={1.6} />
+                <span>Dunkel</span>
+              </button>
+              <button
+                type="button"
+                className={`subview-tab ${theme === "light" ? "active" : ""}`}
+                aria-pressed={theme === "light"}
+                onClick={() => onChangeTheme("light")}
+                title="Helles Erscheinungsbild"
+              >
+                <Sun size={12} strokeWidth={1.6} />
+                <span>Hell</span>
+              </button>
+            </div>
+            {config && (
+              <span className="mono-tag">
+                {config.hub.host}:{config.hub.port} · {config.routing.policy}
+              </span>
+            )}
+          </div>
         </div>
 
         <div
@@ -430,7 +518,7 @@ export function SettingsView({
             <div className="inline-error" role="alert">
               <span>{errorMsg}</span>
               <button type="button" className="btn xs ghost" onClick={() => setErrorMsg(null)}>
-                Dismiss
+                Schließen
               </button>
             </div>
           )}
@@ -447,11 +535,37 @@ export function SettingsView({
             </div>
           )}
 
+          {tab === "instances" && (
+            <Suspense fallback={<div className="task-card">Lade Provider-Instanzen…</div>}>
+              <LazyProviderInstancesPanel
+                instances={providerInstances}
+                busy={busy}
+                onRunSafe={runSafe}
+                onUpsertInstance={onUpsertProviderInstance}
+                onDeleteInstance={onDeleteProviderInstance}
+                onTestInstance={onTestProviderInstance}
+              />
+            </Suspense>
+          )}
+
+          {tab === "mcp" && (
+            <Suspense fallback={<div className="task-card">Lade MCP-Plugins…</div>}>
+              <LazyMcpPluginsPanel
+                servers={mcpServers}
+                busy={busy}
+                onRunSafe={runSafe}
+                onUpsertServer={onUpsertMcpServer}
+                onDeleteServer={onDeleteMcpServer}
+                onTestServer={onTestMcpServer}
+              />
+            </Suspense>
+          )}
+
           {tab === "providers" && (
             <div className="settings-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                 <div className="section-eyebrow" style={{ padding: 0 }}>
-                  Configured BYOS Runtimes &amp; Models
+                  Konfigurierte BYOS-Laufzeiten &amp; Modelle
                 </div>
                 <button
                   type="button"
@@ -460,25 +574,27 @@ export function SettingsView({
                   onClick={() => setShowAddProvider((v) => !v)}
                 >
                   <Plus size={12} strokeWidth={1.6} />
-                  <span>{showAddProvider ? "Hide Form" : "Add / Update Provider"}</span>
+                  <span>{showAddProvider ? "Formular ausblenden" : "Anbieter hinzufügen"}</span>
                 </button>
               </div>
 
               {showAddProvider && (
                 <div className="task-card" style={{ background: "var(--bg-surface)", gap: 10 }}>
                   <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
-                    Add or Patch Provider
+                    Anbieter hinzufügen oder aktualisieren
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
                     <input
                       className="field-input"
-                      placeholder="Provider ID (e.g. openai-custom)"
+                      aria-label="Anbieter-ID"
+                      placeholder="Anbieter-ID (z. B. openai-custom)"
                       value={newProvId}
                       disabled={busy}
                       onChange={(e) => setNewProvId(e.target.value)}
                     />
                     <select
                       className="field-input"
+                      aria-label="Laufzeitumgebung"
                       value={newProvRuntime}
                       disabled={busy}
                       onChange={(e) =>
@@ -491,7 +607,8 @@ export function SettingsView({
                     </select>
                     <input
                       className="field-input"
-                      placeholder="Initial Model ID (e.g. gpt-5)"
+                      aria-label="Start-Modell-ID"
+                      placeholder="Start-Modell-ID (z. B. gpt-5)"
                       value={newProvModelId}
                       disabled={busy}
                       onChange={(e) => setNewProvModelId(e.target.value)}
@@ -502,6 +619,7 @@ export function SettingsView({
                     <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.3fr 0.8fr", gap: 8 }}>
                       <select
                         className="field-input"
+                        aria-label="Protokoll"
                         value={newProvProtocol}
                         disabled={busy}
                         onChange={(e) =>
@@ -516,6 +634,7 @@ export function SettingsView({
                       </select>
                       <input
                         className="field-input"
+                        aria-label="Basis-URL"
                         placeholder="https://api.example.com/v1"
                         value={newProvBaseUrl}
                         disabled={busy}
@@ -523,8 +642,9 @@ export function SettingsView({
                       />
                       <input
                         className="field-input"
+                        aria-label="ENV-Schlüsselname"
                         style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}
-                        placeholder="ENV key name (optional)"
+                        placeholder="ENV-Schlüssel (optional)"
                         value={newProvApiKeyEnv}
                         disabled={busy}
                         onChange={(e) => setNewProvApiKeyEnv(e.target.value.toUpperCase())}
@@ -534,7 +654,8 @@ export function SettingsView({
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                       <input
                         className="field-input"
-                        placeholder="CLI executable (e.g. claude or devin)"
+                        aria-label="CLI-Programm"
+                        placeholder="CLI-Befehl (z. B. claude oder devin)"
                         value={newProvCommand}
                         disabled={busy}
                         onChange={(e) => setNewProvCommand(e.target.value)}
@@ -542,6 +663,7 @@ export function SettingsView({
                       {newProvRuntime === "cli_stream" && (
                         <select
                           className="field-input"
+                          aria-label="CLI-Adapter"
                           value={newProvAdapter}
                           disabled={busy}
                           onChange={(e) => setNewProvAdapter(e.target.value as "claude" | "codex")}
@@ -555,10 +677,10 @@ export function SettingsView({
 
                   <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
                     <button type="button" className="btn xs" onClick={() => setShowAddProvider(false)} disabled={busy}>
-                      Cancel
+                      Abbrechen
                     </button>
                     <button type="button" className="btn xs primary" onClick={() => void handleAddProvider()} disabled={busy}>
-                      Save Provider
+                      Anbieter speichern
                     </button>
                   </div>
                 </div>
@@ -573,10 +695,10 @@ export function SettingsView({
                   const isTesting = testingProvider === prov.name;
                   return (
                     <div key={prov.name} className="task-card" style={{ gap: 7 }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                          <Cpu size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
-                          <span style={{ fontWeight: 600, fontSize: "var(--text-sm)", color: "var(--ink-primary)" }}>
+                      <div className="settings-provider-head">
+                        <div className="settings-provider-id">
+                          <Cpu size={14} strokeWidth={1.6} color="var(--ink-secondary)" style={{ flexShrink: 0 }} />
+                          <span className="settings-provider-name">
                             {prov.name}
                           </span>
                           <span className="mono-tag">{prov.runtime}</span>
@@ -584,10 +706,13 @@ export function SettingsView({
                           {prov.cfg?.adapter && <span className="mono-tag">{prov.cfg.adapter}</span>}
                         </div>
 
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <div className="settings-provider-actions">
                           {prov.cfg?.apiKeyEnv && (
-                            <span className={`pill ${secretStatus?.present ? "success" : "warning"}`}>
-                              {prov.cfg.apiKeyEnv}: {secretStatus?.present ? "Configured" : "Missing"}
+                            <span
+                              className={`pill ${secretStatus?.present ? "success" : "warning"}`}
+                              style={{ whiteSpace: "nowrap" }}
+                            >
+                              {prov.cfg.apiKeyEnv}: {secretStatus?.present ? "Konfiguriert" : "Fehlt"}
                             </span>
                           )}
                           <button
@@ -599,10 +724,10 @@ export function SettingsView({
                             {isTesting ? (
                               <>
                                 <BotThinkingOrb activity="connecting" size={20} shell={false} />
-                                <span>Testing…</span>
+                                <span>Prüfe…</span>
                               </>
                             ) : (
-                              <span>Test Connection</span>
+                              <span>Verbindung testen</span>
                             )}
                           </button>
                         </div>
@@ -610,7 +735,7 @@ export function SettingsView({
 
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
                         {prov.cfg?.baseUrl ??
-                          (prov.cfg?.command ? `${prov.cfg.command} ${(prov.cfg.args ?? []).join(" ")}` : "Configured")}
+                          (prov.cfg?.command ? `${prov.cfg.command} ${(prov.cfg.args ?? []).join(" ")}` : "Konfiguriert")}
                       </div>
 
                       <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
@@ -631,7 +756,7 @@ export function SettingsView({
                             lineHeight: 1.4,
                           }}
                         >
-                          {testResult.ok ? "OK" : "Failed"} · {testResult.detail}
+                          {testResult.ok ? "OK" : "Fehler"} · {testResult.detail}
                         </div>
                       )}
                     </div>
@@ -641,10 +766,11 @@ export function SettingsView({
 
               <div className="task-card" style={{ gap: 8 }}>
                 <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
-                  Advanced Config JSON Patch (<code>config.update</code>)
+                  Erweiterter Konfigurations-Patch (<code>config.update</code>)
                 </div>
                 <textarea
                   className="field-textarea mono"
+                  aria-label="JSON-Patch für Konfiguration"
                   rows={4}
                   placeholder='{"routing":{"policy":"task_adaptive"}}'
                   value={patchJson}
@@ -653,7 +779,7 @@ export function SettingsView({
                 />
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <span style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
-                    Plaintext secrets and immutable <code>hub.*</code> paths are rejected by the daemon.
+                    Klartext-Secrets und geschützte <code>hub.*</code>-Pfade werden vom Daemon abgelehnt.
                   </span>
                   <button
                     type="button"
@@ -661,7 +787,7 @@ export function SettingsView({
                     disabled={busy || !patchJson.trim()}
                     onClick={() => void handleApplyPatch()}
                   >
-                    Apply Config Patch
+                    Konfiguration anwenden
                   </button>
                 </div>
               </div>
@@ -681,8 +807,8 @@ export function SettingsView({
                   lineHeight: 1.45,
                 }}
               >
-                API keys are <b>write-only</b>. Existing secret values stored in <code>secrets.env</code> or
-                environment variables are never transmitted back to the browser.
+                API-Schlüssel sind <b>nur schreibbar (write-only)</b>. Vorhandene Werte aus <code>secrets.env</code>{" "}
+                oder Umgebungsvariablen werden niemals zurück in den Browser übertragen.
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -696,7 +822,7 @@ export function SettingsView({
                             {entry.key}
                           </span>
                           <span className={`pill ${entry.present ? "success" : "warning"}`}>
-                            {entry.present ? "Configured" : "Missing"}
+                            {entry.present ? "Konfiguriert" : "Fehlt"}
                           </span>
                           {entry.present && entry.source !== "none" && (
                             <span className="mono-tag">{entry.source}</span>
@@ -714,11 +840,11 @@ export function SettingsView({
                                     await onDeleteSecret(entry.key);
                                     setConfirmDeleteKey(null);
                                     await onRefresh();
-                                  }, `Removed ${entry.key} from secrets.env.`)
+                                  }, `${entry.key} aus secrets.env entfernt.`)
                                 }
                               >
                                 <Trash2 size={11} strokeWidth={1.6} />
-                                <span>Confirm Delete</span>
+                                <span>Löschen bestätigen</span>
                               </button>
                               <button
                                 type="button"
@@ -726,7 +852,7 @@ export function SettingsView({
                                 disabled={busy}
                                 onClick={() => setConfirmDeleteKey(null)}
                               >
-                                Cancel
+                                Abbrechen
                               </button>
                             </div>
                           ) : (
@@ -737,7 +863,7 @@ export function SettingsView({
                               onClick={() => setConfirmDeleteKey(entry.key)}
                             >
                               <Trash2 size={11} strokeWidth={1.6} />
-                              <span>Delete</span>
+                              <span>Löschen</span>
                             </button>
                           ))}
                       </div>
@@ -747,7 +873,8 @@ export function SettingsView({
                           type="password"
                           autoComplete="new-password"
                           className="field-input"
-                          placeholder={`Enter new value for ${entry.key} (write-only)`}
+                          aria-label={`Neuer Wert für ${entry.key}`}
+                          placeholder={`Neuen Wert für ${entry.key} eingeben (write-only)`}
                           value={draft}
                           disabled={busy}
                           onChange={(e) => setSecretInputs((prev) => ({ ...prev, [entry.key]: e.target.value }))}
@@ -761,10 +888,10 @@ export function SettingsView({
                               await onSaveSecret(entry.key, draft.trim());
                               setSecretInputs((prev) => ({ ...prev, [entry.key]: "" }));
                               await onRefresh();
-                            }, `Saved ${entry.key}.`)
+                            }, `${entry.key} gespeichert.`)
                           }
                         >
-                          Save Key
+                          Schlüssel speichern
                         </button>
                       </div>
                     </div>
@@ -774,14 +901,14 @@ export function SettingsView({
 
               <div className="task-card" style={{ gap: 8 }}>
                 <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
-                  Add Custom Secret Key
+                  Eigenen API-Schlüssel hinzufügen
                 </div>
                 <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)", lineHeight: 1.45 }}>
-                  Uppercase letters, digits, and underscores — e.g. <code>MY_PROVIDER_API_KEY</code>
+                  Großbuchstaben, Ziffern und Unterstriche — z. B. <code>MY_PROVIDER_API_KEY</code>
                 </div>
                 {customSecretKey.trim() && !SECRET_KEY_RE.test(customSecretKey.trim()) && (
                   <div role="alert" style={{ fontSize: "var(--text-2xs)", color: "var(--status-danger-ink)" }}>
-                    Invalid key format — use uppercase letters, digits, and underscores, starting with a letter (2–64 chars).
+                    Ungültiges Schlüsselformat — bitte mit Buchstabe beginnen, nur Großbuchstaben/Ziffern/Unterstriche (2–64 Zeichen).
                   </div>
                 )}
                 <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.4fr auto", gap: 6 }}>
@@ -789,7 +916,7 @@ export function SettingsView({
                     className="field-input"
                     style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}
                     placeholder="CUSTOM_API_KEY"
-                    aria-label="Custom secret key name"
+                    aria-label="Name des benutzerdefinierten Schlüssels"
                     aria-invalid={customSecretKey.trim() ? !SECRET_KEY_RE.test(customSecretKey.trim()) : undefined}
                     value={customSecretKey}
                     disabled={busy}
@@ -799,7 +926,8 @@ export function SettingsView({
                     type="password"
                     autoComplete="new-password"
                     className="field-input"
-                    placeholder="Secret value (write-only)"
+                    aria-label="Geheimer Schlüsselwert"
+                    placeholder="Geheimer Wert (write-only)"
                     value={customSecretValue}
                     disabled={busy}
                     onChange={(e) => setCustomSecretValue(e.target.value)}
@@ -817,10 +945,10 @@ export function SettingsView({
                         setCustomSecretKey("");
                         setCustomSecretValue("");
                         await onRefresh();
-                      }, "Secret key saved.")
+                      }, "Schlüssel gespeichert.")
                     }
                   >
-                    Save
+                    Speichern
                   </button>
                 </div>
               </div>
@@ -831,14 +959,14 @@ export function SettingsView({
             <div className="settings-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {projects.length === 0 ? (
                 <div className="task-card" style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
-                  Create a project first to configure per-project routing overrides and inspect verification checks.
+                  Lege zuerst ein Projekt an, um Routing-Overrides und Prüfkommandos einzurichten.
                 </div>
               ) : (
                 <>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
                     <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-secondary)" }}>
-                        Project:
+                        Projekt:
                       </span>
                       <select
                         className="field-input"
@@ -856,7 +984,7 @@ export function SettingsView({
 
                     {targetProject && (
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span className="mono-tag">status: {targetProject.status}</span>
+                        <span className="mono-tag">Status: {targetProject.status}</span>
                         {targetProject.status !== "archived" ? (
                           <button
                             type="button"
@@ -869,10 +997,10 @@ export function SettingsView({
                                   projectId: targetProject.id,
                                   status: "archived",
                                 });
-                              }, `Archived project "${targetProject.name}".`)
+                              }, `Projekt "${targetProject.name}" archiviert.`)
                             }
                           >
-                            Archive Project
+                            Projekt archivieren
                           </button>
                         ) : (
                           <button
@@ -886,10 +1014,10 @@ export function SettingsView({
                                   projectId: targetProject.id,
                                   status: "active",
                                 });
-                              }, `Reactivated project "${targetProject.name}".`)
+                              }, `Projekt "${targetProject.name}" reaktiviert.`)
                             }
                           >
-                            Restore Active
+                            Reaktivieren
                           </button>
                         )}
                       </div>
@@ -899,7 +1027,7 @@ export function SettingsView({
                   {targetProject && (
                     <>
                       <div className="section-eyebrow" style={{ padding: 0 }}>
-                        Per-Intent Routing Overrides (<code>routing.set_override</code>)
+                        Routing-Overrides je Intent (<code>routing.set_override</code>)
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         {intentNames.map((intent) => {
@@ -936,14 +1064,15 @@ export function SettingsView({
                                 >
                                   {intent}
                                 </div>
-                                <div style={{ fontSize: "11px", color: "var(--ink-muted)" }}>
-                                  Default:{" "}
+                                <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                                  Standard:{" "}
                                   {defaultTarget ? `${defaultTarget.provider}/${defaultTarget.model}` : "auto"}
                                 </div>
                               </div>
 
                               <select
                                 className="field-input"
+                                aria-label={`Anbieter für ${intent}`}
                                 value={selectedProv}
                                 disabled={busy}
                                 onChange={(e) => {
@@ -965,6 +1094,7 @@ export function SettingsView({
 
                               <select
                                 className="field-input"
+                                aria-label={`Modell für ${intent}`}
                                 value={selectedModel}
                                 disabled={busy || provModels.length === 0}
                                 onChange={(e) => {
@@ -994,10 +1124,10 @@ export function SettingsView({
                                         intent,
                                         target: { provider: selectedProv, model: selectedModel },
                                       });
-                                    }, `Updated routing override for "${intent}".`)
+                                    }, `Routing für "${intent}" gespeichert.`)
                                   }
                                 >
-                                  Set
+                                  Übernehmen
                                 </button>
                                 {savedOverride && (
                                   <button
@@ -1013,10 +1143,10 @@ export function SettingsView({
                                           target: null,
                                         });
                                         setDraftOverrides((prev) => ({ ...prev, [intent]: null }));
-                                      }, `Cleared routing override for "${intent}".`)
+                                      }, `Routing für "${intent}" zurückgesetzt.`)
                                     }
                                   >
-                                    Clear
+                                    Zurücksetzen
                                   </button>
                                 )}
                               </div>
@@ -1026,13 +1156,13 @@ export function SettingsView({
                       </div>
 
                       <div className="section-eyebrow" style={{ padding: "4px 0 0" }}>
-                        Project Verification Checks
+                        Projekt-Prüfbefehle
                       </div>
                       <div className="task-card" style={{ gap: 6 }}>
                         {(targetProject.verifyChecks ?? []).length === 0 ? (
                           <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
-                            No static verification commands registered on this project. Project verification checks
-                            are configured at project creation or passed ad-hoc when running task verification.
+                            Keine statischen Prüfbefehle hinterlegt. Prüfungen werden beim Erstellen des Projekts
+                            oder direkt beim Ausführen einer Aufgabenprüfung festgelegt.
                           </div>
                         ) : (
                           (targetProject.verifyChecks ?? []).map((vc, idx) => (
@@ -1069,13 +1199,13 @@ export function SettingsView({
             <div className="settings-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="task-card" style={{ gap: 12 }}>
                 <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
-                  Execution &amp; Autonomy Guardrails
+                  Ausführungs- &amp; Autonomie-Leitplanken
                 </div>
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
                   <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Concurrent Bots / Project
+                      Max. parallele Bots / Projekt
                     </span>
                     <input
                       type="number"
@@ -1090,7 +1220,7 @@ export function SettingsView({
 
                   <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Task Auto-Retries (0–5)
+                      Max. Auto-Wiederholungen (0–5)
                     </span>
                     <input
                       type="number"
@@ -1105,7 +1235,7 @@ export function SettingsView({
 
                   <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Subagents / Bot (1–6)
+                      Max. Subagents / Bot (1–6)
                     </span>
                     <input
                       type="number"
@@ -1122,7 +1252,7 @@ export function SettingsView({
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                   <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Debate Rounds (1–10)
+                      Max. Debattenrunden (1–10)
                     </span>
                     <input
                       type="number"
@@ -1137,7 +1267,7 @@ export function SettingsView({
 
                   <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Annotation Fix Retries (1–5)
+                      Max. Korrekturläufe (1–5)
                     </span>
                     <input
                       type="number"
@@ -1171,23 +1301,23 @@ export function SettingsView({
                     style={{ accentColor: "var(--accent-orange)" }}
                   />
                   <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
-                    Enforce cross-family independent verification (exclude task author provider)
+                    Unabhängige Cross-Family-Prüfung erzwingen (Autor-Anbieter ausschließen)
                   </span>
                 </label>
 
                 {config && (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <span className="mono-tag">
-                      worktreeBoundary: {String(config.guardrails.acpWorktreeBoundaryEnforced)}
+                      Worktree-Grenze: {String(config.guardrails.acpWorktreeBoundaryEnforced)}
                     </span>
                     <span className="mono-tag">
-                      secretRedaction: {String(config.guardrails.redactSecretsInLogsAndMemory)}
+                      Secret-Schwärzung: {String(config.guardrails.redactSecretsInLogsAndMemory)}
                     </span>
                     <span className="mono-tag">
-                      selfModStaging: {String(config.guardrails.selfModRequiresStagingAndVerifier)}
+                      Self-Mod-Staging: {String(config.guardrails.selfModRequiresStagingAndVerifier)}
                     </span>
                     <span className="mono-tag">
-                      compactThreshold: {config.guardrails.autoCompactThresholdTokens.toLocaleString()} tok
+                      Komprimierung: {config.guardrails.autoCompactThresholdTokens.toLocaleString()} tok
                     </span>
                   </div>
                 )}
@@ -1199,7 +1329,7 @@ export function SettingsView({
                     disabled={busy || !config}
                     onClick={() => void handleSaveGuardrails()}
                   >
-                    Save Guardrails
+                    Leitplanken speichern
                   </button>
                 </div>
               </div>

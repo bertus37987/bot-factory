@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { MemoryFactRecord, MemoryKind } from "@bot-factory/shared";
 import type { LoadedRuntimeConfig, SecretScrubber } from "../config";
 import type { StateDatabase } from "../db/database";
-import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
+import { DEFAULT_TURN_RECALL_BUDGET_MS, type LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import { atomicWriteFile } from "../utils/fsUtil";
 
@@ -160,16 +160,24 @@ export class BotMemoryService {
     });
   }
 
-  public async recallForBot(profileId: string, query: string, limit = 6): Promise<string> {
+  public async recallForBot(
+    profileId: string,
+    query: string,
+    limit = 6,
+    opts?: { budgetMs?: number },
+  ): Promise<string> {
     toSafeProfileId(profileId);
     const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit)));
     const namespace = `bot:${profileId}`;
     const cleanQuery = this.scrubber.scrub(query ?? "").trim();
+    const budgetMs = opts?.budgetMs ?? DEFAULT_TURN_RECALL_BUDGET_MS;
 
     const collected = new Map<string, MemoryFactRecord>();
     if (cleanQuery) {
       try {
-        const res = await this.memory.hybridSearch(namespace, cleanQuery, safeLimit);
+        const res = await this.memory.hybridSearch(namespace, cleanQuery, safeLimit, {
+          embeddingTimeoutMs: budgetMs,
+        });
         for (const f of res.facts) {
           if (!collected.has(f.id)) collected.set(f.id, f);
         }

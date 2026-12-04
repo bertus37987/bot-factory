@@ -18,7 +18,7 @@ import {
 } from "./types";
 import { expectDefined } from "../utils/assertions";
 
-type CliAdapter = "claude" | "codex";
+type CliAdapter = "claude" | "codex" | "gemini" | "opencode" | "antigravity";
 
 type ExtendedProviderConfig = Omit<HubConfig["providers"][string], "protocol" | "runtime"> & {
   runtime: string;
@@ -309,7 +309,7 @@ export class CliStreamRuntime implements AgentRuntime {
     if (!state.proc) return true;
     // Codex uses per-turn `codex exec` / `codex exec resume` subprocesses;
     // clean exit (code 0) keeps the logical session alive across turns.
-    if (state.adapter === "codex" && state.proc.exitCode === 0 && !state.proc.killed) {
+    if (state.adapter !== "claude" && state.proc.exitCode === 0 && !state.proc.killed) {
       return true;
     }
     return state.proc.exitCode === null && !state.proc.killed;
@@ -326,24 +326,50 @@ export class CliStreamRuntime implements AgentRuntime {
 
   public async startSession(spec: RuntimeSessionSpec): Promise<RuntimeSessionHandle> {
     const providerCfg = this.config.providers[spec.provider] as ExtendedProviderConfig | undefined;
-    if (!providerCfg || (providerCfg.runtime !== "cli_stream" && !providerCfg.adapter) || !providerCfg.command) {
+    const effectiveCommand = spec.commandOverride?.trim() || providerCfg?.command || "";
+    if (!effectiveCommand || (!spec.commandOverride && (!providerCfg || (providerCfg.runtime !== "cli_stream" && !providerCfg.adapter)))) {
       throw new Error(`Invalid CLI stream provider configuration: ${spec.provider}`);
     }
 
-    if (!commandExists(providerCfg.command)) {
-      throw new Error(`CLI executable not found on PATH: ${providerCfg.command}`);
+    if (!commandExists(effectiveCommand)) {
+      throw new Error(`CLI executable not found on PATH: ${effectiveCommand}`);
     }
 
+    const driverAdapter: CliAdapter | undefined =
+      spec.driver === "codex_cli"
+        ? "codex"
+        : spec.driver === "gemini_cli"
+          ? "gemini"
+          : spec.driver === "opencode_cli"
+            ? "opencode"
+            : spec.driver === "claude_cli"
+              ? "claude"
+              : spec.driver === "acp_stdio"
+                ? "antigravity"
+                : undefined;
+    const cmdLower = effectiveCommand.toLowerCase();
     const adapter: CliAdapter =
-      providerCfg.adapter ?? (providerCfg.command.toLowerCase().includes("codex") ? "codex" : "claude");
-    const resolvedModelId = providerCfg.models[spec.model]?.id ?? spec.model;
-    const baseArgs = [...(providerCfg.args ?? [])];
-    const env = buildMinimalCliEnv({
-      adapter,
-      apiKeyEnv: providerCfg.apiKeyEnv,
-      providerEnv: providerCfg.env,
-      secrets: this.secrets,
-    });
+      driverAdapter ??
+      providerCfg?.adapter ??
+      (cmdLower.includes("codex")
+        ? "codex"
+        : cmdLower.includes("gemini")
+          ? "gemini"
+          : cmdLower.includes("opencode")
+            ? "opencode"
+            : cmdLower.includes("antigravity")
+              ? "antigravity"
+              : "claude");
+    const resolvedModelId = providerCfg?.models?.[spec.model]?.id ?? spec.model;
+    const baseArgs = [...(spec.argsOverride ?? providerCfg?.args ?? [])];
+    const env = spec.isolatedEnv
+      ? { ...spec.isolatedEnv }
+      : buildMinimalCliEnv({
+          adapter,
+          apiKeyEnv: providerCfg?.apiKeyEnv,
+          providerEnv: providerCfg?.env,
+          secrets: this.secrets,
+        });
 
     let mcpConfigPath: string | null = null;
     if (adapter === "claude" && spec.mcpServers && spec.mcpServers.length > 0) {
@@ -367,7 +393,7 @@ export class CliStreamRuntime implements AgentRuntime {
     const state: ActiveCliSession = {
       spec,
       adapter,
-      command: providerCfg.command,
+      command: effectiveCommand,
       baseArgs,
       resolvedModelId,
       env,
@@ -434,6 +460,9 @@ export class CliStreamRuntime implements AgentRuntime {
     if (state.mcpConfigPath && !args.includes("--mcp-config")) {
       args.push("--mcp-config", state.mcpConfigPath);
     }
+    if (state.spec.allowedTools && state.spec.allowedTools.length > 0 && !args.includes("--allowedTools")) {
+      args.push("--allowedTools", state.spec.allowedTools.join(","));
+    }
     if (state.spec.systemPrompt.trim() && !args.includes("--append-system-prompt")) {
       args.push("--append-system-prompt", state.spec.systemPrompt.trim());
     }
@@ -452,6 +481,34 @@ export class CliStreamRuntime implements AgentRuntime {
       } else {
         args.push("--permission-mode", "acceptEdits");
       }
+    }
+    return args;
+  }
+
+  private buildOfficialCliArgs(
+    state: ActiveCliSession,
+    _reasoningEffort?: ReasoningEffort,
+    _autonomyLevel?: AutonomyLevel,
+  ): string[] {
+    const args = [...state.baseArgs];
+    if (state.adapter === "gemini") {
+      if (!args.includes("-p") && !args.includes("--prompt")) args.push("-p");
+      if (!args.includes("--output-format")) args.push("--output-format", "stream-json");
+      if (state.resolvedModelId && !args.includes("--model") && !args.includes("-m")) {
+        args.push("--model", state.resolvedModelId);
+      }
+      return args;
+    }
+    if (state.adapter === "opencode") {
+      if (!args.includes("run")) args.push("run");
+      if (!args.includes("--format")) args.push("--format", "json");
+      if (state.resolvedModelId && !args.includes("--model") && !args.includes("-m")) {
+        args.push("--model", state.resolvedModelId);
+      }
+      return args;
+    }
+    if (state.resolvedModelId && !args.includes("--model") && !args.includes("-m")) {
+      args.push("--model", state.resolvedModelId);
     }
     return args;
   }
@@ -700,12 +757,19 @@ export class CliStreamRuntime implements AgentRuntime {
           }
         }
 
-        const cliArgs = this.buildCodexArgs(
-          state,
-          input.reasoningEffort ?? state.spec.reasoningEffort,
-          input.autonomyLevel ?? state.spec.autonomyLevel,
-          tempImagePaths,
-        );
+        const cliArgs =
+          state.adapter === "codex"
+            ? this.buildCodexArgs(
+                state,
+                input.reasoningEffort ?? state.spec.reasoningEffort,
+                input.autonomyLevel ?? state.spec.autonomyLevel,
+                tempImagePaths,
+              )
+            : this.buildOfficialCliArgs(
+                state,
+                input.reasoningEffort ?? state.spec.reasoningEffort,
+                input.autonomyLevel ?? state.spec.autonomyLevel,
+              );
         const spawnCmd = buildSafeSpawnCommand(state.command, cliArgs);
         const logFile = join(this.logsDir, `${state.spec.agentId}-cli-stderr.log`);
         mkdirSync(dirname(logFile), { recursive: true });

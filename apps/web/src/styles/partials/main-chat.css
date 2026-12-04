@@ -9,20 +9,61 @@
   max-width: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--bg-canvas);
+  background: var(--bg-thread);
+}
+
+/* Surface header: 15 px title, 11 px team line, nothing louder. */
+.chat-surface-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: 0;
+  border-bottom: none;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.chat-surface-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-surface-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-prose);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0;
+  line-height: 1.3;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-surface-sub {
+  font-size: var(--text-2xs);
+  line-height: 1.3;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-layout {
-  max-width: min(820px, 100%);
+  max-width: none;
   width: 100%;
   min-width: 0;
-  margin: 0 auto;
+  margin: 0;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: var(--density-pad-md) 24px 18px;
-  gap: var(--density-gap);
+  padding: 0 var(--space-6) var(--space-4);
+  gap: var(--space-3);
 }
 
 .chat-stream {
@@ -31,8 +72,20 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 8px 4px 18px;
+  padding: 0;
+}
+
+/* Centered 740px reading column matching Ref Main Chat */
+.chat-stream-content {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  min-height: 100%;
+  padding: var(--space-5) 0 var(--space-3);
 }
 
 /* Top-Right Scheduled Routines Chronograph Pill */
@@ -65,6 +118,24 @@
 .routines-pill:hover {
   background: var(--bg-hover);
   border-color: var(--nous-hairline-strong-color);
+  color: var(--ink-primary);
+}
+
+/* One 13 px text button, no plate: the header is a label, not a toolbar. */
+.chat-surface-head .routines-pill {
+  border: none;
+  padding: 0;
+  background: none;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.chat-surface-head .routines-pill:hover {
+  background: none;
+  border-color: transparent;
   color: var(--ink-primary);
 }
 
@@ -134,11 +205,11 @@
 
 .chat-empty-title {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: clamp(22px, 2.3vw, 28px);
-  font-weight: 500;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
+  font-family: var(--font-sans);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  line-height: 1.25;
   color: var(--ink-primary);
 }
 
@@ -161,6 +232,7 @@
 .chat-turn {
   display: flex;
   flex-direction: column;
+  gap: var(--space-2);
 }
 
 .chat-turn.user {
@@ -171,30 +243,31 @@
   align-items: flex-start;
 }
 
-/* Unbubbled Right-Aligned Human Intent */
-.chat-bubble-human {
-  max-width: min(76%, 540px);
-  padding: 4px 14px 4px 0;
-  border-radius: 0px;
-  background: transparent;
-  border: none;
-  border-right: 2px solid var(--nous-hairline-strong-color);
+/* User message: right-aligned elevated block inside the centered 740px column */
+.chat-user-prose {
+  max-width: 68%;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
   color: var(--ink-primary);
-  font-size: var(--density-text);
-  line-height: 1.55;
-  text-align: right;
+  font-size: var(--text-base);
+  line-height: var(--leading-message);
+  text-align: left;
   word-break: break-word;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
+  align-items: flex-start;
+  gap: 0;
 }
 
 .chat-assistant-row {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 12px;
-  max-width: min(94%, 680px);
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
 }
 
 .chat-assistant-body {
@@ -202,7 +275,7 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  flex: 1;
+  width: 100%;
 }
 
 .chat-turn-meta {
@@ -214,59 +287,59 @@
 }
 
 .chat-speaker-name {
-  font-family: var(--font-display);
-  font-size: 11px;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-oswald);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--ink-secondary);
 }
 
 .chat-turn-time {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.chat-turn-time.human {
-  color: var(--ink-muted);
-  align-self: flex-end;
+/* The meta row above an own message carries only the clock. */
+.chat-turn-meta.human {
+  justify-content: flex-end;
+  font-size: var(--text-2xs);
 }
 
-/* Unbubbled Assistant Prose with 2px Cobalt Left Rule (#0847c4) */
+/* Unbubbled Assistant Prose — flat, reading measure only */
 .chat-prose-assistant {
-  padding: 2px 0 2px 16px;
-  border-radius: 0px;
+  padding: 0;
+  border-radius: 0;
   background: transparent;
   border: none;
-  border-left: 2px solid var(--nous-cobalt);
   color: var(--ink-primary);
-  font-size: var(--density-text);
-  line-height: var(--density-leading);
+  font-size: var(--text-base);
+  line-height: var(--leading-message);
   max-width: var(--measure-prose);
 }
 
 .chat-prose-assistant .md-root,
-.chat-bubble-human .md-root,
+.chat-user-prose .md-root,
 .bcs-bubble.bot .md-root,
 .bcs-bubble.human .md-root {
   color: inherit;
 }
 
-.chat-bubble-human :is(.md-h1, .md-h2, .md-h3, .md-h4, .md-p),
+.chat-user-prose :is(.md-h1, .md-h2, .md-h3, .md-h4, .md-p),
 .bcs-bubble.human :is(.md-h1, .md-h2, .md-h3, .md-h4, .md-p) {
   color: inherit;
 }
 
-.chat-bubble-human .md-inline-code,
+.chat-user-prose .md-inline-code,
 .bcs-bubble.human .md-inline-code {
   color: inherit;
   background: color-mix(in srgb, currentColor 10%, transparent);
   border-color: color-mix(in srgb, currentColor 22%, transparent);
 }
 
-.chat-bubble-human .md-link,
+.chat-user-prose .md-link,
 .bcs-bubble.human .md-link {
   color: var(--accent-cobalt-ink);
   text-decoration: underline;
@@ -274,14 +347,14 @@
   text-underline-offset: 2px;
 }
 
-.chat-bubble-human .md-blockquote,
+.chat-user-prose .md-blockquote,
 .bcs-bubble.human .md-blockquote {
   color: inherit;
   border-inline-start-color: var(--nous-cobalt);
   background: var(--nous-cobalt-soft);
 }
 
-.chat-bubble-human .md-code-block,
+.chat-user-prose .md-code-block,
 .bcs-bubble.human .md-code-block {
   color: var(--ink-primary);
   background: var(--bg-surface);
@@ -298,7 +371,7 @@
   background: transparent;
   border: var(--nous-hairline);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   color: var(--ink-muted);
 }
 
@@ -315,16 +388,36 @@
 }
 
 .chat-thinking-row {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 4px 10px 4px 6px;
-  border-radius: 0px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 2px;
   background: transparent;
-  border: var(--nous-hairline);
+  border: none;
   color: var(--ink-secondary);
   font-size: var(--text-xs);
   align-self: flex-start;
+}
+
+.chat-working-dots {
+  color: var(--ink-muted);
+  letter-spacing: 0.14em;
+  animation: dots var(--duration-dots) var(--ease-organic) infinite;
+}
+
+@keyframes dots {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-working-dots {
+    animation: none;
+    opacity: 0.8;
+  }
 }
 
 /* Inline Artifact & Verified Delivery Ledger Cards (1px Hairline) */
@@ -334,9 +427,9 @@
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 10px 13px;
-  border-radius: 0px;
-  background: var(--nous-slate-1);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-block);
   border: var(--nous-hairline);
   cursor: pointer;
   text-align: left;
@@ -356,22 +449,22 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 11px 14px;
-  border-radius: 0px;
-  background: var(--nous-slate-1);
-  border: var(--nous-hairline);
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-block);
+  border: 1px solid var(--border-hairline);
 }
 
 .delivery-card.verified {
-  background: var(--nous-slate-1);
-  border-color: var(--nous-mint-border);
-  box-shadow: inset 2px 0 0 var(--nous-mint);
+  background: var(--bg-block);
+  border-color: var(--nous-hairline-color);
+  box-shadow: none;
 }
 
 .delivery-card.blocked {
-  background: var(--nous-slate-1);
-  border-color: var(--nous-amber-border);
-  box-shadow: inset 2px 0 0 var(--nous-amber);
+  background: var(--bg-block);
+  border-color: var(--nous-hairline-color);
+  box-shadow: none;
 }
 
 .delivery-card-top {
@@ -486,10 +579,518 @@
   align-items: center;
   gap: 5px;
   font-family: var(--font-display);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: var(--tracking-oswald);
   color: var(--accent-cobalt-ink);
+  flex-shrink: 0;
+}
+
+/* Same anatomy as the delegation card: no icon plate, no coloured badge. */
+.delivery-card .inline-preview-icon {
+  width: auto;
+  height: auto;
+  border: none;
+  background: none;
+  color: var(--ink-muted);
+}
+
+.delivery-card .pill {
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-muted);
+}
+
+/* ==========================================================================
+   In-transcript card — one hairline, r10, numbers in mono
+   Reference screen 1: the card answers "what changed, how much, is it green".
+   ========================================================================== */
+
+.chat-card {
+  width: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-block);
+  border: 1px solid var(--border-subtle);
+}
+
+.chat-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.chat-card-title {
+  min-width: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-card-counts {
+  display: inline-flex;
+  gap: 6px;
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-card-add {
+  color: var(--diff-add-ink);
+}
+
+.chat-card-del {
+  color: var(--diff-del-ink);
+}
+
+.chat-card-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-card-file {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.chat-card-file .chat-card-add,
+.chat-card-file .chat-card-del {
+  color: var(--ink-muted);
+}
+
+.chat-card-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-card-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.chat-card-note {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-card-link {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: var(--radius-xs);
+  border: none;
+  background: none;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition:
+    color var(--duration-hover) var(--ease-out-quiet),
+    background var(--duration-hover) var(--ease-out-quiet);
+}
+
+.chat-card-link:hover {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+
+.chat-card-link:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+.chat-card-primary {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: var(--radius-xs);
+  border: none;
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  transition: background var(--duration-hover) var(--ease-out-quiet);
+}
+
+.chat-card-primary:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+}
+
+.chat-card-primary:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+/* The change bar became a line in the transcript: one row, no band, no pill. */
+.chat-change-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: color var(--duration-hover) var(--ease-out-quiet);
+}
+
+.chat-change-line:hover {
+  color: var(--ink-primary);
+}
+
+.chat-change-line:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+.chat-change-line > svg {
+  flex: 0 0 auto;
+}
+
+.chat-change-sep {
+  color: var(--ink-faint);
+}
+
+.chat-change-duration {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+.chat-turn-duration-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: flex-start;
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+/* Collapsed Tool Log Strip (surface-block, radius 10px, mono 12px) */
+.chat-tool-log {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0 4px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-block);
+  border: 1px solid var(--border-subtle);
+}
+
+.chat-tool-log-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--duration-hover) var(--ease-out-quiet);
+}
+
+.chat-tool-log-toggle:hover {
+  color: var(--ink-primary);
+}
+
+.chat-tool-log-toggle:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+.chat-tool-log-summary-text {
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.chat-tool-log-files {
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chat-tool-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 2px 0 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--border-subtle);
+  list-style: none;
+}
+
+.chat-tool-log-list[hidden] {
+  display: none;
+}
+
+.chat-tool-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  line-height: 1.45;
+  color: var(--ink-muted);
+  min-width: 0;
+}
+
+.chat-tool-log-mark {
+  flex: 0 0 auto;
+  color: var(--ink-secondary);
+}
+
+.chat-tool-log-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-tool-log-dur {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+/* ==========================================================================
+   Chat — Engineering team strip
+   The roster lives on the chat surface, not only behind the Bots tab.
+   Style contract: one hairline block on a neutral surface, colour only in
+   the status dot, "needs you" as a line and never as a badge.
+   ========================================================================== */
+
+/* One quiet row above the field: no box, no badge, one orange at most. */
+.chat-team-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  height: 32px;
+  padding: 0 2px;
+  flex-shrink: 0;
+  background: none;
+  border: 0;
+}
+
+.chat-team-members {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0 auto 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chat-team-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1;
+}
+
+.chat-team-member-name {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--ink-secondary);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-team-dot {
+  order: -1;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-faint);
+  flex: 0 0 auto;
+}
+
+.chat-team-dot.busy {
+  background: var(--status-success-ink);
+}
+
+/* Neutral: "wartet" is a word in a row, not a second alarm on the screen. */
+.chat-team-dot.attention {
+  background: var(--ink-faint);
+}
+
+.chat-team-dot.error {
+  background: var(--status-danger-ink);
+}
+
+.chat-team-state {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+/* One orange per screen, and only on this line: the row that owes a decision. */
+.chat-team-flag {
+  flex: 0 0 auto;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--status-warning-ink);
+  cursor: pointer;
+}
+
+.chat-team-flag:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.chat-team-more {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink-faint);
+  flex: 0 0 auto;
+}
+
+.chat-team-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  flex: 0 0 auto;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: color var(--duration-hover) var(--ease-out-quiet);
+}
+
+.chat-team-open:hover {
+  color: var(--ink-primary);
+}
+
+.chat-team-open:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+/* Narrow: keep the row that needs a person, drop the one that is just working. */
+@media (max-width: 1080px) {
+  .chat-team-member:not(.is-needs-you) {
+    display: none;
+  }
+
+  .chat-team-member-name {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 720px) {
+  .chat-team-bar {
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chat-team-state {
+    display: none;
+  }
+
+  .chat-tool-log-toggle {
+    flex-wrap: wrap;
+  }
+
+  .chat-card-note {
+    flex: 1 1 100%;
+    white-space: normal;
+  }
+
+  .chat-card-link,
+  .chat-card-primary,
+  .chat-change-line,
+  .chat-team-flag,
+  .chat-team-open {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+/* Amber on white is 2.1:1; the 700 step keeps the one orange readable. */
+[data-theme="light"] .chat-team-flag {
+  color: var(--status-warning-ink-aa);
+}
+
+.chat-composer-shell {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
   flex-shrink: 0;
 }

@@ -36,14 +36,14 @@
   line-height: var(--leading-tight);
 }
 
-.md-h1 { font-size: 1.15rem; }
-.md-h2 { font-size: 1.02rem; }
-.md-h3 { font-size: 0.94rem; }
-.md-h4 { font-size: 0.875rem; }
+.md-h1 { font-size: var(--text-lg); }
+.md-h2 { font-size: var(--text-lg); }
+.md-h3 { font-size: var(--text-lg); }
+.md-h4 { font-size: var(--text-base); }
 
 .md-inline-code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
+  font-size: var(--text-xs);
   background: color-mix(in srgb, var(--ink-primary) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--ink-primary) 14%, transparent);
   border-radius: var(--radius-xs);
@@ -66,7 +66,7 @@
   background: var(--bg-surface-subtle);
   border-bottom: var(--hairline);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   color: var(--ink-muted);
 }
 
@@ -79,7 +79,7 @@
   border: var(--hairline);
   background: var(--bg-canvas);
   color: var(--ink-secondary);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   cursor: pointer;
 }
 
@@ -137,13 +137,13 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--text-2xs);
 }
 
 .md-task-box.checked {
   background: var(--accent-orange);
   border-color: var(--accent-orange);
-  color: #ffffff;
+  color: var(--action-primary-fg);
 }
 
 .md-table-wrap {

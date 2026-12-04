@@ -35,6 +35,15 @@ import {
   type CrewRecord,
   type CrossTeamAuditRecord,
   type CrossTeamAuditStatus,
+  type McpServerConfigRecord,
+  type McpServerTransport,
+  type McpToolSchemaEntry,
+  type ProviderInstanceAuthMode,
+  type ProviderInstanceAuthStatus,
+  type ProviderInstanceConfig,
+  type ProviderInstanceDriver,
+  type TeamChatMessageRecord,
+  type TypedEscalationOption,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
@@ -88,7 +97,7 @@ import {
 import { isPidAlive, isWindowsProcessMatchingHint } from "../utils/fsUtil";
 import { expectDefined } from "../utils/assertions";
 
-export const CURRENT_SCHEMA_VERSION = 7;
+export const CURRENT_SCHEMA_VERSION = 8;
 
 export interface PersistedTeamGoalRow {
   goalId: string;
@@ -315,6 +324,8 @@ export class StateDatabase {
     if (prevMeta && Number(prevMeta.schema_version) < CURRENT_SCHEMA_VERSION) {
       if (this.dbPath !== ":memory:" && existsSync(this.dbPath)) {
         try {
+          // P2 #4: Flush WAL frames into the main database file before taking the pre-migration backup.
+          this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
           copyFileSync(this.dbPath, `${this.dbPath}.pre-v${CURRENT_SCHEMA_VERSION}-${Date.now()}.bak`);
         } catch {
           // best-effort pre-migration backup
@@ -326,7 +337,7 @@ export class StateDatabase {
       CREATE TABLE IF NOT EXISTS runtime_meta (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         epoch INTEGER NOT NULL DEFAULT 0,
-        schema_version INTEGER NOT NULL DEFAULT 7,
+        schema_version INTEGER NOT NULL DEFAULT 8,
         instance_id TEXT NOT NULL,
         daemon_pid INTEGER NOT NULL,
         fts_stale INTEGER NOT NULL DEFAULT 0,
@@ -407,6 +418,9 @@ export class StateDatabase {
         file_path TEXT,
         diff_preview TEXT,
         checkpoint_ref TEXT,
+        duration_ms INTEGER,
+        started_at INTEGER,
+        finished_at INTEGER,
         active INTEGER NOT NULL DEFAULT 1,
         compacted INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
@@ -1224,8 +1238,89 @@ export class StateDatabase {
     this.ensureColumn("tasks", "requested_by_agent_id", "TEXT");
     this.ensureColumn("tasks", "request_status", "TEXT");
     this.ensureColumn("tasks", "triage_note", "TEXT");
+    this.ensureColumn("tasks", "claimed_at", "INTEGER");
 
+    this.ensureColumn("messages", "duration_ms", "INTEGER");
+    this.ensureColumn("messages", "started_at", "INTEGER");
+    this.ensureColumn("messages", "finished_at", "INTEGER");
+
+    this.ensureColumn("tasks", "worktree_path", "TEXT");
     this.ensureColumn("team_goals", "engagement_id", "TEXT");
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS team_chat_messages (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        engagement_id TEXT NOT NULL,
+        sender_type TEXT NOT NULL,
+        sender_agent_id TEXT,
+        sender_name TEXT NOT NULL,
+        content TEXT NOT NULL,
+        mentioned_agent_ids_json TEXT NOT NULL DEFAULT '[]',
+        routed_agent_ids_json TEXT NOT NULL DEFAULT '[]',
+        pm_agent_id TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_chat_eng ON team_chat_messages(project_id, engagement_id, created_at);
+
+      -- Schema v8: T3-Code original-harness BYOS provider instances + external MCP server registry
+      CREATE TABLE IF NOT EXISTS provider_instances (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        driver TEXT NOT NULL,
+        command TEXT,
+        args_json TEXT NOT NULL DEFAULT '[]',
+        config_dir TEXT,
+        default_model TEXT,
+        provider_key TEXT,
+        auth_mode TEXT NOT NULL DEFAULT 'cli_login',
+        auth_status TEXT NOT NULL DEFAULT 'unknown',
+        env_overrides_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS mcp_servers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        transport TEXT NOT NULL,
+        command TEXT,
+        args_json TEXT NOT NULL DEFAULT '[]',
+        url TEXT,
+        env_json TEXT NOT NULL DEFAULT '{}',
+        headers_json TEXT NOT NULL DEFAULT '{}',
+        secret_refs_json TEXT NOT NULL DEFAULT '{}',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        cached_tools_json TEXT NOT NULL DEFAULT '[]',
+        last_tested_at INTEGER,
+        last_status TEXT NOT NULL DEFAULT 'unknown',
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS bot_profile_mcp_servers (
+        profile_id TEXT NOT NULL,
+        server_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (profile_id, server_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_profile_mcp_server ON bot_profile_mcp_servers(server_id);
+    `);
+
+    // Schema v8 columns (idempotent ensureColumn for backward-compatible v7 -> v8 upgrade)
+    this.ensureColumn("bot_profiles", "provider_instance_id", "TEXT");
+    this.ensureColumn("bot_profiles", "harness", "TEXT");
+    this.ensureColumn("bot_profiles", "disabled_skills_json", "TEXT NOT NULL DEFAULT '[]'");
+
+    this.ensureColumn("agents", "provider_instance_id", "TEXT");
+    this.ensureColumn("agents", "harness", "TEXT");
+
+    this.ensureColumn("escalations", "recommended_option", "TEXT");
+    this.ensureColumn("escalations", "typed_options_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("escalations", "snooze_until", "INTEGER");
+    this.ensureColumn("escalations", "engagement_id", "TEXT");
+    this.ensureColumn("escalations", "custom_reply", "TEXT");
 
     this.ensureColumn("htir_spans", "profile_id", "TEXT");
     this.ensureColumn("htir_spans", "engagement_id", "TEXT");
@@ -1519,6 +1614,7 @@ export class StateDatabase {
 
   public recoverAfterRestart(): {
     retiredEffects: number;
+    recoveredMerges: number;
     unknownAdmissions: number;
     resetAgents: number;
     resetSelfMods: number;
@@ -1527,6 +1623,43 @@ export class StateDatabase {
     this.assertWritable();
     return this.runAtomicWrite(() => {
       const now = Date.now();
+      // P1 #1: Re-queue interrupted/queued task.merge.run effects under the new daemon epoch
+      // instead of silently retiring them, skipping any task already merged or cancelled.
+      const priorMergeEffects = this.db
+        .query(
+          "SELECT id, payload_json FROM outbox_effects WHERE effect_type = 'task.merge.run' AND status IN ('pending','running') AND epoch < ? ORDER BY created_at ASC",
+        )
+        .all(this.epoch) as Array<{ id: string; payload_json: string }>;
+      const resumeMergeStmt = this.db.query(
+        "UPDATE outbox_effects SET status = 'pending', epoch = ?, attempts = 0, next_attempt_at = ?, last_error = NULL WHERE id = ?",
+      );
+      let recoveredMerges = 0;
+      for (const row of priorMergeEffects) {
+        try {
+          const payload = JSON.parse(row.payload_json) as {
+            projectId?: unknown;
+            taskId?: unknown;
+            branch?: unknown;
+          };
+          const projectId = typeof payload.projectId === "string" ? payload.projectId : "";
+          const taskId = typeof payload.taskId === "string" ? payload.taskId : "";
+          const project = projectId ? this.getProject(projectId) : null;
+          const task = taskId ? this.getTask(taskId) : null;
+          const isCancelled =
+            task?.status === "blocked" && !task.worktreePath && !task.worktreeBranch;
+          const hasBranch = Boolean(task?.worktreeBranch || (typeof payload.branch === "string" && payload.branch.trim()));
+          if (project && task && task.status !== "merged" && !isCancelled && hasBranch) {
+            resumeMergeStmt.run(this.epoch, now, row.id);
+            recoveredMerges += 1;
+            this.addInboxNotice("info", `Resuming queued merge for task "${task.title}" after daemon restart.`, {
+              projectId: project.id,
+            });
+          }
+        } catch {
+          // Malformed payload falls through to normal retirement below
+        }
+      }
+
       const eff = this.db
         .query("UPDATE outbox_effects SET status = 'retired', last_error = 'daemon_restarted_previous_epoch' WHERE status IN ('pending','running') AND epoch < ?")
         .run(this.epoch);
@@ -1561,6 +1694,7 @@ export class StateDatabase {
       }
       return {
         retiredEffects: eff.changes,
+        recoveredMerges,
         unknownAdmissions: adm.changes,
         resetAgents: ag.changes,
         resetSelfMods: sm.changes,
@@ -1710,8 +1844,8 @@ export class StateDatabase {
     this.assertWritable();
     this.db
       .query(
-        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, profile_id, mission_id, engagement_id, seal_svg_path, seal_order, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agents (id, project_id, parent_agent_id, scope, name, runtime_type, provider, model, status, worktree_path, worktree_branch, pid, active_session_id, last_summary, turn_counter, depth, subagent_mode, autonomy_level, reasoning_effort, profile_id, provider_instance_id, harness, mission_id, engagement_id, seal_svg_path, seal_order, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            status = excluded.status,
            worktree_path = excluded.worktree_path,
@@ -1728,6 +1862,8 @@ export class StateDatabase {
            autonomy_level = CASE WHEN ? = 1 THEN excluded.autonomy_level ELSE agents.autonomy_level END,
            reasoning_effort = CASE WHEN ? = 1 THEN excluded.reasoning_effort ELSE agents.reasoning_effort END,
            profile_id = CASE WHEN ? = 1 THEN excluded.profile_id ELSE agents.profile_id END,
+           provider_instance_id = CASE WHEN ? = 1 THEN excluded.provider_instance_id ELSE agents.provider_instance_id END,
+           harness = CASE WHEN ? = 1 THEN excluded.harness ELSE agents.harness END,
            mission_id = CASE WHEN ? = 1 THEN excluded.mission_id ELSE agents.mission_id END,
            engagement_id = CASE WHEN ? = 1 THEN excluded.engagement_id ELSE agents.engagement_id END,
            seal_svg_path = CASE WHEN ? = 1 THEN excluded.seal_svg_path ELSE agents.seal_svg_path END,
@@ -1755,6 +1891,8 @@ export class StateDatabase {
         a.autonomyLevel ?? null,
         a.reasoningEffort ?? null,
         a.profileId ?? null,
+        a.providerInstanceId ?? null,
+        a.harness ?? null,
         a.missionId ?? null,
         a.engagementId ?? null,
         a.sealSvgPath ?? null,
@@ -1766,6 +1904,8 @@ export class StateDatabase {
         a.autonomyLevel !== undefined ? 1 : 0,
         a.reasoningEffort !== undefined ? 1 : 0,
         a.profileId !== undefined ? 1 : 0,
+        a.providerInstanceId !== undefined ? 1 : 0,
+        a.harness !== undefined ? 1 : 0,
         a.missionId !== undefined ? 1 : 0,
         a.engagementId !== undefined ? 1 : 0,
         a.sealSvgPath !== undefined ? 1 : 0,
@@ -1802,7 +1942,15 @@ export class StateDatabase {
           : (this.db.query("SELECT * FROM agents WHERE project_id = ? ORDER BY scope ASC, updated_at DESC").all(projectId) as Array<
               Record<string, unknown>
             >);
-    return rows.map((r) => this.mapAgent(r));
+    const claimRows = this.db
+      .query(
+        `SELECT assigned_agent_id, MAX(claimed_at) AS claimed_at FROM tasks
+         WHERE status = 'claimed' AND claimed_at IS NOT NULL AND assigned_agent_id IS NOT NULL
+         GROUP BY assigned_agent_id`,
+      )
+      .all() as Array<{ assigned_agent_id: string; claimed_at: number }>;
+    const claimedAtByAgent = new Map(claimRows.map((r) => [String(r.assigned_agent_id), Number(r.claimed_at)]));
+    return rows.map((r) => this.mapAgent(r, claimedAtByAgent.get(String(r.id)) ?? null));
   }
 
   public updateAgentStatus(id: string, status: AgentStatus, opts?: { pid?: number | null; lastSummary?: string }): void {
@@ -1831,7 +1979,19 @@ export class StateDatabase {
     });
   }
 
-  private mapAgent(r: Record<string, unknown>): AgentRecord {
+  private getActiveClaimedTaskStartedAt(agentId: string): number | null {
+    const r = this.db
+      .query(
+        `SELECT claimed_at FROM tasks
+         WHERE assigned_agent_id = ? AND status = 'claimed' AND claimed_at IS NOT NULL
+         ORDER BY claimed_at DESC, updated_at DESC
+         LIMIT 1`,
+      )
+      .get(agentId) as { claimed_at: number } | null;
+    return r ? Number(r.claimed_at) : null;
+  }
+
+  private mapAgent(r: Record<string, unknown>, turnStartedAt?: number | null): AgentRecord {
     return {
       id: String(r.id),
       projectId: r.project_id ? String(r.project_id) : null,
@@ -1853,10 +2013,13 @@ export class StateDatabase {
       ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
       ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
       ...(r.profile_id ? { profileId: String(r.profile_id) } : {}),
+      ...(r.provider_instance_id ? { providerInstanceId: String(r.provider_instance_id) } : {}),
+      ...(r.harness ? { harness: String(r.harness) as ProviderInstanceDriver } : {}),
       ...(r.mission_id ? { missionId: String(r.mission_id) } : {}),
       ...(r.engagement_id ? { engagementId: String(r.engagement_id) } : {}),
       ...(r.seal_svg_path ? { sealSvgPath: String(r.seal_svg_path) } : {}),
       ...(r.seal_order ? { sealOrder: String(r.seal_order) as SealOrder } : {}),
+      turnStartedAt: turnStartedAt !== undefined ? turnStartedAt : this.getActiveClaimedTaskStartedAt(String(r.id)),
       updatedAt: Number(r.updated_at),
     };
   }
@@ -2236,8 +2399,8 @@ export class StateDatabase {
     item.seq = seq;
     this.db
       .query(
-        `INSERT INTO messages (id, session_id, agent_id, seq, kind, role, sender_agent_id, sender_role, title, content, tool_call_id, tool_status, exit_code, file_path, diff_preview, checkpoint_ref, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, session_id, agent_id, seq, kind, role, sender_agent_id, sender_role, title, content, tool_call_id, tool_status, exit_code, file_path, diff_preview, checkpoint_ref, duration_ms, started_at, finished_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         item.id,
@@ -2256,6 +2419,9 @@ export class StateDatabase {
         item.filePath ?? null,
         item.diffPreview ?? null,
         item.checkpointRef ?? null,
+        item.durationMs ?? null,
+        item.startedAt ?? null,
+        item.finishedAt ?? null,
         item.createdAt,
       );
   }
@@ -2265,10 +2431,26 @@ export class StateDatabase {
     if (item.kind === "tool_call" && item.toolCallId) {
       const existing = this.db
         .query(
-          "SELECT id FROM messages WHERE session_id = ? AND tool_call_id = ? AND kind = 'tool_call' AND tool_status = 'in_progress' ORDER BY seq DESC LIMIT 1",
+          "SELECT id, tool_status, started_at FROM messages WHERE session_id = ? AND tool_call_id = ? AND kind = 'tool_call' ORDER BY seq DESC LIMIT 1",
         )
-        .get(item.sessionId, item.toolCallId) as { id: string } | null;
+        .get(item.sessionId, item.toolCallId) as { id: string; tool_status: string | null; started_at: number | null } | null;
       if (existing) {
+        const rank = (status: TimelineItem["toolStatus"] | string | null | undefined): number =>
+          status === "completed" || status === "failed" ? 2 : status === "in_progress" ? 1 : 0;
+        // SQLite timeline rows are immutable append-only rows, so upsert uses
+        // delete/re-append. Never let a late duplicate regress a terminal state.
+        if (rank(item.toolStatus) < rank(existing.tool_status)) return;
+        if (item.startedAt === null || item.startedAt === undefined) {
+          item.startedAt = existing.started_at !== null && existing.started_at !== undefined ? Number(existing.started_at) : null;
+        }
+        if (
+          (item.toolStatus === "completed" || item.toolStatus === "failed") &&
+          item.startedAt !== null &&
+          item.startedAt !== undefined
+        ) {
+          item.finishedAt = item.finishedAt ?? item.createdAt;
+          item.durationMs = item.durationMs ?? Math.max(0, item.finishedAt - item.startedAt);
+        }
         this.db.query("DELETE FROM messages WHERE id = ?").run(existing.id);
       }
     }
@@ -2291,6 +2473,13 @@ export class StateDatabase {
     const rows = this.db
       .query("SELECT * FROM messages WHERE agent_id = ? ORDER BY created_at DESC, seq DESC LIMIT ?")
       .all(agentId, limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((r) => this.mapTimelineItem(r));
+  }
+
+  public listAgentTimelineByKind(agentId: string, kind: TimelineItem["kind"], limit = 80): TimelineItem[] {
+    const rows = this.db
+      .query("SELECT * FROM messages WHERE agent_id = ? AND kind = ? ORDER BY created_at DESC, seq DESC LIMIT ?")
+      .all(agentId, kind, limit) as Array<Record<string, unknown>>;
     return rows.reverse().map((r) => this.mapTimelineItem(r));
   }
 
@@ -2330,6 +2519,9 @@ export class StateDatabase {
       filePath: r.file_path ? String(r.file_path) : undefined,
       diffPreview: r.diff_preview ? String(r.diff_preview) : undefined,
       checkpointRef: r.checkpoint_ref ? String(r.checkpoint_ref) : null,
+      durationMs: r.duration_ms !== null && r.duration_ms !== undefined ? Number(r.duration_ms) : null,
+      startedAt: r.started_at !== null && r.started_at !== undefined ? Number(r.started_at) : null,
+      finishedAt: r.finished_at !== null && r.finished_at !== undefined ? Number(r.finished_at) : null,
       createdAt: Number(r.created_at),
     };
   }
@@ -2434,16 +2626,27 @@ export class StateDatabase {
 
   public upsertTask(t: TaskRecord): void {
     this.assertWritable();
+    const prior = this.getTask(t.id);
+    const claimedAt =
+      t.status === "claimed"
+        ? prior
+          ? prior.status === "claimed"
+            ? (prior.claimedAt ?? t.updatedAt)
+            : t.updatedAt
+          : (t.claimedAt ?? t.updatedAt)
+        : (prior?.claimedAt ?? t.claimedAt ?? null);
+    t.claimedAt = claimedAt;
     this.db
       .query(
-        `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, mission_id, engagement_id, requested_by_agent_id, request_status, triage_note, lease_owner_agent_id, lease_token, lease_expires_at, last_heartbeat_at, base_commit_sha, checkpoint_sha, owned_paths_json, done_conditions_json, failure_policy, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_path, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, mission_id, engagement_id, requested_by_agent_id, request_status, triage_note, lease_owner_agent_id, lease_token, lease_expires_at, last_heartbeat_at, base_commit_sha, checkpoint_sha, owned_paths_json, done_conditions_json, failure_policy, claimed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            spec_md = excluded.spec_md,
            status = excluded.status,
            priority = excluded.priority,
            assigned_agent_id = excluded.assigned_agent_id,
+           worktree_path = CASE WHEN ? = 1 THEN excluded.worktree_path ELSE tasks.worktree_path END,
            worktree_branch = excluded.worktree_branch,
            handoff_path = excluded.handoff_path,
            retry_count = excluded.retry_count,
@@ -2463,6 +2666,7 @@ export class StateDatabase {
            owned_paths_json = CASE WHEN ? = 1 THEN excluded.owned_paths_json ELSE tasks.owned_paths_json END,
            done_conditions_json = CASE WHEN ? = 1 THEN excluded.done_conditions_json ELSE tasks.done_conditions_json END,
            failure_policy = CASE WHEN ? = 1 THEN excluded.failure_policy ELSE tasks.failure_policy END,
+           claimed_at = excluded.claimed_at,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -2475,6 +2679,7 @@ export class StateDatabase {
         t.priority,
         t.assignedAgentId,
         t.sourceAnnotationId,
+        t.worktreePath ?? null,
         t.worktreeBranch,
         t.handoffPath,
         t.retryCount,
@@ -2494,8 +2699,10 @@ export class StateDatabase {
         JSON.stringify(t.ownedPaths ?? []),
         JSON.stringify(t.doneConditions ?? []),
         t.failurePolicy ?? null,
+        claimedAt,
         t.createdAt,
         t.updatedAt,
+        t.worktreePath !== undefined ? 1 : 0,
         t.dependsOn !== undefined ? 1 : 0,
         t.autoRetryCount !== undefined ? 1 : 0,
         t.missionId !== undefined ? 1 : 0,
@@ -2542,6 +2749,9 @@ export class StateDatabase {
       priority: Number(r.priority),
       assignedAgentId: r.assigned_agent_id ? String(r.assigned_agent_id) : null,
       sourceAnnotationId: r.source_annotation_id ? String(r.source_annotation_id) : null,
+      ...(r.worktree_path !== null && r.worktree_path !== undefined
+        ? { worktreePath: r.worktree_path ? String(r.worktree_path) : null }
+        : {}),
       worktreeBranch: r.worktree_branch ? String(r.worktree_branch) : null,
       handoffPath: r.handoff_path ? String(r.handoff_path) : null,
       retryCount: Number(r.retry_count),
@@ -2565,6 +2775,7 @@ export class StateDatabase {
       ...(ownedPaths.length > 0 ? { ownedPaths } : {}),
       ...(doneConditions.length > 0 ? { doneConditions } : {}),
       ...(r.failure_policy ? { failurePolicy: String(r.failure_policy) as FailurePolicy } : {}),
+      claimedAt: r.claimed_at !== null && r.claimed_at !== undefined ? Number(r.claimed_at) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
@@ -3465,10 +3676,18 @@ export class StateDatabase {
 
   public insertEscalation(esc: EscalationRecord): void {
     this.assertWritable();
+    const typedOptions: TypedEscalationOption[] =
+      esc.options ??
+      (esc.report.options ?? []).map((o) => ({
+        id: o.id,
+        label: o.label,
+        description: o.summary,
+      }));
+    const recommendedOption = esc.recommendedOption ?? esc.report.recommendation?.optionId ?? null;
     this.db
       .query(
-        `INSERT INTO escalations (id, kind, project_id, mission_id, task_id, agent_id, session_id, risk_tier, title, summary, evidence_json, options_json, steelman_json, assumptions_json, recommendation_json, second_opinion_json, state, decision, decided_by, channel, nonce_hash, resume_policy, created_at, expires_at, decided_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO escalations (id, kind, project_id, mission_id, task_id, agent_id, session_id, risk_tier, title, summary, evidence_json, options_json, steelman_json, assumptions_json, recommendation_json, second_opinion_json, state, decision, decided_by, channel, nonce_hash, resume_policy, recommended_option, typed_options_json, snooze_until, engagement_id, custom_reply, created_at, expires_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         esc.id,
@@ -3493,6 +3712,11 @@ export class StateDatabase {
         esc.channel ?? null,
         esc.nonceHash ?? null,
         esc.resumePolicy,
+        recommendedOption,
+        JSON.stringify(typedOptions),
+        esc.snoozeUntil ?? null,
+        esc.engagementId ?? null,
+        esc.customReply ?? null,
         esc.createdAt,
         esc.expiresAt ?? null,
         esc.decidedAt ?? null,
@@ -3504,10 +3728,46 @@ export class StateDatabase {
     return r ? this.mapEscalation(r) : null;
   }
 
+  /**
+   * Returns the latest `decided_at` timestamp of a resolved PM <-> PM hop-limit
+   * decision escalation for the given engagement pair (in either direction), or 0
+   * if no such escalation has been decided yet.
+   */
+  public getLastDecidedPmHandoverEscalationAt(
+    projectId: string,
+    engagementA: string,
+    engagementB: string,
+  ): number {
+    const rows = this.db
+      .query(
+        `SELECT decided_at, evidence_json
+         FROM escalations
+         WHERE project_id = ?
+           AND kind = 'decision'
+           AND state = 'decided'
+           AND decided_at IS NOT NULL
+           AND title LIKE 'PM ↔ PM handover hop limit%'
+         ORDER BY decided_at DESC`,
+      )
+      .all(projectId) as Array<{ decided_at: number; evidence_json: string }>;
+    for (const row of rows) {
+      const reportText = row.evidence_json ?? "";
+      const matchesPair =
+        (reportText.includes(`from=${engagementA}`) && reportText.includes(`to=${engagementB}`)) ||
+        (reportText.includes(`from=${engagementB}`) && reportText.includes(`to=${engagementA}`));
+      if (matchesPair) {
+        return Number(row.decided_at) || 0;
+      }
+    }
+    return 0;
+  }
+
   public listPendingEscalations(opts?: {
     projectId?: string;
     missionId?: string;
     agentId?: string;
+    engagementId?: string;
+    includeSnoozed?: boolean;
     limit?: number;
   }): EscalationRecord[] {
     const clauses = ["state = 'pending'"];
@@ -3524,6 +3784,14 @@ export class StateDatabase {
       clauses.push("agent_id = ?");
       params.push(opts.agentId);
     }
+    if (opts?.engagementId) {
+      clauses.push("engagement_id = ?");
+      params.push(opts.engagementId);
+    }
+    if (opts?.includeSnoozed === false) {
+      clauses.push("(snooze_until IS NULL OR snooze_until <= ?)");
+      params.push(Date.now());
+    }
     const limit = Math.max(1, Math.min(500, Math.trunc(opts?.limit ?? 100)));
     params.push(limit);
     const rows = this.db
@@ -3535,6 +3803,7 @@ export class StateDatabase {
   public claimEscalationDecision(params: {
     id: string;
     decision: string;
+    customReply?: string | null;
     decidedBy?: string | null;
     channel?: string | null;
     decidedAt?: number;
@@ -3545,14 +3814,33 @@ export class StateDatabase {
       const row = this.db
         .query(
           `UPDATE escalations
-           SET state = 'decided', decision = ?, decided_by = ?, channel = ?, decided_at = ?
+           SET state = 'decided', decision = ?, custom_reply = COALESCE(?, custom_reply), snooze_until = NULL, decided_by = ?, channel = ?, decided_at = ?
            WHERE id = ? AND state = 'pending'
            RETURNING *`,
         )
-        .get(params.decision, params.decidedBy ?? null, params.channel ?? null, now, params.id) as Record<
-        string,
-        unknown
-      > | null;
+        .get(
+          params.decision,
+          params.customReply ?? null,
+          params.decidedBy ?? null,
+          params.channel ?? null,
+          now,
+          params.id,
+        ) as Record<string, unknown> | null;
+      return row ? this.mapEscalation(row) : null;
+    });
+  }
+
+  public snoozeEscalation(id: string, snoozeUntil: number): EscalationRecord | null {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      const row = this.db
+        .query(
+          `UPDATE escalations
+           SET snooze_until = ?
+           WHERE id = ? AND state = 'pending'
+           RETURNING *`,
+        )
+        .get(snoozeUntil, id) as Record<string, unknown> | null;
       return row ? this.mapEscalation(row) : null;
     });
   }
@@ -3612,6 +3900,20 @@ export class StateDatabase {
       channel: r.channel ? String(r.channel) : null,
       nonceHash: r.nonce_hash ? String(r.nonce_hash) : null,
       resumePolicy: String(r.resume_policy) as EscalationResumePolicy,
+      recommendedOption: r.recommended_option
+        ? String(r.recommended_option)
+        : r.recommendation_json
+          ? ((JSON.parse(String(r.recommendation_json)) as DecisionRecommendation).optionId ?? null)
+          : null,
+      options: (() => {
+        const rawTyped = JSON.parse(String(r.typed_options_json || "[]")) as TypedEscalationOption[];
+        if (rawTyped.length > 0) return rawTyped;
+        const repOpts = JSON.parse(String(r.options_json || "[]")) as DecisionOption[];
+        return repOpts.map((o) => ({ id: o.id, label: o.label, description: o.summary }));
+      })(),
+      snoozeUntil: r.snooze_until !== null && r.snooze_until !== undefined ? Number(r.snooze_until) : null,
+      engagementId: r.engagement_id ? String(r.engagement_id) : null,
+      customReply: r.custom_reply ? String(r.custom_reply) : null,
       createdAt: Number(r.created_at),
       expiresAt: r.expires_at !== null && r.expires_at !== undefined ? Number(r.expires_at) : null,
       decidedAt: r.decided_at !== null && r.decided_at !== undefined ? Number(r.decided_at) : null,
@@ -3896,8 +4198,8 @@ export class StateDatabase {
     this.runAtomicWrite(() => {
       this.db
         .query(
-          `INSERT INTO bot_profiles (id, name, role, description, purpose, scope, default_provider, default_model, autonomy_level, reasoning_effort, system_prompt_suffix, allowed_tools_json, tasks_completed, evolution_count, seal_order, seal_svg_path, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO bot_profiles (id, name, role, description, purpose, scope, default_provider, default_model, provider_instance_id, harness, autonomy_level, reasoning_effort, system_prompt_suffix, allowed_tools_json, disabled_skills_json, tasks_completed, evolution_count, seal_order, seal_svg_path, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              role = excluded.role,
@@ -3906,10 +4208,13 @@ export class StateDatabase {
              scope = excluded.scope,
              default_provider = excluded.default_provider,
              default_model = excluded.default_model,
+             provider_instance_id = CASE WHEN ? = 1 THEN excluded.provider_instance_id ELSE bot_profiles.provider_instance_id END,
+             harness = CASE WHEN ? = 1 THEN excluded.harness ELSE bot_profiles.harness END,
              autonomy_level = excluded.autonomy_level,
              reasoning_effort = excluded.reasoning_effort,
              system_prompt_suffix = excluded.system_prompt_suffix,
              allowed_tools_json = excluded.allowed_tools_json,
+             disabled_skills_json = CASE WHEN ? = 1 THEN excluded.disabled_skills_json ELSE bot_profiles.disabled_skills_json END,
              tasks_completed = CASE WHEN ? = 1 THEN excluded.tasks_completed ELSE bot_profiles.tasks_completed END,
              evolution_count = CASE WHEN ? = 1 THEN excluded.evolution_count ELSE bot_profiles.evolution_count END,
              seal_order = excluded.seal_order,
@@ -3925,10 +4230,13 @@ export class StateDatabase {
           p.scope,
           p.defaultProvider ?? null,
           p.defaultModel ?? null,
+          p.providerInstanceId ?? null,
+          p.harness ?? null,
           p.autonomyLevel ?? null,
           p.reasoningEffort ?? null,
           p.systemPromptSuffix ?? null,
           JSON.stringify(p.allowedTools ?? []),
+          JSON.stringify(p.disabledSkills ?? []),
           p.tasksCompleted ?? 0,
           p.evolutionCount ?? 0,
           p.sealOrder,
@@ -3936,9 +4244,23 @@ export class StateDatabase {
           p.createdAt,
           p.updatedAt,
           p.purpose !== undefined ? 1 : 0,
+          p.providerInstanceId !== undefined ? 1 : 0,
+          p.harness !== undefined ? 1 : 0,
+          p.disabledSkills !== undefined ? 1 : 0,
           p.tasksCompleted !== undefined ? 1 : 0,
           p.evolutionCount !== undefined ? 1 : 0,
         );
+
+      if (p.boundMcpServerIds !== undefined) {
+        this.db.query("DELETE FROM bot_profile_mcp_servers WHERE profile_id = ?").run(p.id);
+        const nowMcp = p.updatedAt || Date.now();
+        const insertMcp = this.db.query(
+          "INSERT OR IGNORE INTO bot_profile_mcp_servers (profile_id, server_id, created_at) VALUES (?, ?, ?)",
+        );
+        for (const serverId of new Set(p.boundMcpServerIds.map((s) => s.trim()).filter(Boolean))) {
+          insertMcp.run(p.id, serverId, nowMcp);
+        }
+      }
 
       if (p.boundSkillIds !== undefined) {
         this.db.query("DELETE FROM bot_profile_skills WHERE profile_id = ?").run(p.id);
@@ -3963,7 +4285,7 @@ export class StateDatabase {
   public getBotProfile(id: string): BotProfileRecord | null {
     const r = this.db.query("SELECT * FROM bot_profiles WHERE id = ?").get(id) as Record<string, unknown> | null;
     if (!r) return null;
-    return this.mapBotProfile(r, this.listProfileSkillIds(id));
+    return this.mapBotProfile(r, this.listProfileSkillIds(id), this.listProfileMcpServerIds(id));
   }
 
   public listBotProfiles(): BotProfileRecord[] {
@@ -3982,7 +4304,21 @@ export class StateDatabase {
       }
       arr.push(String(sr.skill_id));
     }
-    return rows.map((r) => this.mapBotProfile(r, skillsByProfile.get(String(r.id)) ?? []));
+    const mcpRows = this.db
+      .query("SELECT profile_id, server_id FROM bot_profile_mcp_servers ORDER BY created_at ASC")
+      .all() as Array<{ profile_id: string; server_id: string }>;
+    const mcpByProfile = new Map<string, string[]>();
+    for (const mr of mcpRows) {
+      let arr = mcpByProfile.get(mr.profile_id);
+      if (!arr) {
+        arr = [];
+        mcpByProfile.set(mr.profile_id, arr);
+      }
+      arr.push(String(mr.server_id));
+    }
+    return rows.map((r) =>
+      this.mapBotProfile(r, skillsByProfile.get(String(r.id)) ?? [], mcpByProfile.get(String(r.id)) ?? []),
+    );
   }
 
   public deleteBotProfile(id: string): boolean {
@@ -4017,8 +4353,20 @@ export class StateDatabase {
     return rows.map((r) => String(r.skill_id));
   }
 
-  private mapBotProfile(r: Record<string, unknown>, boundSkillIds: string[]): BotProfileRecord {
+  public listSkillIdsBoundToOtherProfiles(profileId: string): string[] {
+    const rows = this.db
+      .query("SELECT DISTINCT skill_id FROM bot_profile_skills WHERE profile_id != ?")
+      .all(profileId) as Array<{ skill_id: string }>;
+    return rows.map((r) => String(r.skill_id));
+  }
+
+  private mapBotProfile(
+    r: Record<string, unknown>,
+    boundSkillIds: string[],
+    boundMcpServerIds: string[] = [],
+  ): BotProfileRecord {
     const allowedTools = JSON.parse(String(r.allowed_tools_json || "[]")) as string[];
+    const disabledSkills = JSON.parse(String(r.disabled_skills_json || "[]")) as string[];
     return {
       id: String(r.id),
       name: String(r.name),
@@ -4028,11 +4376,15 @@ export class StateDatabase {
       scope: String(r.scope) as AgentScope,
       defaultProvider: r.default_provider ? String(r.default_provider) : null,
       defaultModel: r.default_model ? String(r.default_model) : null,
+      providerInstanceId: r.provider_instance_id ? String(r.provider_instance_id) : null,
+      harness: r.harness ? (String(r.harness) as ProviderInstanceDriver) : null,
       ...(r.autonomy_level ? { autonomyLevel: String(r.autonomy_level) as AutonomyLevel } : {}),
       ...(r.reasoning_effort ? { reasoningEffort: String(r.reasoning_effort) as ReasoningEffort } : {}),
       systemPromptSuffix: r.system_prompt_suffix ? String(r.system_prompt_suffix) : null,
       ...(allowedTools.length > 0 ? { allowedTools } : {}),
       boundSkillIds,
+      ...(disabledSkills.length > 0 ? { disabledSkills } : {}),
+      ...(boundMcpServerIds.length > 0 ? { boundMcpServerIds } : {}),
       tasksCompleted: Number(r.tasks_completed ?? 0),
       evolutionCount: Number(r.evolution_count ?? 0),
       sealOrder: String(r.seal_order) as SealOrder,
@@ -4234,10 +4586,14 @@ export class StateDatabase {
                lease_token = ?,
                lease_expires_at = ?,
                last_heartbeat_at = ?,
+               claimed_at = CASE
+                 WHEN status = 'claimed' AND claimed_at IS NOT NULL THEN claimed_at
+                 ELSE ?
+               END,
                updated_at = ?
            WHERE id = ?`,
         )
-        .run(params.agentId, params.agentId, params.leaseToken, expiresAt, now, now, params.taskId);
+        .run(params.agentId, params.agentId, params.leaseToken, expiresAt, now, now, now, params.taskId);
 
       const upsertLease = this.db.query(
         `INSERT OR REPLACE INTO artifact_leases (resource_key, project_id, task_id, agent_id, lease_token, acquired_at, heartbeat_at, expires_at)
@@ -5097,6 +5453,291 @@ export class StateDatabase {
       startTs: Number(r.start_ts),
       endTs: r.end_ts !== null && r.end_ts !== undefined ? Number(r.end_ts) : null,
       attributes,
+    };
+  }
+
+  public appendTeamChatMessage(msg: TeamChatMessageRecord): TeamChatMessageRecord {
+    this.db
+      .query(
+        `INSERT INTO team_chat_messages (id, project_id, engagement_id, sender_type, sender_agent_id, sender_name, content, mentioned_agent_ids_json, routed_agent_ids_json, pm_agent_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        msg.id,
+        msg.projectId,
+        msg.engagementId,
+        msg.senderType,
+        msg.senderAgentId ?? null,
+        msg.senderName,
+        msg.content,
+        JSON.stringify(msg.mentionedAgentIds ?? []),
+        JSON.stringify(msg.routedAgentIds ?? []),
+        msg.pmAgentId ?? null,
+        msg.createdAt,
+      );
+    return msg;
+  }
+
+  public listTeamChatMessages(projectId: string, engagementId: string, limit = 100): TeamChatMessageRecord[] {
+    const capped = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const rows = this.db
+      .query(
+        `SELECT * FROM (
+           SELECT *, rowid AS _rid FROM team_chat_messages
+           WHERE project_id = ? AND engagement_id = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?
+         ) ORDER BY created_at ASC, _rid ASC`,
+      )
+      .all(projectId, engagementId, capped) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      engagementId: String(r.engagement_id),
+      senderType: String(r.sender_type) as TeamChatMessageRecord["senderType"],
+      senderAgentId: r.sender_agent_id ? String(r.sender_agent_id) : null,
+      senderName: String(r.sender_name),
+      content: String(r.content),
+      mentionedAgentIds: JSON.parse(String(r.mentioned_agent_ids_json || "[]")) as string[],
+      routedAgentIds: JSON.parse(String(r.routed_agent_ids_json || "[]")) as string[],
+      pmAgentId: r.pm_agent_id ? String(r.pm_agent_id) : null,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  // --- Schema v8: Provider Instances ---
+
+  public upsertProviderInstance(inst: ProviderInstanceConfig): ProviderInstanceConfig {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO provider_instances (id, label, driver, command, args_json, config_dir, default_model, provider_key, auth_mode, auth_status, env_overrides_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           label = excluded.label,
+           driver = excluded.driver,
+           command = excluded.command,
+           args_json = excluded.args_json,
+           config_dir = excluded.config_dir,
+           default_model = excluded.default_model,
+           provider_key = excluded.provider_key,
+           auth_mode = excluded.auth_mode,
+           auth_status = excluded.auth_status,
+           env_overrides_json = excluded.env_overrides_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        inst.id,
+        inst.label,
+        inst.driver,
+        inst.command ?? null,
+        JSON.stringify(inst.args ?? []),
+        inst.configDir ?? null,
+        inst.defaultModel ?? null,
+        inst.providerKey ?? null,
+        inst.authMode,
+        inst.authStatus,
+        JSON.stringify(inst.envOverrides ?? {}),
+        inst.createdAt,
+        inst.updatedAt,
+      );
+    return inst;
+  }
+
+  public getProviderInstance(id: string): ProviderInstanceConfig | null {
+    const r = this.db.query("SELECT * FROM provider_instances WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapProviderInstance(r) : null;
+  }
+
+  public listProviderInstances(): ProviderInstanceConfig[] {
+    const rows = this.db
+      .query("SELECT * FROM provider_instances ORDER BY label ASC, created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProviderInstance(r));
+  }
+
+  public deleteProviderInstance(id: string): boolean {
+    this.assertWritable();
+    const res = this.db.query("DELETE FROM provider_instances WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  public updateProviderInstanceStatus(id: string, authStatus: ProviderInstanceAuthStatus): ProviderInstanceConfig | null {
+    this.assertWritable();
+    const row = this.db
+      .query("UPDATE provider_instances SET auth_status = ?, updated_at = ? WHERE id = ? RETURNING *")
+      .get(authStatus, Date.now(), id) as Record<string, unknown> | null;
+    return row ? this.mapProviderInstance(row) : null;
+  }
+
+  private mapProviderInstance(r: Record<string, unknown>): ProviderInstanceConfig {
+    return {
+      id: String(r.id),
+      label: String(r.label),
+      driver: String(r.driver) as ProviderInstanceDriver,
+      command: r.command ? String(r.command) : null,
+      args: JSON.parse(String(r.args_json || "[]")) as string[],
+      configDir: r.config_dir ? String(r.config_dir) : null,
+      defaultModel: r.default_model ? String(r.default_model) : null,
+      providerKey: r.provider_key ? String(r.provider_key) : null,
+      authMode: String(r.auth_mode || "cli_login") as ProviderInstanceAuthMode,
+      authStatus: String(r.auth_status || "unknown") as ProviderInstanceAuthStatus,
+      envOverrides: JSON.parse(String(r.env_overrides_json || "{}")) as Record<string, string>,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  // --- Schema v8: External MCP Servers & Per-Bot Bindings ---
+
+  public upsertMcpServer(srv: McpServerConfigRecord): McpServerConfigRecord {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO mcp_servers (id, name, transport, command, args_json, url, env_json, headers_json, secret_refs_json, enabled, cached_tools_json, last_tested_at, last_status, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           transport = excluded.transport,
+           command = excluded.command,
+           args_json = excluded.args_json,
+           url = excluded.url,
+           env_json = excluded.env_json,
+           headers_json = excluded.headers_json,
+           secret_refs_json = excluded.secret_refs_json,
+           enabled = excluded.enabled,
+           cached_tools_json = excluded.cached_tools_json,
+           last_tested_at = excluded.last_tested_at,
+           last_status = excluded.last_status,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        srv.id,
+        srv.name,
+        srv.transport,
+        srv.command ?? null,
+        JSON.stringify(srv.args ?? []),
+        srv.url ?? null,
+        JSON.stringify(srv.env ?? {}),
+        JSON.stringify(srv.headers ?? {}),
+        JSON.stringify(srv.secretRefs ?? {}),
+        srv.enabled ? 1 : 0,
+        JSON.stringify(srv.cachedTools ?? []),
+        srv.lastTestedAt ?? null,
+        srv.lastStatus ?? "unknown",
+        srv.lastError ?? null,
+        srv.createdAt,
+        srv.updatedAt,
+      );
+    return srv;
+  }
+
+  public getMcpServer(id: string): McpServerConfigRecord | null {
+    const r = this.db.query("SELECT * FROM mcp_servers WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapMcpServer(r) : null;
+  }
+
+  public getMcpServerByName(name: string): McpServerConfigRecord | null {
+    const r = this.db.query("SELECT * FROM mcp_servers WHERE name = ?").get(name) as Record<string, unknown> | null;
+    return r ? this.mapMcpServer(r) : null;
+  }
+
+  public listMcpServers(): McpServerConfigRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM mcp_servers ORDER BY name ASC, created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMcpServer(r));
+  }
+
+  public deleteMcpServer(id: string): boolean {
+    this.assertWritable();
+    return this.runAtomicWrite(() => {
+      this.db.query("DELETE FROM bot_profile_mcp_servers WHERE server_id = ?").run(id);
+      const res = this.db.query("DELETE FROM mcp_servers WHERE id = ?").run(id);
+      return res.changes > 0;
+    });
+  }
+
+  public updateMcpServerDiscovery(params: {
+    id: string;
+    cachedTools: McpToolSchemaEntry[];
+    lastStatus: "ok" | "error" | "unknown";
+    lastError?: string | null;
+    lastTestedAt?: number;
+  }): McpServerConfigRecord | null {
+    this.assertWritable();
+    const now = params.lastTestedAt ?? Date.now();
+    const row = this.db
+      .query(
+        `UPDATE mcp_servers
+         SET cached_tools_json = ?, last_status = ?, last_error = ?, last_tested_at = ?, updated_at = ?
+         WHERE id = ?
+         RETURNING *`,
+      )
+      .get(
+        JSON.stringify(params.cachedTools ?? []),
+        params.lastStatus,
+        params.lastError ?? null,
+        now,
+        now,
+        params.id,
+      ) as Record<string, unknown> | null;
+    return row ? this.mapMcpServer(row) : null;
+  }
+
+  public bindMcpServerToProfile(profileId: string, serverId: string): void {
+    this.assertWritable();
+    this.db
+      .query("INSERT OR IGNORE INTO bot_profile_mcp_servers (profile_id, server_id, created_at) VALUES (?, ?, ?)")
+      .run(profileId, serverId, Date.now());
+  }
+
+  public unbindMcpServerFromProfile(profileId: string, serverId: string): boolean {
+    this.assertWritable();
+    const res = this.db
+      .query("DELETE FROM bot_profile_mcp_servers WHERE profile_id = ? AND server_id = ?")
+      .run(profileId, serverId);
+    return res.changes > 0;
+  }
+
+  public listProfileMcpServerIds(profileId: string): string[] {
+    const rows = this.db
+      .query("SELECT server_id FROM bot_profile_mcp_servers WHERE profile_id = ? ORDER BY created_at ASC")
+      .all(profileId) as Array<{ server_id: string }>;
+    return rows.map((r) => String(r.server_id));
+  }
+
+  public listProfileMcpServers(profileId: string): McpServerConfigRecord[] {
+    const rows = this.db
+      .query(
+        `SELECT m.* FROM mcp_servers m
+         JOIN bot_profile_mcp_servers b ON b.server_id = m.id
+         WHERE b.profile_id = ? AND m.enabled = 1
+         ORDER BY m.name ASC`,
+      )
+      .all(profileId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMcpServer(r));
+  }
+
+  private mapMcpServer(r: Record<string, unknown>): McpServerConfigRecord {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      transport: String(r.transport) as McpServerTransport,
+      command: r.command ? String(r.command) : null,
+      args: JSON.parse(String(r.args_json || "[]")) as string[],
+      url: r.url ? String(r.url) : null,
+      env: JSON.parse(String(r.env_json || "{}")) as Record<string, string>,
+      headers: JSON.parse(String(r.headers_json || "{}")) as Record<string, string>,
+      secretRefs: JSON.parse(String(r.secret_refs_json || "{}")) as Record<string, string>,
+      enabled: Number(r.enabled) !== 0,
+      cachedTools: JSON.parse(String(r.cached_tools_json || "[]")) as McpToolSchemaEntry[],
+      lastTestedAt: r.last_tested_at !== null && r.last_tested_at !== undefined ? Number(r.last_tested_at) : null,
+      lastStatus: String(r.last_status || "unknown") as "ok" | "error" | "unknown",
+      lastError: r.last_error ? String(r.last_error) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
     };
   }
 

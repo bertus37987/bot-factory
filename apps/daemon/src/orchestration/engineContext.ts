@@ -1,6 +1,7 @@
 import type {
   AgentRecord,
   AutonomyLevel,
+  ExplicitRouteOverride,
   HubConfig,
   PermissionRequestRecord,
   QuietStatusProjection,
@@ -15,7 +16,9 @@ import type { CostLedgerService } from "../cost/costLedgerService";
 import type { StateDatabase } from "../db/database";
 import type { TraceService } from "../diagnostics/traceService";
 import type { EscalationService } from "../escalations/escalationService";
+import type { ProjectMergeQueue } from "../git/mergeQueue";
 import type { DaemonKernel } from "../kernel";
+import type { McpServerRegistry } from "../mcp/mcpServerRegistry";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { SelfModManager } from "../phase3/selfMod";
 import type { IndependentVerifier } from "../phase3/verifier";
@@ -40,6 +43,7 @@ export interface RunAgentTurnOptions {
   missionId?: string;
   reasoningEffort?: ReasoningEffort;
   autonomyLevel?: AutonomyLevel;
+  explicitOverride?: ExplicitRouteOverride;
 }
 
 export interface RunAgentTurnResult {
@@ -102,11 +106,14 @@ export interface EngineOperations {
   botEvolutionService: BotEvolutionService;
   subagentManager: SubagentManager;
   autonomyLoop: AutonomyLoop;
+  mergeQueue: ProjectMergeQueue;
+  mcpServerRegistry: McpServerRegistry;
   metaAgentId: string;
   sessionHandles: Map<string, RuntimeSessionHandle>;
   agentTurnPrefs: Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>;
   agentControlGen: Map<string, number>;
   activeAgentEffectIds: Map<string, string>;
+  activePmHandoverHops: Map<string, { hop: number; setAt: number }>;
 
   getBoundPort(): number | null;
   getDaemonUrl(): string;
@@ -140,12 +147,27 @@ export interface EngineOperations {
   runAgentTurn(agentId: string, userText: string, opts: RunAgentTurnOptions): Promise<RunAgentTurnResult>;
   recordTurnFailure(params: RecordTurnFailureParams): void;
   cleanupUnusedWorktreeOnHardStop(agentId: string): Promise<void>;
-  executePeerTask(projectId: string, taskId: string, agentId: string): Promise<void>;
+  executePeerTask(
+    projectId: string,
+    taskId: string,
+    agentId: string,
+    opts?: { explicitOverride?: ExplicitRouteOverride },
+  ): Promise<void>;
   executeTaskVerification(projectId: string, taskId: string, checks?: string[]): Promise<void>;
   executeDebatePmEscalation(projectId: string, debateId: string): Promise<void>;
   executeSelfModVerification(proposalId: string): Promise<void>;
   executeCheckpointRollback(projectId: string, agentId: string, currentCwd: string, checkpointId: string): Promise<void>;
   executeTaskMerge(params: ExecuteTaskMergeParams): Promise<void>;
+  executeTeamChatTurn(params: {
+    projectId: string;
+    engagementId: string;
+    agentId: string;
+    pmAgentId: string | null;
+    message: string;
+    isDirectMention: boolean;
+    reasoningEffort?: ReasoningEffort;
+    autonomyLevel?: AutonomyLevel;
+  }): Promise<void>;
   executeQuickRun(params: { projectId: string; goalId: string; taskId: string; agentId: string }): Promise<void>;
   executeEngagementCrossCheck(params: {
     auditId: string;

@@ -6,11 +6,12 @@ import type {
   DebateRecord,
   ProjectRecord,
   TaskRecord,
+  TeamChatMessageRecord,
   TimelineItem,
   VerificationReportRecord,
 } from "@bot-factory/shared";
 import { ArrowUpRight, AtSign, ChevronRight, CornerDownRight, GitMerge, Play, ShieldCheck } from "lucide-react";
-import { useCallback, useMemo, useState, type JSX } from "react";
+import { memo, useCallback, useMemo, useState, type JSX } from "react";
 import {
   BotAvatar,
   GroupAvatarCluster,
@@ -35,7 +36,9 @@ export interface BotChatStreamProps {
   activeAgent: AgentRecord | null;
   metaAgentId?: string | null;
   agents: AgentRecord[];
+  allProjectAgents?: AgentRecord[];
   timeline: TimelineItem[];
+  teamChatMessages?: TeamChatMessageRecord[];
   streamingStore?: StreamingStore;
   streamingBotTextByAgent?: Record<string, string>;
   streamingBotThoughtByAgent?: Record<string, string>;
@@ -191,18 +194,248 @@ type FeedNode =
 
 type RawEvent =
   | { ts: number; ord: number; type: "timeline"; item: TimelineItem }
+  | { ts: number; ord: number; type: "team_chat"; msg: TeamChatMessageRecord }
   | { ts: number; ord: number; type: "debate_msg"; msg: DebateMessageRecord; debate: DebateRecord }
   | { ts: number; ord: number; type: "system"; text: string }
   | { ts: number; ord: number; type: "verify"; report: VerificationReportRecord }
   | { ts: number; ord: number; type: "artifact"; artifact: ArtifactEntry };
 
-export function BotChatStream({
+const BotStreamingBubble = memo(function BotStreamingBubble({
+  agent,
+  text,
+  thought,
+}: {
+  agent: AgentRecord;
+  text: string;
+  thought: string;
+}) {
+  let meta: ResolvedBotMeta | null = null;
+  try {
+    meta = resolveBotRole(agent);
+  } catch {
+    meta = null;
+  }
+  const streamRoleClass = meta ? `role-${meta.role}` : "";
+  return (
+    <div className="group-msg-row side-left msg-side-left">
+      {meta ? (
+        <span style={{ display: "inline-flex", flexShrink: 0 }}>
+          <BotAvatar
+            role={meta.role}
+            size={32}
+            live
+            decorative
+            status="working"
+            seed={agent.id}
+          />
+        </span>
+      ) : (
+        <span className="bcs-avatar-fallback" style={{ borderRadius: "9999px" }}>
+          {agent.name.charAt(0).toUpperCase()}
+        </span>
+      )}
+      <div className="group-msg-stack" style={{ maxWidth: "min(680px, 92%)" }}>
+        <div className="bcs-msg-head">
+          <span className="bcs-msg-name">{agent.name}</span>
+          <span className="bcs-msg-time">streaming</span>
+        </div>
+        {thought.trim().length > 0 && (
+          <details className="bots-live-activity">
+            <summary>&gt; Live activity</summary>
+            <div className="chat-thought-pill">{thought}</div>
+          </details>
+        )}
+        {text.trim().length > 0 && (
+          <div
+            className={`bcs-bubble bot ${streamRoleClass}`.trim()}
+            style={{
+              background: "transparent",
+              border: "none",
+              borderLeft: `2px solid ${meta?.accentVar ?? "var(--nous-cobalt)"}`,
+              boxShadow: "none",
+              color: "var(--ink-primary)",
+              padding: "2px 0 2px 13px",
+            }}
+          >
+            <MarkdownRenderer content={text} streaming />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const BotStreamingAndWorking = memo(function BotStreamingAndWorking({
+  mode,
+  activeAgent,
+  agents,
+  streamingStore,
+  streamingBotTextByAgent,
+  streamingBotThoughtByAgent,
+  showWorkingOnly = false,
+}: {
+  mode: "single" | "group";
+  activeAgent: AgentRecord | null;
+  agents: AgentRecord[];
+  streamingStore?: StreamingStore;
+  streamingBotTextByAgent?: Record<string, string>;
+  streamingBotThoughtByAgent?: Record<string, string>;
+  showWorkingOnly?: boolean;
+}) {
+  const storeStreaming = useBotsStreaming(streamingStore ?? NOOP_STREAMING_STORE);
+  const resolvedText = streamingStore
+    ? storeStreaming.textByAgent
+    : (streamingBotTextByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.textByAgent);
+  const resolvedThought = streamingStore
+    ? storeStreaming.thoughtByAgent
+    : (streamingBotThoughtByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.thoughtByAgent);
+
+  const candidates = mode === "single" ? (activeAgent ? [activeAgent] : []) : agents;
+  const streamingEntries: Array<{ agent: AgentRecord; text: string; thought: string }> = [];
+  const streamingIds = new Set<string>();
+  for (const ag of candidates) {
+    const text = resolvedText[ag.id] ?? "";
+    const thought = resolvedThought[ag.id] ?? "";
+    if (text.trim().length > 0 || thought.trim().length > 0) {
+      streamingEntries.push({ agent: ag, text, thought });
+      streamingIds.add(ag.id);
+    }
+  }
+
+  if (!showWorkingOnly) {
+    return (
+      <>
+        {streamingEntries.map(({ agent, text, thought }) => (
+          <BotStreamingBubble key={`stream-${agent.id}`} agent={agent} text={text} thought={thought} />
+        ))}
+      </>
+    );
+  }
+
+  const workingAgents =
+    mode === "single"
+      ? activeAgent?.status === "working" && !streamingIds.has(activeAgent.id)
+        ? [activeAgent]
+        : []
+      : agents.filter((a) => a.status === "working" && !streamingIds.has(a.id));
+
+  return (
+    <>
+      {workingAgents.slice(0, 3).map((a) => {
+        let liveMeta: ResolvedBotMeta | null = null;
+        try {
+          liveMeta = resolveBotRole(a);
+        } catch {
+          liveMeta = null;
+        }
+        return (
+          <div key={a.id} className="bcs-live">
+            {liveMeta ? (
+              <span style={{ display: "inline-flex", flexShrink: 0 }}>
+                <BotAvatar
+                  role={liveMeta.role}
+                  size={32}
+                  live
+                  decorative
+                  agentStatus={a.status}
+                  seed={a.id}
+                />
+              </span>
+            ) : (
+              <span className="bcs-avatar-fallback" style={{ borderRadius: "9999px" }}>
+                {a.name.charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span className="bcs-live-text">
+              {a.name} is working {a.worktreeBranch ? `on ${a.worktreeBranch}` : "in worktree"}…
+            </span>
+          </div>
+        );
+      })}
+      {workingAgents.length > 3 && (
+        <div className="bcs-live-more">+{workingAgents.length - 3} more active</div>
+      )}
+    </>
+  );
+});
+
+const BotEmptyState = memo(function BotEmptyState({
+  mode,
+  project,
+  activeAgent,
+  agents,
+  streamingStore,
+  streamingBotTextByAgent,
+  streamingBotThoughtByAgent,
+}: {
+  mode: "single" | "group";
+  project: ProjectRecord;
+  activeAgent: AgentRecord | null;
+  agents: AgentRecord[];
+  streamingStore?: StreamingStore;
+  streamingBotTextByAgent?: Record<string, string>;
+  streamingBotThoughtByAgent?: Record<string, string>;
+}) {
+  const storeStreaming = useBotsStreaming(streamingStore ?? NOOP_STREAMING_STORE);
+  const resolvedText = streamingStore
+    ? storeStreaming.textByAgent
+    : (streamingBotTextByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.textByAgent);
+  const resolvedThought = streamingStore
+    ? storeStreaming.thoughtByAgent
+    : (streamingBotThoughtByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.thoughtByAgent);
+  const candidates = mode === "single" ? (activeAgent ? [activeAgent] : []) : agents;
+  const hasStream = candidates.some(
+    (ag) => (resolvedText[ag.id] ?? "").trim().length > 0 || (resolvedThought[ag.id] ?? "").trim().length > 0,
+  );
+  if (hasStream) return null;
+
+  return (
+    <div className="bcs-empty">
+      {mode === "group" ? (
+        <GroupAvatarCluster
+          roles={agents.map((agent) => resolveBotRole(agent).role)}
+          totalCount={agents.length}
+          size={144}
+        />
+      ) : activeAgent ? (
+        <BotAvatar
+          role={resolveBotRole(activeAgent).role}
+          size={168}
+          live
+          agentStatus={activeAgent.status}
+          seed={activeAgent.id}
+        />
+      ) : (
+        <BotAvatar role="cub" size={168} seed="empty-bot" />
+      )}
+      <div
+        className="bcs-empty-title"
+        style={{
+          fontFamily: 'var(--font-display, "EB Garamond", Georgia, serif)',
+          fontSize: "22px",
+          fontWeight: 500,
+        }}
+      >
+        {mode === "group" ? `${project.name} · Team-Chat` : (activeAgent?.name ?? "Bot")}
+      </div>
+      <div className="bcs-empty-sub">
+        {mode === "group"
+          ? "Noch keine Team-Nachrichten. Normale Nachrichten gehen an den Team-PM, @BotName direkt an den Bot."
+          : "Noch keine Einträge. Nachrichten, Werkzeug-Schritte und Artefakte erscheinen hier."}
+      </div>
+    </div>
+  );
+});
+
+export const BotChatStream = memo(function BotChatStream({
   mode,
   project,
   activeAgent,
   metaAgentId,
   agents,
+  allProjectAgents,
   timeline,
+  teamChatMessages = [],
   streamingStore,
   streamingBotTextByAgent,
   streamingBotThoughtByAgent,
@@ -224,13 +457,6 @@ export function BotChatStream({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [pendingTaskAction, setPendingTaskAction] = useState<string | null>(null);
   const { viewportRef, contentRef, following, jumpToLatest } = useFollowLatest();
-  const storeStreaming = useBotsStreaming(streamingStore ?? NOOP_STREAMING_STORE);
-  const resolvedBotTextByAgent = streamingStore
-    ? storeStreaming.textByAgent
-    : (streamingBotTextByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.textByAgent);
-  const resolvedBotThoughtByAgent = streamingStore
-    ? storeStreaming.thoughtByAgent
-    : (streamingBotThoughtByAgent ?? EMPTY_BOT_STREAM_SNAPSHOT.thoughtByAgent);
 
   const toggle = (key: string) => setExpanded((m) => ({ ...m, [key]: !m[key] }));
 
@@ -320,7 +546,25 @@ export function BotChatStream({
     const raw: RawEvent[] = [];
     let ord = 0;
 
+    if (mode === "group" && teamChatMessages.length > 0) {
+      for (const chatMsg of teamChatMessages) {
+        raw.push({ ts: chatMsg.createdAt, ord: ord++, type: "team_chat", msg: chatMsg });
+      }
+    }
+
     for (const item of timeline) {
+      // Avoid duplicate bubbles in Team Group Chat when a team_chat_messages row mirrors the same user/bot message.
+      if (mode === "group" && teamChatMessages.length > 0 && item.kind === "message") {
+        const itemText = item.content.trim();
+        const isUserItem = item.role === "user" || item.senderRole === "user";
+        const isMirrored = teamChatMessages.some((chatMsg) => {
+          if (chatMsg.content.trim() !== itemText) return false;
+          if (Math.abs(chatMsg.createdAt - item.createdAt) > 10_000) return false;
+          if (isUserItem) return chatMsg.senderType === "user";
+          return chatMsg.senderType === "agent" && chatMsg.senderAgentId === item.agentId;
+        });
+        if (isMirrored) continue;
+      }
       raw.push({ ts: item.createdAt, ord: ord++, type: "timeline", item });
     }
 
@@ -485,7 +729,49 @@ export function BotChatStream({
 
       flushTrace();
       maybeSep(ev.ts);
-      if (ev.type === "debate_msg") {
+      if (ev.type === "team_chat") {
+        const cm = ev.msg;
+        if (cm.senderType === "system" && !cm.senderAgentId && !/übergabe/i.test(cm.content)) {
+          nodes.push({ kind: "system", key: `tchat-sys-${cm.id}`, ts: ev.ts, text: cm.content });
+          continue;
+        }
+        const projectPool = allProjectAgents ?? agents;
+        const senderAgent = cm.senderAgentId
+          ? projectPool.find((a) => a.id === cm.senderAgentId) ?? null
+          : null;
+        const isExternalPmHandover =
+          cm.senderType === "system" ||
+          Boolean(senderAgent && !agentById.has(senderAgent.id)) ||
+          Boolean(
+            cm.pmAgentId &&
+              cm.senderAgentId &&
+              cm.pmAgentId !== cm.senderAgentId &&
+              senderAgent?.scope === "project",
+          );
+        const speaker: SpeakerInfo =
+          cm.senderType === "user"
+            ? { human: true, name: cm.senderName || "Du", meta: null, agent: null }
+            : senderAgent
+              ? speakerFor(senderAgent.id, false, false)
+              : { human: false, name: cm.senderName || "Team-PM", meta: null, agent: null };
+        const eyebrow = isExternalPmHandover
+          ? `Übergabe von ${cm.senderName}`
+          : cm.routedAgentIds.length > 0 && cm.senderType === "user"
+            ? `Gerichtet an ${cm.routedAgentIds
+                .map((id) => projectPool.find((a) => a.id === id)?.name)
+                .filter(Boolean)
+                .join(", ")}`
+            : undefined;
+        nodes.push({
+          kind: "msg",
+          key: `tchat-${cm.id}`,
+          ts: ev.ts,
+          side: sideFor(speaker),
+          speaker,
+          text: cm.content,
+          eyebrow,
+        });
+      } else if (ev.type === "debate_msg") {
         const speaker = speakerFor(ev.msg.agentId, false, false);
         nodes.push({
           kind: "msg",
@@ -510,30 +796,9 @@ export function BotChatStream({
     flushTrace();
     return nodes;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeline, debates, debateMessages, scopedVerifications, scopedArtifacts, mode, agentById, activeAgent, agents, teamLead, metaAgentId, speakerFor, sideFor]);
-
-  // Active streaming turns
-  const streamingEntries = useMemo(() => {
-    const candidates = mode === "single" ? (activeAgent ? [activeAgent] : []) : agents;
-    const out: Array<{ agent: AgentRecord; text: string; thought: string }> = [];
-    for (const ag of candidates) {
-      const text = resolvedBotTextByAgent[ag.id] ?? "";
-      const thought = resolvedBotThoughtByAgent[ag.id] ?? "";
-      if (text.trim().length > 0 || thought.trim().length > 0) {
-        out.push({ agent: ag, text, thought });
-      }
-    }
-    return out;
-  }, [mode, activeAgent, agents, resolvedBotTextByAgent, resolvedBotThoughtByAgent]);
+  }, [timeline, teamChatMessages, allProjectAgents, debates, debateMessages, scopedVerifications, scopedArtifacts, mode, agentById, activeAgent, agents, teamLead, metaAgentId, speakerFor, sideFor]);
 
   const doneTasks = tasks.filter((t) => t.status === "verified" || t.status === "merged").length;
-  const streamingIds = new Set(streamingEntries.map((e) => e.agent.id));
-  const workingAgents =
-    mode === "single"
-      ? activeAgent?.status === "working" && !streamingIds.has(activeAgent.id)
-        ? [activeAgent]
-        : []
-      : agents.filter((a) => a.status === "working" && !streamingIds.has(a.id));
 
   const runTaskAction = async (key: string, fn: () => Promise<void>) => {
     if (pendingTaskAction) return;
@@ -577,41 +842,16 @@ export function BotChatStream({
         </div>
       )}
       <div className="bcs-root" ref={contentRef}>
-      {feed.length === 0 && streamingEntries.length === 0 && (
-        <div className="bcs-empty">
-          {mode === "group" ? (
-            <GroupAvatarCluster
-              roles={agents.map((agent) => resolveBotRole(agent).role)}
-              totalCount={agents.length}
-              size={144}
-            />
-          ) : activeAgent ? (
-            <BotAvatar
-              role={resolveBotRole(activeAgent).role}
-              size={168}
-              live
-              agentStatus={activeAgent.status}
-              seed={activeAgent.id}
-            />
-          ) : (
-            <BotAvatar role="cub" size={168} seed="empty-bot" />
-          )}
-          <div
-            className="bcs-empty-title"
-            style={{
-              fontFamily: 'var(--font-display, "EB Garamond", Georgia, serif)',
-              fontSize: "22px",
-              fontWeight: 500,
-            }}
-          >
-            {mode === "group" ? `${project.name} · Group Chat` : (activeAgent?.name ?? "Bot")}
-          </div>
-          <div className="bcs-empty-sub">
-            {mode === "group"
-              ? "No team messages yet. Steering, replies, merges and verdicts appear here."
-              : "No timeline events yet. Messages, tool traces and artifacts appear here."}
-          </div>
-        </div>
+      {feed.length === 0 && (
+        <BotEmptyState
+          mode={mode}
+          project={project}
+          activeAgent={activeAgent}
+          agents={agents}
+          streamingStore={streamingStore}
+          streamingBotTextByAgent={streamingBotTextByAgent}
+          streamingBotThoughtByAgent={streamingBotThoughtByAgent}
+        />
       )}
 
       {feed.map((node, index) => {
@@ -680,6 +920,8 @@ export function BotChatStream({
                       size={32}
                       decorative
                       seed={speaker.agent?.id ?? speaker.meta.role}
+                      live={Boolean(speaker.agent)}
+                      agentStatus={speaker.agent?.status}
                     />
                   </button>
                 ) : (
@@ -743,7 +985,7 @@ export function BotChatStream({
                       : {
                           background: "transparent",
                           border: "none",
-                          borderLeft: `2px solid ${speaker.meta?.accentVar ?? "var(--nous-cobalt, #4a78ff)"}`,
+                          borderLeft: `2px solid ${speaker.meta?.accentVar ?? "var(--nous-cobalt)"}`,
                           boxShadow: "none",
                           color: "var(--ink-primary)",
                           padding: "2px 0 2px 13px",
@@ -805,7 +1047,7 @@ export function BotChatStream({
                 onClick={() => toggle(node.key)}
                 aria-expanded={open}
               >
-                <span aria-hidden="true" style={{ color: "var(--nous-cobalt, #4a78ff)" }}>
+                <span aria-hidden="true" style={{ color: "var(--nous-cobalt)" }}>
                   &gt;
                 </span>
                 <span>
@@ -891,64 +1133,15 @@ export function BotChatStream({
         return null;
       })}
 
-      {/* Live Streaming Bot Turns */}
-      {streamingEntries.map(({ agent, text, thought }) => {
-        let meta: ResolvedBotMeta | null = null;
-        try {
-          meta = resolveBotRole(agent);
-        } catch {
-          meta = null;
-        }
-        const side = "side-left msg-side-left";
-        const streamRoleClass = meta ? `role-${meta.role}` : "";
-        return (
-          <div key={`stream-${agent.id}`} className={`group-msg-row ${side}`}>
-            {meta ? (
-              <span style={{ display: "inline-flex", flexShrink: 0 }}>
-                <BotAvatar
-                  role={meta.role}
-                  size={32}
-                  live
-                  decorative
-                  status="working"
-                  seed={agent.id}
-                />
-              </span>
-            ) : (
-              <span className="bcs-avatar-fallback" style={{ borderRadius: "9999px" }}>
-                {agent.name.charAt(0).toUpperCase()}
-              </span>
-            )}
-            <div className="group-msg-stack" style={{ maxWidth: "min(680px, 92%)" }}>
-              <div className="bcs-msg-head">
-                <span className="bcs-msg-name">{agent.name}</span>
-                <span className="bcs-msg-time">streaming</span>
-              </div>
-              {thought.trim().length > 0 && (
-                <details className="bots-live-activity">
-                  <summary>&gt; Live activity</summary>
-                  <div className="chat-thought-pill">{thought}</div>
-                </details>
-              )}
-              {text.trim().length > 0 && (
-                <div
-                  className={`bcs-bubble bot ${streamRoleClass}`.trim()}
-                  style={{
-                    background: "transparent",
-                    border: "none",
-                    borderLeft: `2px solid ${meta?.accentVar ?? "var(--nous-cobalt, #4a78ff)"}`,
-                    boxShadow: "none",
-                    color: "var(--ink-primary)",
-                    padding: "2px 0 2px 13px",
-                  }}
-                >
-                  <MarkdownRenderer content={text} />
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })}
+      {/* Live Streaming Bot Turns (leaf subscription so historical feed rows do not re-render per frame) */}
+      <BotStreamingAndWorking
+        mode={mode}
+        activeAgent={activeAgent}
+        agents={agents}
+        streamingStore={streamingStore}
+        streamingBotTextByAgent={streamingBotTextByAgent}
+        streamingBotThoughtByAgent={streamingBotThoughtByAgent}
+      />
 
       {tasks.length > 0 && (
         <div className="bcs-progress">
@@ -1049,42 +1242,17 @@ export function BotChatStream({
         </div>
       )}
 
-      {workingAgents.slice(0, 3).map((a) => {
-        let liveMeta: ResolvedBotMeta | null = null;
-        try {
-          liveMeta = resolveBotRole(a);
-        } catch {
-          liveMeta = null;
-        }
-        return (
-          <div key={a.id} className="bcs-live">
-            {liveMeta ? (
-              <span style={{ display: "inline-flex", flexShrink: 0 }}>
-                <BotAvatar
-                  role={liveMeta.role}
-                  size={32}
-                  live
-                  decorative
-                  agentStatus={a.status}
-                  seed={a.id}
-                />
-              </span>
-            ) : (
-              <span className="bcs-avatar-fallback" style={{ borderRadius: "9999px" }}>
-                {a.name.charAt(0).toUpperCase()}
-              </span>
-            )}
-            <span className="bcs-live-text">
-              {a.name} is working {a.worktreeBranch ? `on ${a.worktreeBranch}` : "in worktree"}…
-            </span>
-          </div>
-        );
-      })}
-      {workingAgents.length > 3 && (
-        <div className="bcs-live-more">+{workingAgents.length - 3} more active</div>
-      )}
+      <BotStreamingAndWorking
+        mode={mode}
+        activeAgent={activeAgent}
+        agents={agents}
+        streamingStore={streamingStore}
+        streamingBotTextByAgent={streamingBotTextByAgent}
+        streamingBotThoughtByAgent={streamingBotThoughtByAgent}
+        showWorkingOnly
+      />
 
       </div>
     </section>
   );
-}
+});

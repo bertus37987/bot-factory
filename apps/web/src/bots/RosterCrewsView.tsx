@@ -4,8 +4,11 @@ import type {
   CrewMemberSpec,
   CrewRecord,
   FailurePolicy,
+  McpServerConfigRecord,
   ProjectEngagementRecord,
   ProjectRecord,
+  ProviderInstanceConfig,
+  ProviderInstanceDriver,
   SkillRecord,
 } from "@bot-factory/shared";
 import {
@@ -13,6 +16,7 @@ import {
   ChevronDown,
   ChevronUp,
   Layers,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -21,27 +25,43 @@ import {
   Wrench,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type JSX } from "react";
-import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
+import type { ProviderSummary, RpcCommandInput, UpdateBotProfileInput } from "../client/useBotFactory";
 
 export interface RosterCrewsViewProps {
   profiles: BotProfileRecord[];
   crews: CrewRecord[];
   agents: AgentRecord[];
   providers: ProviderSummary[];
+  providerInstances?: ProviderInstanceConfig[];
+  mcpServers?: McpServerConfigRecord[];
   activeProject: ProjectRecord | null;
   skillsCatalog?: SkillRecord[];
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
   onRefresh?: () => Promise<void>;
+  onUpdateBotProfile?: (input: UpdateBotProfileInput) => Promise<{ profile: BotProfileRecord }>;
+  onBindMcpServerToBot?: (profileId: string, serverId: string, bound: boolean) => Promise<unknown>;
   onInspectProfile?: (profile: BotProfileRecord, linkedAgent?: AgentRecord | null) => void;
   onEngagementAssigned?: (engagement: ProjectEngagementRecord) => void;
   onNotifyError?: (msg: string) => void;
 }
+
+/** Display labels for the shared `ProviderInstanceDriver` ids. */
+const HARNESS_DRIVER_LABEL: Record<string, string> = {
+  claude_cli: "Claude Code CLI",
+  codex_cli: "Codex CLI",
+  gemini_cli: "Gemini CLI",
+  opencode_cli: "OpenCode",
+  acp_stdio: "Antigravity / ACP",
+  native_http: "Native HTTP",
+};
 
 export function RosterCrewsView({
   profiles,
   crews,
   agents,
   providers,
+  providerInstances = [],
+  mcpServers = [],
   activeProject,
   skillsCatalog = [],
   onSendCommand,
@@ -56,6 +76,8 @@ export function RosterCrewsView({
   const [botPurpose, setBotPurpose] = useState("");
   const [botScope, setBotScope] = useState<"peer" | "project" | "verifier">("peer");
   const [botProvider, setBotProvider] = useState("");
+  const [botInstanceId, setBotInstanceId] = useState("");
+  const [botHarness, setBotHarness] = useState<string>("");
   const [botModel, setBotModel] = useState("");
   const [botPromptSuffix, setBotPromptSuffix] = useState("");
   const [botAllowedTools, setBotAllowedTools] = useState("");
@@ -141,16 +163,21 @@ export function RosterCrewsView({
         scope: botScope,
         ...(botProvider ? { defaultProvider: botProvider } : {}),
         ...(botModel ? { defaultModel: botModel } : {}),
+        ...(botInstanceId ? { providerInstanceId: botInstanceId } : {}),
+        ...(botHarness ? { harness: botHarness as ProviderInstanceDriver } : {}),
         ...(botPromptSuffix.trim() ? { systemPromptSuffix: botPromptSuffix.trim() } : {}),
         ...(parsedTools.length > 0 ? { allowedTools: parsedTools } : {}),
       });
       setBotName("");
       setBotRole("Engineer");
       setBotPurpose("");
+      setBotScope("peer");
+      setBotInstanceId("");
+      setBotHarness("");
       setBotPromptSuffix("");
       setBotAllowedTools("");
       setNewBotOpen(false);
-      setStatusNote("Persistent bot identity created.");
+      setStatusNote("Persistentes Bot-Profil angelegt.");
     } catch (err) {
       onNotifyError?.(err instanceof Error ? err.message : String(err));
     } finally {
@@ -293,7 +320,7 @@ export function RosterCrewsView({
         <div className="w6-status-banner" role="status">
           <span>{statusNote}</span>
           <button type="button" className="btn xs ghost" onClick={() => setStatusNote(null)}>
-            Dismiss
+            Schließen
           </button>
         </div>
       )}
@@ -301,7 +328,7 @@ export function RosterCrewsView({
       {newBotOpen && (
         <form className="w6-card w6-form-card" onSubmit={(e) => void handleCreateBot(e)}>
           <div className="w6-card-head">
-            <span className="w6-card-title">Create Persistent Bot Identity</span>
+            <span className="w6-card-title">Dauerhafte Bot-Identität anlegen</span>
           </div>
           <div className="w6-form-grid">
             <label className="w6-field">
@@ -309,34 +336,56 @@ export function RosterCrewsView({
               <input
                 type="text"
                 required
-                placeholder="e.g. Atlas Reviewer"
+                placeholder="z. B. Atlas Reviewer"
                 value={botName}
                 onChange={(e) => setBotName(e.target.value)}
               />
             </label>
             <label className="w6-field">
-              <span>Role</span>
+              <span>Rolle</span>
               <input
                 type="text"
                 required
-                placeholder="e.g. Security Auditor"
+                placeholder="z. B. Security Auditor"
                 value={botRole}
                 onChange={(e) => setBotRole(e.target.value)}
               />
             </label>
             <label className="w6-field">
-              <span>Scope</span>
+              <span>Bereich</span>
               <select
                 value={botScope}
                 onChange={(e) => setBotScope(e.target.value as "peer" | "project" | "verifier")}
               >
-                <option value="peer">Specialist (Peer)</option>
-                <option value="project">Team PM (Project)</option>
-                <option value="verifier">Independent Verifier</option>
+                <option value="peer">Spezialist (Peer)</option>
+                <option value="project">Team-PM (Projekt)</option>
+                <option value="verifier">Unabhängiger Prüfer</option>
               </select>
             </label>
             <label className="w6-field">
-              <span>Provider (ACP / CLI / HTTP)</span>
+              <span>Provider-Instanz / Harness</span>
+              <select
+                value={botInstanceId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setBotInstanceId(id);
+                  const inst = providerInstances.find((p) => p.id === id);
+                  if (inst) {
+                    setBotHarness(inst.driver);
+                    if (inst.defaultModel) setBotModel(inst.defaultModel);
+                  }
+                }}
+              >
+                <option value="">Standard-Routing</option>
+                {providerInstances.map((inst) => (
+                  <option key={inst.id} value={inst.id}>
+                    {inst.label} ({HARNESS_DRIVER_LABEL[inst.driver] ?? inst.driver})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="w6-field">
+              <span>Anbieter (ACP / CLI / HTTP)</span>
               <select
                 value={botProvider}
                 onChange={(e) => {
@@ -346,7 +395,7 @@ export function RosterCrewsView({
                   setBotModel(firstModel);
                 }}
               >
-                <option value="">Project / Default Routing</option>
+                <option value="">Projekt / Standard-Routing</option>
                 {providers.map((p) => (
                   <option key={p.name} value={p.name}>
                     {p.name} ({p.runtime})
@@ -355,13 +404,13 @@ export function RosterCrewsView({
               </select>
             </label>
             <label className="w6-field">
-              <span>Model</span>
+              <span>Standardmodell</span>
               <select
                 value={botModel}
                 disabled={!botProvider}
                 onChange={(e) => setBotModel(e.target.value)}
               >
-                <option value="">{botProvider ? "Select model…" : "Auto"}</option>
+                <option value="">{botProvider ? "Modell wählen…" : "Automatisch"}</option>
                 {selectedProviderModels.map((m) => (
                   <option key={m} value={m}>
                     {m}
@@ -370,28 +419,28 @@ export function RosterCrewsView({
               </select>
             </label>
             <label className="w6-field">
-              <span>Opt-in Allowed Tools (comma-separated, blank = unrestricted)</span>
+              <span>Tool-Allowlist (kommagetrennt, leer = alle erlaubt)</span>
               <input
                 type="text"
-                placeholder="e.g. bf_task_complete, bf_bot_memory_read"
+                placeholder="z. B. bf_task_complete, bf_bot_memory_read"
                 value={botAllowedTools}
                 onChange={(e) => setBotAllowedTools(e.target.value)}
               />
             </label>
             <label className="w6-field w6-field-wide">
-              <span>Purpose</span>
+              <span>Zweck</span>
               <input
                 type="text"
-                placeholder="What this bot specializes in and owns..."
+                placeholder="Worauf sich dieser Bot spezialisiert und wofür er verantwortlich ist…"
                 value={botPurpose}
                 onChange={(e) => setBotPurpose(e.target.value)}
               />
             </label>
             <label className="w6-field w6-field-wide">
-              <span>System Prompt Suffix (Directives)</span>
+              <span>System-Prompt-Anhang (Direktiven)</span>
               <textarea
                 rows={2}
-                placeholder="Optional persistent engineering directives..."
+                placeholder="Optionale dauerhafte Engineering-Direktiven…"
                 value={botPromptSuffix}
                 onChange={(e) => setBotPromptSuffix(e.target.value)}
               />
@@ -399,10 +448,10 @@ export function RosterCrewsView({
           </div>
           <div className="w6-form-actions">
             <button type="button" className="btn xs ghost" onClick={() => setNewBotOpen(false)}>
-              Cancel
+              Abbrechen
             </button>
             <button type="submit" className="btn xs primary" disabled={creatingBot || !botName.trim()}>
-              {creatingBot ? "Creating…" : "Create Bot"}
+              {creatingBot ? "Wird angelegt…" : "Bot anlegen"}
             </button>
           </div>
         </form>
@@ -570,27 +619,46 @@ export function RosterCrewsView({
                           className="btn xs"
                           onClick={() => onInspectProfile(profile, primaryLinked)}
                         >
-                          <span>Inspect</span>
+                          <span>Profil &amp; Werkzeuge</span>
                         </button>
                       )}
                     </div>
                   </div>
 
                   <p className="w6-card-desc">
-                    {profile.purpose?.trim() || profile.description?.trim() || "No purpose specified."}
+                    {profile.purpose?.trim() || profile.description?.trim() || "Keine Beschreibung hinterlegt."}
                   </p>
 
                   <div className="w6-meta-row">
                     <span className="w6-mono-meta">
-                      {profile.defaultProvider && profile.defaultModel
-                        ? `${profile.defaultProvider}/${profile.defaultModel}`
-                        : "default routing"}
-                      {runtime ? ` · ${runtime}` : ""}
+                      {profile.providerInstanceId
+                        ? providerInstances.find((i) => i.id === profile.providerInstanceId)?.label ??
+                          profile.providerInstanceId
+                        : profile.defaultProvider && profile.defaultModel
+                          ? `${profile.defaultProvider}/${profile.defaultModel}`
+                          : "Standard-Routing"}
+                      {profile.harness ? ` · ${profile.harness}` : runtime ? ` · ${runtime}` : ""}
                     </span>
+                    {(profile.boundMcpServerIds?.length ?? 0) > 0 && (
+                      <span
+                        className="w6-pill is-subtle"
+                        title={(profile.boundMcpServerIds ?? [])
+                          .map((id) => mcpServers.find((s) => s.id === id)?.name ?? id)
+                          .join(", ")}
+                      >
+                        <Plug size={10} strokeWidth={1.7} />
+                        <span>{profile.boundMcpServerIds?.length} MCP</span>
+                      </span>
+                    )}
                     {profile.allowedTools && profile.allowedTools.length > 0 && (
                       <span className="w6-pill is-subtle" title={profile.allowedTools.join(", ")}>
                         <Wrench size={10} strokeWidth={1.7} />
-                        <span>{profile.allowedTools.length} tools</span>
+                        <span>{profile.allowedTools.length} Tools</span>
+                      </span>
+                    )}
+                    {(profile.disabledSkills?.length ?? 0) > 0 && (
+                      <span className="w6-pill is-subtle">
+                        {profile.disabledSkills?.length} Skills aus
                       </span>
                     )}
                   </div>

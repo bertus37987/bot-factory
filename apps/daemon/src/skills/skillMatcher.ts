@@ -1,6 +1,7 @@
 import type { SkillRecord } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 import type { StateDatabase } from "../db/database";
+import { isSkillVisibleForProfile, loadProfileSkillVisibility } from "./skillRegistry";
 import { scanSkillContent } from "./skillScanner";
 
 const STOP_WORDS = new Set([
@@ -68,14 +69,10 @@ export class SkillMatcher {
     const maxCharsPerSkill = Math.max(256, Math.trunc(input.maxCharsPerSkill ?? 4000));
     const querySource = [input.userText, input.taskSpec ?? ""].filter(Boolean).join("\n").trim();
 
-    const boundRank = new Map<string, number>();
-    if (input.profileId?.trim()) {
-      const boundIds = this.db.listProfileSkillIds(input.profileId.trim());
-      for (let i = 0; i < boundIds.length; i += 1) {
-        const id = boundIds[i];
-        if (id && !boundRank.has(id)) boundRank.set(id, i);
-      }
-    }
+    const profileVis = input.profileId?.trim()
+      ? loadProfileSkillVisibility(this.db, input.profileId.trim())
+      : null;
+    const boundRank = profileVis?.boundRank ?? new Map<string, number>();
 
     if (!querySource && boundRank.size === 0) {
       return { matched: [], contextBlock: "" };
@@ -97,6 +94,10 @@ export class SkillMatcher {
 
     for (const skill of poolMap.values()) {
       if (!skill.enabled) continue;
+      if (profileVis && !isSkillVisibleForProfile(skill, profileVis)) {
+        continue;
+      }
+      const isBound = boundRank.has(skill.id) || boundRank.has(skill.slug);
       if (!scanSkillContent(skill.contentMd, { slug: skill.slug }).safe) continue;
 
       const metaTokens = tokenize(`${skill.slug.replace(/[-_]/g, " ")} ${skill.name} ${skill.description} ${skill.category}`);
@@ -111,7 +112,6 @@ export class SkillMatcher {
       const explicitMention =
         lowerQuery.length > 0 && lowerQuery.includes(skill.slug.toLowerCase()) ? 8 : 0;
       const ftsBonus = ftsSet.has(skill.id) ? 2 : 0;
-      const isBound = boundRank.has(skill.id) || boundRank.has(skill.slug);
       const boundBonus = isBound ? 5 : 0;
       const total = overlap + explicitMention + ftsBonus + boundBonus;
 

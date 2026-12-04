@@ -147,7 +147,7 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
               id="project-modal-title"
               style={{ margin: 0, fontSize: "var(--text-base)", fontWeight: 600, color: "var(--ink-primary)" }}
             >
-              Create Project Workspace
+              Neues Projekt anlegen
             </h2>
           </div>
           <button
@@ -155,7 +155,7 @@ export function ProjectModal({ open, onClose, onSubmit }: ProjectModalProps): JS
             className="btn xs ghost"
             onClick={onClose}
             disabled={busy}
-            aria-label="Close modal"
+            aria-label="Dialog schließen"
           >
             <X size={14} strokeWidth={1.6} />
           </button>

@@ -68,11 +68,31 @@ export interface L1TargetSnapshot {
   gaugeHeader: string;
 }
 
+export const DEFAULT_TURN_RECALL_BUDGET_MS = 180;
+export const DEFAULT_DREAM_POST_TURN_COOLDOWN_MS = 5_000;
+export const DEFAULT_DREAM_DEFER_RETRY_MS = 2_000;
+const QUERY_EMBEDDING_CACHE_MAX = 64;
+const QUERY_EMBEDDING_CACHE_TTL_MS = 5 * 60_000;
+
+export interface TurnActivityState {
+  activeTurns: number;
+  lastTurnEndedAt: number;
+}
+
+export interface TurnRecallResult {
+  block: string;
+  timedOut: boolean;
+  elapsedMs: number;
+  usedEmbeddings: boolean;
+  fallbackUsed: boolean;
+}
+
 export interface HybridSearchResult {
   facts: MemoryFactRecord[];
   relatedFacts: MemoryFactRecord[];
   messages: Array<{ id: string; agentId: string; content: string; createdAt: number }>;
   usedEmbeddings: boolean;
+  embeddingTimedOut?: boolean;
 }
 
 const VALID_MEMORY_KINDS = new Set<MemoryKind>(["fact", "preference", "decision", "episode"]);
@@ -162,6 +182,7 @@ export function chunkTextSemantically(text: string, maxChunkChars = 900, overlap
 
 export class LocalSuperHermesMemory implements MemoryProvider {
   private readonly prefetchCache = new Map<string, string>();
+  private readonly queryEmbeddingCache = new Map<string, { model: string; vector: number[]; at: number }>();
   private readonly pendingDreamNamespaces = new Set<string>();
   private readonly dreamInFlight = new Set<string>();
   private readonly dreamInFlightPromises = new Map<string, Promise<number>>();
@@ -169,7 +190,12 @@ export class LocalSuperHermesMemory implements MemoryProvider {
   private readonly dreamPendingRescan = new Set<string>();
   private readonly dreamPendingInstant = new Set<string>();
   private dreamTimer: ReturnType<typeof setTimeout> | null = null;
+  private dreamTimerTargetAt = 0;
   private decayTimer: ReturnType<typeof setInterval> | null = null;
+  private activityGuard: (() => TurnActivityState) | null = null;
+  private dreamCooldownMs = DEFAULT_DREAM_POST_TURN_COOLDOWN_MS;
+  private dreamDeferRetryMs = DEFAULT_DREAM_DEFER_RETRY_MS;
+  private deferredDreamCount = 0;
 
   constructor(
     private readonly db: StateDatabase,
@@ -186,6 +212,46 @@ export class LocalSuperHermesMemory implements MemoryProvider {
   public setConfig(newConfig: HubConfig): void {
     this.config = newConfig;
     this.ensureStarterL1Files();
+  }
+
+  public setActivityGuard(
+    guard: (() => TurnActivityState) | null,
+    opts?: { cooldownMs?: number; retryDelayMs?: number },
+  ): void {
+    this.activityGuard = guard;
+    if (opts?.cooldownMs !== undefined) {
+      this.dreamCooldownMs = Math.max(0, Math.trunc(opts.cooldownMs));
+    }
+    if (opts?.retryDelayMs !== undefined) {
+      this.dreamDeferRetryMs = Math.max(20, Math.trunc(opts.retryDelayMs));
+    }
+  }
+
+  public getDeferredDreamCount(): number {
+    return this.deferredDreamCount;
+  }
+
+  public shouldDeferDreaming(now = Date.now()): {
+    defer: boolean;
+    reason?: "active_turn" | "post_turn_cooldown";
+    waitMs: number;
+  } {
+    if (!this.activityGuard) return { defer: false, waitMs: 0 };
+    const state = this.activityGuard();
+    if (state.activeTurns > 0) {
+      return { defer: true, reason: "active_turn", waitMs: this.dreamDeferRetryMs };
+    }
+    if (this.dreamCooldownMs > 0 && state.lastTurnEndedAt > 0) {
+      const elapsed = now - state.lastTurnEndedAt;
+      if (elapsed >= 0 && elapsed < this.dreamCooldownMs) {
+        return {
+          defer: true,
+          reason: "post_turn_cooldown",
+          waitMs: Math.max(20, this.dreamCooldownMs - elapsed),
+        };
+      }
+    }
+    return { defer: false, waitMs: 0 };
   }
 
   public isAvailable(): boolean {
@@ -416,17 +482,39 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     }
   }
 
-  public scheduleDream(namespace: string): void {
+  public scheduleDream(namespace: string, delayOverrideMs?: number): void {
     this.pendingDreamNamespaces.add(namespace);
-    if (this.dreamTimer) return;
+    const delayMs =
+      delayOverrideMs !== undefined
+        ? Math.max(20, Math.trunc(delayOverrideMs))
+        : this.config.memory.dreaming.debounceSeconds * 1000;
+    const targetAt = Date.now() + delayMs;
+    if (this.dreamTimer) {
+      if (delayOverrideMs === undefined || targetAt >= this.dreamTimerTargetAt) {
+        return;
+      }
+      clearTimeout(this.dreamTimer);
+      this.dreamTimer = null;
+    }
+    this.dreamTimerTargetAt = targetAt;
     this.dreamTimer = setTimeout(() => {
       this.dreamTimer = null;
+      this.dreamTimerTargetAt = 0;
+      const deferral = this.shouldDeferDreaming();
+      if (deferral.defer) {
+        this.deferredDreamCount += 1;
+        const firstNs = [...this.pendingDreamNamespaces][0];
+        if (firstNs) {
+          this.scheduleDream(firstNs, deferral.waitMs);
+        }
+        return;
+      }
       const namespaces = [...this.pendingDreamNamespaces];
       this.pendingDreamNamespaces.clear();
       for (const ns of namespaces) {
-        void this.runDreamBatch(ns);
+        void this.runDreamBatch(ns, { respectTurnGuard: true });
       }
-    }, this.config.memory.dreaming.debounceSeconds * 1000);
+    }, delayMs);
   }
 
   private async embedFacts(facts: MemoryFactRecord[]): Promise<void> {
@@ -443,7 +531,15 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     }
   }
 
-  public async runDreamBatch(namespace: string): Promise<number> {
+  public async runDreamBatch(namespace: string, opts?: { respectTurnGuard?: boolean }): Promise<number> {
+    if (opts?.respectTurnGuard) {
+      const deferral = this.shouldDeferDreaming();
+      if (deferral.defer) {
+        this.deferredDreamCount += 1;
+        this.scheduleDream(namespace, deferral.waitMs);
+        return 0;
+      }
+    }
     if (this.dreamInFlight.has(namespace)) {
       this.dreamPendingRescan.add(namespace);
       return 0;
@@ -633,7 +729,20 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     };
   }
 
-  public async hybridSearch(namespace: string, query: string, limit = 8): Promise<HybridSearchResult> {
+  private cacheQueryEmbedding(query: string, model: string, normalizedVector: number[]): void {
+    if (this.queryEmbeddingCache.size >= QUERY_EMBEDDING_CACHE_MAX) {
+      const oldestKey = this.queryEmbeddingCache.keys().next().value;
+      if (oldestKey !== undefined) this.queryEmbeddingCache.delete(oldestKey);
+    }
+    this.queryEmbeddingCache.set(query, { model, vector: normalizedVector, at: Date.now() });
+  }
+
+  public async hybridSearch(
+    namespace: string,
+    query: string,
+    limit = 8,
+    opts?: { embeddingTimeoutMs?: number },
+  ): Promise<HybridSearchResult> {
     const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit)));
     const clean = this.scrubber.scrub(query).trim();
     const messages = clean ? this.searchScopedMessages(namespace, clean, safeLimit) : [];
@@ -650,23 +759,64 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     const ftsHits = this.db.searchLiveMemoryFacts(namespace, clean, safeLimit * 2);
     let vecHits: Array<{ factId: string; sim: number }> = [];
     let usedEmbeddings = false;
+    let embeddingTimedOut = false;
 
     if (this.embedder) {
-      try {
-        const qEmb = await this.embedder(clean);
-        if (qEmb && Array.isArray(qEmb.vector) && qEmb.vector.length > 0) {
-          const normQuery = l2Normalize(qEmb.vector);
-          const stored = this.db.listMemoryEmbeddingsByNamespace(namespace);
-          vecHits = stored
-            .filter((row) => row.vector.length === normQuery.length)
-            .map((row) => ({ factId: row.factId, sim: cosineSimilarity(normQuery, row.vector) }))
-            .filter((row) => row.sim > 0)
-            .sort((a, b) => b.sim - a.sim)
-            .slice(0, safeLimit * 2);
-          usedEmbeddings = true;
+      const cached = this.queryEmbeddingCache.get(clean);
+      const now = Date.now();
+      let normQuery: number[] | null = null;
+      if (cached && now - cached.at < QUERY_EMBEDDING_CACHE_TTL_MS) {
+        normQuery = cached.vector;
+      } else {
+        try {
+          const embedder = this.embedder;
+          const embedPromise = Promise.resolve()
+            .then(() => embedder(clean))
+            .then((res) => {
+              if (res && Array.isArray(res.vector) && res.vector.length > 0) {
+                const normalized = l2Normalize(res.vector);
+                this.cacheQueryEmbedding(clean, res.model, normalized);
+                return normalized;
+              }
+              return null;
+            });
+          // Ensure background pre-warm never triggers unhandled rejection if raced out by budget.
+          void embedPromise.catch(() => {});
+
+          const timeoutMs = opts?.embeddingTimeoutMs;
+          if (timeoutMs !== undefined && timeoutMs > 0) {
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const raced = await Promise.race<
+              { kind: "ok"; vector: number[] | null } | { kind: "timeout" }
+            >([
+              embedPromise.then((vector) => ({ kind: "ok" as const, vector })),
+              new Promise<{ kind: "timeout" }>((resolve) => {
+                timer = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+              }),
+            ]);
+            if (timer) clearTimeout(timer);
+            if (raced.kind === "timeout") {
+              embeddingTimedOut = true;
+            } else {
+              normQuery = raced.vector;
+            }
+          } else {
+            normQuery = await embedPromise;
+          }
+        } catch {
+          // Gracefully fall back to FTS5-only when embedder fails or is offline
         }
-      } catch {
-        // Gracefully fall back to FTS5-only when embedder fails or is offline
+      }
+
+      if (normQuery && normQuery.length > 0) {
+        const stored = this.db.listMemoryEmbeddingsByNamespace(namespace);
+        vecHits = stored
+          .filter((row) => row.vector.length === normQuery.length)
+          .map((row) => ({ factId: row.factId, sim: cosineSimilarity(normQuery, row.vector) }))
+          .filter((row) => row.sim > 0)
+          .sort((a, b) => b.sim - a.sim)
+          .slice(0, safeLimit * 2);
+        usedEmbeddings = true;
       }
     }
 
@@ -729,18 +879,26 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       facts.push(rel);
     }
 
-    return { facts, relatedFacts, messages, usedEmbeddings };
+    return { facts, relatedFacts, messages, usedEmbeddings, ...(embeddingTimedOut ? { embeddingTimedOut: true } : {}) };
   }
 
-  public async recallForTurn(namespace: string, query: string, limit = 6, scopeKey?: string): Promise<string> {
+  public async recallForTurnWithBudget(
+    namespace: string,
+    query: string,
+    limit = 6,
+    scopeKey?: string,
+    opts?: { budgetMs?: number },
+  ): Promise<TurnRecallResult> {
+    const startedAt = Date.now();
+    const budgetMs = opts?.budgetMs ?? DEFAULT_TURN_RECALL_BUDGET_MS;
     const cacheKey = this.prefetchCacheKey(namespace, scopeKey);
     try {
       const cleanQuery = this.scrubber.scrub(query).trim();
       if (!cleanQuery) {
         this.prefetchCache.delete(cacheKey);
-        return "";
+        return { block: "", timedOut: false, elapsedMs: Date.now() - startedAt, usedEmbeddings: false, fallbackUsed: false };
       }
-      const res = await this.hybridSearch(namespace, cleanQuery, limit);
+      const res = await this.hybridSearch(namespace, cleanQuery, limit, { embeddingTimeoutMs: budgetMs });
       const seen = new Set<string>();
       const lines: string[] = [];
 
@@ -756,18 +914,58 @@ export class LocalSuperHermesMemory implements MemoryProvider {
       }
 
       if (lines.length === 0) {
+        if (res.embeddingTimedOut) {
+          const cachedBlock = this.prefetchCache.get(cacheKey) ?? "";
+          return {
+            block: cachedBlock,
+            timedOut: true,
+            elapsedMs: Date.now() - startedAt,
+            usedEmbeddings: false,
+            fallbackUsed: cachedBlock.length > 0,
+          };
+        }
         this.prefetchCache.delete(cacheKey);
-        return "";
+        return {
+          block: "",
+          timedOut: Boolean(res.embeddingTimedOut),
+          elapsedMs: Date.now() - startedAt,
+          usedEmbeddings: res.usedEmbeddings,
+          fallbackUsed: false,
+        };
       }
 
       const block = this.scrubber.scrub(
         `<ephemeral_memory_recall namespace="${namespace}">\n${lines.join("\n")}\n</ephemeral_memory_recall>`,
       );
       this.prefetchCache.set(cacheKey, block);
-      return block;
+      return {
+        block,
+        timedOut: Boolean(res.embeddingTimedOut),
+        elapsedMs: Date.now() - startedAt,
+        usedEmbeddings: res.usedEmbeddings,
+        fallbackUsed: Boolean(res.embeddingTimedOut),
+      };
     } catch {
-      return "";
+      const cachedBlock = this.prefetchCache.get(cacheKey) ?? "";
+      return {
+        block: cachedBlock,
+        timedOut: false,
+        elapsedMs: Date.now() - startedAt,
+        usedEmbeddings: false,
+        fallbackUsed: cachedBlock.length > 0,
+      };
     }
+  }
+
+  public async recallForTurn(
+    namespace: string,
+    query: string,
+    limit = 6,
+    scopeKey?: string,
+    opts?: { budgetMs?: number },
+  ): Promise<string> {
+    const res = await this.recallForTurnWithBudget(namespace, query, limit, scopeKey, opts);
+    return res.block;
   }
 
   public rememberFact(params: {
@@ -862,6 +1060,7 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     if (this.dreamTimer) clearTimeout(this.dreamTimer);
     if (this.decayTimer) clearInterval(this.decayTimer);
     this.dreamTimer = null;
+    this.dreamTimerTargetAt = 0;
     this.decayTimer = null;
   }
 }

@@ -5,15 +5,23 @@ import {
   type TaskRecord,
   type TimelineItem,
 } from "@bot-factory/shared";
-import { createBotWorktree, removeBotWorktree } from "../git/worktrees";
+import { existsSync } from "node:fs";
+import { cleanupTaskWorktreeFiles, createBotWorktree, listWorktreeChangedFiles, removeBotWorktree } from "../git/worktrees";
 import { expectDefined } from "../utils/assertions";
+import { resolveProjectPm } from "./agentTools";
 import type { EngineOperations } from "./engineContext";
 
 export function handleSteerSubmit(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "steer.submit" }>) {
   const project = ctx.db.getProject(cmd.projectId);
   if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
-  const pm = ctx.db.listAgents(project.id).find((a) => a.scope === "project");
-  if (!pm?.activeSessionId) throw new Error(`Project Manager missing for project: ${project.id}`);
+  const pm = resolveProjectPm(ctx.db, project.id, cmd.engagementId);
+  if (!pm?.activeSessionId) {
+    throw new Error(
+      cmd.engagementId
+        ? `Project Manager missing for engagement: ${cmd.engagementId}`
+        : `Project Manager missing for project: ${project.id}`,
+    );
+  }
 
   const cleanMsg = ctx.scrubber.scrub(cmd.message);
   const now = Date.now();
@@ -141,28 +149,66 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
       }) as { agent: AgentRecord }).agent;
   }
 
-  let recreatedWorktree: { worktreePath: string; branch: string } | null = null;
-  if (bot.scope === "peer" && !bot.worktreePath) {
-    recreatedWorktree = createBotWorktree({
-      projectRoot: project.rootPath,
-      repoPath: project.repoPath,
-      agentId: bot.id,
-      taskId: task.id,
-      worktreesDir: ctx.runtimeCfg.worktreesDir,
-    });
-    bot = {
-      ...bot,
-      worktreePath: recreatedWorktree.worktreePath,
-      worktreeBranch: recreatedWorktree.branch,
-      updatedAt: Date.now(),
-    };
+  // Worktree-per-Task: spin up an isolated worktree per dispatched task cleanly
+  // from base repo (or reuse the task's own existing worktree on retry), while
+  // keeping bot.worktreePath/worktreeBranch synced for backward compatibility.
+  const prevBotWorktreePath = bot.worktreePath;
+  const prevBotWorktreeBranch = bot.worktreeBranch;
+  let createdTaskWorktree: { worktreePath: string; branch: string } | null = null;
+  let effectiveWorktreePath: string | null = task.worktreePath ?? null;
+  let effectiveWorktreeBranch: string | null = task.worktreeBranch ?? null;
+
+  if (bot.scope === "peer") {
+    if (!effectiveWorktreePath || !existsSync(effectiveWorktreePath)) {
+      const botHasOwnWorktree =
+        Boolean(bot.worktreePath && bot.worktreePath !== project.repoPath && existsSync(bot.worktreePath));
+      const botWorktreeOwnedByOtherTask =
+        botHasOwnWorktree &&
+        ctx.db
+          .listTasks(project.id)
+          .some(
+            (t) =>
+              t.id !== task.id &&
+              (t.worktreePath === bot?.worktreePath ||
+                (bot?.worktreeBranch && t.worktreeBranch === bot.worktreeBranch)) &&
+              t.status !== "merged",
+          );
+      if (botHasOwnWorktree && !botWorktreeOwnedByOtherTask) {
+        // Adopt the peer bot's fresh, unclaimed worktree for this task
+        effectiveWorktreePath = bot.worktreePath;
+        effectiveWorktreeBranch = bot.worktreeBranch;
+      } else {
+        // Spin up a dedicated isolated per-task worktree
+        createdTaskWorktree = createBotWorktree({
+          projectRoot: project.rootPath,
+          repoPath: project.repoPath,
+          agentId: bot.id,
+          taskId: task.id,
+          worktreesDir: ctx.runtimeCfg.worktreesDir,
+        });
+        effectiveWorktreePath = createdTaskWorktree.worktreePath;
+        effectiveWorktreeBranch = createdTaskWorktree.branch;
+      }
+    }
+    if (bot.worktreePath !== effectiveWorktreePath || bot.worktreeBranch !== effectiveWorktreeBranch) {
+      bot = {
+        ...bot,
+        worktreePath: effectiveWorktreePath,
+        worktreeBranch: effectiveWorktreeBranch,
+        updatedAt: Date.now(),
+      };
+    }
+  } else {
+    effectiveWorktreePath = effectiveWorktreePath ?? bot.worktreePath;
+    effectiveWorktreeBranch = effectiveWorktreeBranch ?? bot.worktreeBranch;
   }
 
   const updatedTask: TaskRecord = {
     ...task,
     status: "claimed",
     assignedAgentId: bot.id,
-    worktreeBranch: bot.worktreeBranch,
+    worktreePath: effectiveWorktreePath,
+    worktreeBranch: effectiveWorktreeBranch,
     updatedAt: Date.now(),
   };
 
@@ -170,7 +216,7 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
     const committed = ctx.core.commitCommand(cmd.commandId, cmd.type, () => ({
       result: { task: updatedTask, agent: bot },
       applyProjections: () => {
-        if (recreatedWorktree) {
+        if (createdTaskWorktree || bot?.worktreePath !== prevBotWorktreePath) {
           ctx.db.upsertAgent(expectDefined(bot));
         }
         ctx.db.upsertTask(updatedTask);
@@ -189,6 +235,7 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
             agentId: expectDefined(bot).id,
             ...(task.missionId ? { missionId: task.missionId } : {}),
             ...(task.checkpointSha ? { checkpointSha: task.checkpointSha } : {}),
+            ...(cmd.explicitOverride ? { explicitOverride: cmd.explicitOverride } : {}),
           },
         },
       ],
@@ -196,11 +243,43 @@ export function handleTaskDispatch(ctx: EngineOperations, cmd: Extract<RpcComman
     if (cmd.autonomous) {
       ctx.autonomyLoop.markTaskAutonomous(task.id, project.id);
     }
+    // Best-effort auto-cleanup of the bot's prior unused clean worktree if it isn't referenced by any task
+    if (
+      createdTaskWorktree &&
+      prevBotWorktreePath &&
+      prevBotWorktreePath !== project.repoPath &&
+      prevBotWorktreePath !== createdTaskWorktree.worktreePath &&
+      existsSync(prevBotWorktreePath)
+    ) {
+      const stillReferenced = ctx.db
+        .listTasks(project.id)
+        .some(
+          (t) =>
+            t.id !== task.id &&
+            (t.worktreePath === prevBotWorktreePath ||
+              (prevBotWorktreeBranch && t.worktreeBranch === prevBotWorktreeBranch)) &&
+            t.status !== "merged",
+        );
+      if (!stillReferenced) {
+        void listWorktreeChangedFiles(prevBotWorktreePath)
+          .then((changed) => {
+            if (changed.length === 0) {
+              return cleanupTaskWorktreeFiles({
+                repoPath: project.repoPath,
+                worktreePath: prevBotWorktreePath,
+                branch: prevBotWorktreeBranch,
+              });
+            }
+            return undefined;
+          })
+          .catch(() => {});
+      }
+    }
     return committed;
   } catch (err) {
-    if (recreatedWorktree) {
+    if (createdTaskWorktree) {
       try {
-        void removeBotWorktree(project.repoPath, recreatedWorktree.worktreePath).catch(() => {});
+        void removeBotWorktree(project.repoPath, createdTaskWorktree.worktreePath).catch(() => {});
       } catch {
         // Best-effort cleanup
       }

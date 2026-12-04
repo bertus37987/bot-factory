@@ -53,6 +53,8 @@ export function ModalDialog({
 }: ModalDialogProps): JSX.Element | null {
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -64,8 +66,20 @@ export function ModalDialog({
       const target = preferred && dialog.contains(preferred) ? preferred : focusableElements(dialog)[0] ?? dialog;
       target.focus();
     });
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const dialog = dialogRef.current;
+      const openDialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      const topmost = openDialogs[openDialogs.length - 1];
+      if (dialog && topmost && topmost !== dialog) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onCloseRef.current();
+    };
+    window.addEventListener("keydown", onWindowKeyDown, true);
     return () => {
       window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onWindowKeyDown, true);
       const previous = restoreFocusRef.current;
       restoreFocusRef.current = null;
       if (previous?.isConnected) {

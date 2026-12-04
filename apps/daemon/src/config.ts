@@ -527,3 +527,35 @@ export class SecretScrubber {
     return out;
   }
 }
+
+export const SENSITIVE_TOOL_ARG_KEY_RE =
+  /(api[_-]?key|secret|token|password|passwd|pwd|credential|auth|authorization|bearer|private[_-]?key|cookie|session[_-]?id)/i;
+
+/** Recursively replace sensitive key values in structured tool arguments before preview serialization. */
+export function redactSensitiveToolArgValue(value: unknown, depth = 0): unknown {
+  if (depth > 4 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveToolArgValue(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = SENSITIVE_TOOL_ARG_KEY_RE.test(k) ? "[REDACTED]" : redactSensitiveToolArgValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Scrub secrets, bearer tokens, inline credentials, and sensitive key=value pairs from tool-call titles. */
+export function scrubToolCallTitle(title: string, scrubber?: SecretScrubber): string {
+  if (!title) return title;
+  let out = scrubber ? scrubber.scrub(title) : title;
+  out = out.replace(/(Bearer\s+)[A-Za-z0-9._+/=-]{6,}/gi, "$1[REDACTED_TOKEN]");
+  out = out.replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, "$1[REDACTED]@");
+  out = out.replace(
+    /((?:--)?(?:["']?)(?:api[_-]?key|secret|token|password|passwd|pwd|credential|authorization|private[_-]?key|cookie|session[_-]?id)(?:["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,)}\]]+)/gi,
+    "$1[REDACTED]",
+  );
+  return out;
+}

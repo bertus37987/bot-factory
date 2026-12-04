@@ -20,32 +20,67 @@ interface FaceShape {
 
 const PLUSH_PALETTES: Record<BotRoleKind, PlushPalette> = {
   orchestrator: {
-    fur: "#c98a2e", furLight: "#e3ad54", furDark: "#8a5612",
-    innerEar: "#f2d8a7", muzzle: "#f8ebd2", accent: "#e8a838", accentDark: "#5c390c",
+    fur: "var(--bear-fur-orchestrator)",
+    furLight: "var(--bear-fur-light-orchestrator)",
+    furDark: "var(--bear-fur-dark-orchestrator)",
+    innerEar: "var(--bear-ear-orchestrator)",
+    muzzle: "var(--bear-muzzle-orchestrator)",
+    accent: "var(--bear-accent-orchestrator)",
+    accentDark: "var(--bear-accent-dark-orchestrator)",
   },
   team_lead: {
-    fur: "#c7a74a", furLight: "#dfca7a", furDark: "#8a6f24",
-    innerEar: "#f4ebc4", muzzle: "#faf4dc", accent: "#2e8f5b", accentDark: "#14492d",
+    fur: "var(--bear-fur-lead)",
+    furLight: "var(--bear-fur-light-lead)",
+    furDark: "var(--bear-fur-dark-lead)",
+    innerEar: "var(--bear-ear-lead)",
+    muzzle: "var(--bear-muzzle-lead)",
+    accent: "var(--bear-accent-lead)",
+    accentDark: "var(--bear-accent-dark-lead)",
   },
   builder: {
-    fur: "#3c67a8", furLight: "#648dcc", furDark: "#224173",
-    innerEar: "#b5cae8", muzzle: "#dce7f7", accent: "#d49a2a", accentDark: "#593e0e",
+    fur: "var(--bear-fur-builder)",
+    furLight: "var(--bear-fur-light-builder)",
+    furDark: "var(--bear-fur-dark-builder)",
+    innerEar: "var(--bear-ear-builder)",
+    muzzle: "var(--bear-muzzle-builder)",
+    accent: "var(--bear-accent-builder)",
+    accentDark: "var(--bear-accent-dark-builder)",
   },
   artist_3d: {
-    fur: "#8c6ba8", furLight: "#b093cc", furDark: "#5a3f73",
-    innerEar: "#decff0", muzzle: "#f0e8fa", accent: "#c75d8a", accentDark: "#692241",
+    fur: "var(--bear-fur-artist)",
+    furLight: "var(--bear-fur-light-artist)",
+    furDark: "var(--bear-fur-dark-artist)",
+    innerEar: "var(--bear-ear-artist)",
+    muzzle: "var(--bear-muzzle-artist)",
+    accent: "var(--bear-accent-artist)",
+    accentDark: "var(--bear-accent-dark-artist)",
   },
   research: {
-    fur: "#4e9670", furLight: "#78ba96", furDark: "#2e6146",
-    innerEar: "#c5e8d5", muzzle: "#e5f5ec", accent: "#cca447", accentDark: "#3a572a",
+    fur: "var(--bear-fur-research)",
+    furLight: "var(--bear-fur-light-research)",
+    furDark: "var(--bear-fur-dark-research)",
+    innerEar: "var(--bear-ear-research)",
+    muzzle: "var(--bear-muzzle-research)",
+    accent: "var(--bear-accent-research)",
+    accentDark: "var(--bear-accent-dark-research)",
   },
   verifier: {
-    fur: "#b85d76", furLight: "#d6889e", furDark: "#7d3449",
-    innerEar: "#f0cdd7", muzzle: "#f9e8ed", accent: "#c93b5b", accentDark: "#63182a",
+    fur: "var(--bear-fur-verifier)",
+    furLight: "var(--bear-fur-light-verifier)",
+    furDark: "var(--bear-fur-dark-verifier)",
+    innerEar: "var(--bear-ear-verifier)",
+    muzzle: "var(--bear-muzzle-verifier)",
+    accent: "var(--bear-accent-verifier)",
+    accentDark: "var(--bear-accent-dark-verifier)",
   },
   cub: {
-    fur: "#c2864b", furLight: "#dca872", furDark: "#855325",
-    innerEar: "#f0d7ba", muzzle: "#f8ecdc", accent: "#4f95b0", accentDark: "#1e4f63",
+    fur: "var(--bear-fur-cub)",
+    furLight: "var(--bear-fur-light-cub)",
+    furDark: "var(--bear-fur-dark-cub)",
+    innerEar: "var(--bear-ear-cub)",
+    muzzle: "var(--bear-muzzle-cub)",
+    accent: "var(--bear-accent-cub)",
+    accentDark: "var(--bear-accent-dark-cub)",
   },
 };
 
@@ -92,20 +127,20 @@ function BearHat({ role, palette }: { role: BotRoleKind; palette: PlushPalette }
       return (
         <g className="bear-accessory bear-crown-cap">
           <path d="M33 29 L35 13 L43 21 L50 8 L57 21 L65 13 L67 29 Z" fill={palette.accent} stroke={palette.accentDark} strokeWidth="2" strokeLinejoin="round" />
-          <path d="M38 25 L50 13 L62 25" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round" opacity="0.34" fill="none" />
+          <path d="M38 25 L50 13 L62 25" stroke="var(--bear-ink-white)" strokeWidth="1.7" strokeLinecap="round" opacity="0.34" fill="none" />
           <rect x="32" y="26" width="36" height="7" rx="3.5" fill={palette.accentDark} />
-          <circle className="bear-anim-signal" cx="50" cy="8" r="3" fill="#ffffff" />
+          <circle className="bear-anim-signal" cx="50" cy="8" r="3" fill="var(--bear-ink-white)" />
         </g>
       );
     case "team_lead":
       return (
         <g className="bear-accessory bear-radio-cap">
           <path d="M34 30 C35 16 42 9 50 9 C59 9 66 16 67 30 L62 33 C60 25 56 21 50 21 C44 21 40 25 38 33 Z" fill={palette.accentDark} />
-          <path d="M39 15 C43 11 50 10 56 13" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" opacity="0.22" fill="none" />
+          <path d="M39 15 C43 11 50 10 56 13" stroke="var(--bear-ink-white)" strokeWidth="2" strokeLinecap="round" opacity="0.22" fill="none" />
           <rect x="33" y="27" width="34" height="7" rx="3.5" fill={palette.accent} />
           <path className="bear-anim-signal" d="M41 16 L34 5" stroke={palette.accentDark} strokeWidth="2.8" strokeLinecap="round" />
           <circle className="bear-anim-signal" cx="34" cy="5" r="3.1" fill={palette.accent} />
-          <circle cx="61" cy="25" r="2.7" fill="#efffe9" opacity="0.9" />
+          <circle cx="61" cy="25" r="2.7" fill="var(--bear-badge-mint)" opacity="0.9" />
         </g>
       );
     case "builder":
@@ -113,9 +148,9 @@ function BearHat({ role, palette }: { role: BotRoleKind; palette: PlushPalette }
         <g className="bear-accessory bear-hard-hat">
           <path d="M32 31 C33 16 41 8 50 8 C59 8 67 16 68 31 L63 34 C61 25 56 20 50 20 C44 20 39 25 37 34 Z" fill={palette.accent} stroke={palette.accentDark} strokeWidth="2" />
           <rect x="29" y="28" width="42" height="7" rx="3.5" fill={palette.accent} stroke={palette.accentDark} strokeWidth="1.7" />
-          <rect x="46" y="8" width="8" height="23" rx="3.5" fill="#fff0a3" opacity="0.72" />
-          <path d="M36 17 C40 12 46 10 52 11" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" opacity="0.3" fill="none" />
-          <circle cx="61" cy="20" r="2" fill="#fff8c7" />
+          <rect x="46" y="8" width="8" height="23" rx="3.5" fill="var(--bear-badge-gold)" opacity="0.72" />
+          <path d="M36 17 C40 12 46 10 52 11" stroke="var(--bear-ink-white)" strokeWidth="2" strokeLinecap="round" opacity="0.3" fill="none" />
+          <circle cx="61" cy="20" r="2" fill="var(--bear-badge-lemon)" />
         </g>
       );
     case "artist_3d":
@@ -123,9 +158,9 @@ function BearHat({ role, palette }: { role: BotRoleKind; palette: PlushPalette }
         <g className="bear-accessory bear-beret">
           <path d="M34 23 C39 10 56 6 67 13 C63 22 50 27 34 27 Z" fill={palette.accentDark} />
           <ellipse cx="51" cy="16" rx="19" ry="7.5" fill={palette.accent} transform="rotate(-8 51 16)" />
-          <ellipse cx="46" cy="13" rx="9" ry="2.4" fill="#ffffff" opacity="0.22" transform="rotate(-8 46 13)" />
+          <ellipse cx="46" cy="13" rx="9" ry="2.4" fill="var(--bear-ink-white)" opacity="0.22" transform="rotate(-8 46 13)" />
           <path d="M51 9 C52 6 55 5 57 7" stroke={palette.accentDark} strokeWidth="2.8" strokeLinecap="round" fill="none" />
-          <circle className="bear-anim-prism" cx="67" cy="15" r="3" fill="#fff0f8" />
+          <circle className="bear-anim-prism" cx="67" cy="15" r="3" fill="var(--bear-badge-rose)" />
         </g>
       );
     case "research":
@@ -133,25 +168,25 @@ function BearHat({ role, palette }: { role: BotRoleKind; palette: PlushPalette }
         <g className="bear-accessory bear-explorer-hat">
           <path d="M34 30 C35 16 42 9 50 9 C58 9 65 16 66 30 L61 33 C59 25 55 21 50 21 C45 21 41 25 39 33 Z" fill={palette.accent} stroke={palette.accentDark} strokeWidth="2" />
           <rect x="30" y="27" width="40" height="7" rx="3.5" fill={palette.accent} stroke={palette.accentDark} strokeWidth="1.7" />
-          <path d="M39 15 C44 11 52 10 58 14" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" opacity="0.28" fill="none" />
+          <path d="M39 15 C44 11 52 10 58 14" stroke="var(--bear-ink-white)" strokeWidth="2" strokeLinecap="round" opacity="0.28" fill="none" />
           <path className="bear-anim-spyglass" d="M62 20 L74 11" stroke={palette.accentDark} strokeWidth="4.4" strokeLinecap="round" />
-          <circle className="bear-anim-spyglass" cx="76" cy="10" r="4.5" fill="#9ff7ed" stroke={palette.accentDark} strokeWidth="1.8" />
+          <circle className="bear-anim-spyglass" cx="76" cy="10" r="4.5" fill="var(--bear-badge-teal)" stroke={palette.accentDark} strokeWidth="1.8" />
         </g>
       );
     case "verifier":
       return (
         <g className="bear-accessory bear-fedora">
           <path d="M35 28 C36 15 42 9 50 9 C58 9 64 15 65 28 Z" fill={palette.accentDark} />
-          <path d="M39 14 C44 10 53 10 59 14" stroke="#ffffff" strokeWidth="1.9" strokeLinecap="round" opacity="0.2" fill="none" />
+          <path d="M39 14 C44 10 53 10 59 14" stroke="var(--bear-ink-white)" strokeWidth="1.9" strokeLinecap="round" opacity="0.2" fill="none" />
           <rect x="30" y="25" width="40" height="7" rx="3.5" fill={palette.accent} stroke={palette.accentDark} strokeWidth="1.7" />
-          <rect x="36" y="21" width="28" height="5" fill="#ffd84d" opacity="0.92" />
+          <rect x="36" y="21" width="28" height="5" fill="var(--bear-badge-amber)" opacity="0.92" />
         </g>
       );
     case "cub":
       return (
         <g className="bear-accessory bear-cub-beanie">
           <path d="M34 29 C36 15 43 9 51 9 C59 9 65 15 66 29 L61 32 C59 24 55 20 50 20 C45 20 41 24 39 32 Z" fill={palette.accentDark} />
-          <path d="M40 15 C44 11 52 10 58 14" stroke="#ffffff" strokeWidth="1.9" strokeLinecap="round" opacity="0.22" fill="none" />
+          <path d="M40 15 C44 11 52 10 58 14" stroke="var(--bear-ink-white)" strokeWidth="1.9" strokeLinecap="round" opacity="0.22" fill="none" />
           <rect x="35" y="26" width="31" height="7" rx="3.5" fill={palette.accent} />
           <circle className="bear-anim-signal" cx="51" cy="8" r="3.7" fill={palette.accent} />
         </g>
@@ -160,7 +195,7 @@ function BearHat({ role, palette }: { role: BotRoleKind; palette: PlushPalette }
 }
 
 function BearMouth({ role }: { role: BotRoleKind }): JSX.Element {
-  const stroke = "#160d09";
+  const stroke = "var(--bear-ink-mouth)";
   switch (role) {
     case "team_lead":
       return <path d="M41 68 Q50 75 59 68" stroke={stroke} strokeWidth="2.5" strokeLinecap="round" fill="none" />;
@@ -169,7 +204,7 @@ function BearMouth({ role }: { role: BotRoleKind }): JSX.Element {
     case "artist_3d":
       return <path d="M42 68 Q50 72 59 66 Q55 73 48 73" stroke={stroke} strokeWidth="2.4" strokeLinecap="round" fill="none" />;
     case "research":
-      return <g><ellipse cx="50" cy="69" rx="5" ry="6" fill={stroke} /><ellipse cx="50" cy="71" rx="2.4" ry="2.2" fill="#ff6f91" opacity="0.8" /></g>;
+      return <g><ellipse cx="50" cy="69" rx="5" ry="6" fill={stroke} /><ellipse cx="50" cy="71" rx="2.4" ry="2.2" fill="var(--bear-badge-tongue)" opacity="0.8" /></g>;
     case "verifier":
       return <path d="M43 69 Q50 67 57 69" stroke={stroke} strokeWidth="2.5" strokeLinecap="round" fill="none" />;
     case "cub":
@@ -182,20 +217,20 @@ function BearMouth({ role }: { role: BotRoleKind }): JSX.Element {
 function BearExpressionDetails({ role, palette }: { role: BotRoleKind; palette: PlushPalette }): JSX.Element | null {
   switch (role) {
     case "team_lead":
-      return <g className="bear-expression-detail" stroke="#160d09" strokeWidth="3" strokeLinecap="round" fill="none"><path d="M27 35 L42 31" /><path d="M73 35 L58 31" /></g>;
+      return <g className="bear-expression-detail" stroke="var(--bear-ink-mouth)" strokeWidth="3" strokeLinecap="round" fill="none"><path d="M27 35 L42 31" /><path d="M73 35 L58 31" /></g>;
     case "builder":
-      return <g className="bear-expression-detail" stroke="#160d09" strokeWidth="3" strokeLinecap="round" fill="none"><path d="M28 34 H42" /><path d="M58 34 H72" /></g>;
+      return <g className="bear-expression-detail" stroke="var(--bear-ink-mouth)" strokeWidth="3" strokeLinecap="round" fill="none"><path d="M28 34 H42" /><path d="M58 34 H72" /></g>;
     case "artist_3d":
       return (
         <g className="bear-expression-detail">
           <path d="M55 32 C61 28 70 28 75 33 C70 32 62 33 55 35 Z" fill={palette.furDark} opacity="0.65" />
-          <path d="M28 34 C34 31 40 31 44 35" stroke="#160d09" strokeWidth="2.4" strokeLinecap="round" fill="none" />
+          <path d="M28 34 C34 31 40 31 44 35" stroke="var(--bear-ink-mouth)" strokeWidth="2.4" strokeLinecap="round" fill="none" />
         </g>
       );
     case "verifier":
-      return <g className="bear-expression-detail" stroke="#160d09" strokeWidth="2.6" strokeLinecap="round" fill="none"><path d="M28 33 L43 35.5" /><path d="M57 33.5 L72 31.5" /></g>;
+      return <g className="bear-expression-detail" stroke="var(--bear-ink-mouth)" strokeWidth="2.6" strokeLinecap="round" fill="none"><path d="M28 33 L43 35.5" /><path d="M57 33.5 L72 31.5" /></g>;
     case "research":
-      return <g className="bear-expression-detail" stroke="#160d09" strokeWidth="2.3" strokeLinecap="round" fill="none" opacity="0.8"><path d="M29 34 C34 30 40 30 44 34" /><path d="M56 34 C60 30 66 30 71 34" /></g>;
+      return <g className="bear-expression-detail" stroke="var(--bear-ink-mouth)" strokeWidth="2.3" strokeLinecap="round" fill="none" opacity="0.8"><path d="M29 34 C34 30 40 30 44 34" /><path d="M56 34 C60 30 66 30 71 34" /></g>;
     default:
       return null;
   }
@@ -216,32 +251,32 @@ export function PlushBearBody({ role }: { role: BotRoleKind }): JSX.Element {
           <stop offset="100%" stopColor={palette.furDark} />
         </radialGradient>
         <radialGradient id={muzzleGrad} cx="42%" cy="28%" r="78%">
-          <stop offset="0%" stopColor="#fffdf4" />
+          <stop offset="0%" stopColor="var(--bear-muzzle-cream)" />
           <stop offset="100%" stopColor={palette.muzzle} />
         </radialGradient>
         <clipPath id={headClip}>
           <circle cx="50" cy="54" r="39" />
         </clipPath>
       </defs>
-      <ellipse cx="50" cy="93" rx="34" ry="5" fill="#000000" opacity="0.28" />
-      <circle cx="22" cy="25" r="15" fill={`url(#${furGrad})`} stroke="#090909" strokeWidth="2" />
-      <circle cx="78" cy="25" r="15" fill={`url(#${furGrad})`} stroke="#090909" strokeWidth="2" />
-      <ellipse cx="18" cy="20" rx="5" ry="6" fill="#ffffff" opacity="0.14" />
-      <ellipse cx="82" cy="20" rx="5" ry="6" fill="#ffffff" opacity="0.14" />
+      <ellipse cx="50" cy="93" rx="34" ry="5" fill="var(--bear-ink-black)" opacity="0.28" />
+      <circle cx="22" cy="25" r="15" fill={`url(#${furGrad})`} stroke="var(--bear-ink-outline)" strokeWidth="2" />
+      <circle cx="78" cy="25" r="15" fill={`url(#${furGrad})`} stroke="var(--bear-ink-outline)" strokeWidth="2" />
+      <ellipse cx="18" cy="20" rx="5" ry="6" fill="var(--bear-ink-white)" opacity="0.14" />
+      <ellipse cx="82" cy="20" rx="5" ry="6" fill="var(--bear-ink-white)" opacity="0.14" />
       <circle cx="22" cy="25" r="7.6" fill={palette.innerEar} />
       <circle cx="78" cy="25" r="7.6" fill={palette.innerEar} />
-      <circle cx="50" cy="54" r="39" fill={`url(#${furGrad})`} stroke="#090909" strokeWidth="2.4" />
+      <circle cx="50" cy="54" r="39" fill={`url(#${furGrad})`} stroke="var(--bear-ink-outline)" strokeWidth="2.4" />
       <g clipPath={`url(#${headClip})`}>
-        <ellipse cx="36" cy="31" rx="24" ry="17" fill="#ffffff" opacity="0.18" />
-        <ellipse cx="65" cy="76" rx="30" ry="22" fill="#000000" opacity="0.13" />
-        <path d="M17 58 C22 80 35 91 56 91 C75 91 87 78 90 60 C84 79 70 86 50 86 C31 86 21 75 17 58 Z" fill="#000000" opacity="0.1" />
-        <path d="M24 36 C30 24 40 18 52 17" stroke="#ffffff" strokeWidth="3" strokeLinecap="round" opacity="0.16" fill="none" />
+        <ellipse cx="36" cy="31" rx="24" ry="17" fill="var(--bear-ink-white)" opacity="0.18" />
+        <ellipse cx="65" cy="76" rx="30" ry="22" fill="var(--bear-ink-black)" opacity="0.13" />
+        <path d="M17 58 C22 80 35 91 56 91 C75 91 87 78 90 60 C84 79 70 86 50 86 C31 86 21 75 17 58 Z" fill="var(--bear-ink-black)" opacity="0.1" />
+        <path d="M24 36 C30 24 40 18 52 17" stroke="var(--bear-ink-white)" strokeWidth="3" strokeLinecap="round" opacity="0.16" fill="none" />
       </g>
       <BearTuft role={role} palette={palette} />
-      <ellipse cx="50" cy="68" rx="21" ry="15" fill={`url(#${muzzleGrad})`} stroke="#090909" strokeWidth="1.2" opacity="0.98" />
-      <ellipse cx="50" cy="75" rx="15" ry="5" fill="#000000" opacity="0.06" />
-      <rect x="44" y="58" width="12" height="8.5" rx="4.2" fill="#120b08" />
-      <circle cx="47.6" cy="60.3" r="1.1" fill="#ffffff" opacity="0.42" />
+      <ellipse cx="50" cy="68" rx="21" ry="15" fill={`url(#${muzzleGrad})`} stroke="var(--bear-ink-outline)" strokeWidth="1.2" opacity="0.98" />
+      <ellipse cx="50" cy="75" rx="15" ry="5" fill="var(--bear-ink-black)" opacity="0.06" />
+      <rect x="44" y="58" width="12" height="8.5" rx="4.2" fill="var(--bear-ink-nose)" />
+      <circle cx="47.6" cy="60.3" r="1.1" fill="var(--bear-ink-white)" opacity="0.42" />
       <BearMouth role={role} />
       <BearHat role={role} palette={palette} />
     </svg>
@@ -252,28 +287,28 @@ function BearEyewear({ role }: { role: BotRoleKind }): JSX.Element | null {
   switch (role) {
     case "builder":
       return (
-        <g className="bear-eyewear" fill="rgb(255 255 255 / 0.08)" stroke="#d49a2a" strokeWidth="2.2" strokeLinejoin="round" opacity="0.95">
+        <g className="bear-eyewear" fill="rgb(255 255 255 / 0.08)" stroke="var(--bear-accent-builder)" strokeWidth="2.2" strokeLinejoin="round" opacity="0.95">
           <rect x="24" y="35" width="52" height="21" rx="9" />
           <path d="M49 35 V56" opacity="0.7" />
         </g>
       );
     case "research":
       return (
-        <g className="bear-eyewear" fill="none" stroke="#e8d6a0" strokeWidth="2" strokeLinecap="round" opacity="0.95">
+        <g className="bear-eyewear" fill="none" stroke="var(--bear-glass-rim-warm)" strokeWidth="2" strokeLinecap="round" opacity="0.95">
           <circle cx="36" cy="45" r="9" />
           <path d="M45 45 H53" opacity="0.6" />
         </g>
       );
     case "verifier":
       return (
-        <g className="bear-eyewear bear-anim-inspect" fill="rgb(255 255 255 / 0.07)" stroke="#c93b5b" strokeWidth="2.2" strokeLinecap="round" opacity="0.96">
+        <g className="bear-eyewear bear-anim-inspect" fill="rgb(255 255 255 / 0.07)" stroke="var(--bear-accent-verifier)" strokeWidth="2.2" strokeLinecap="round" opacity="0.96">
           <circle cx="64" cy="45.5" r="9.8" />
           <path d="M71.5 53 L79 62" />
         </g>
       );
     case "orchestrator":
       return (
-        <g className="bear-eyewear" fill="none" stroke="#e8a838" strokeWidth="2" strokeLinecap="round" opacity="0.94">
+        <g className="bear-eyewear" fill="none" stroke="var(--bear-accent-orchestrator)" strokeWidth="2" strokeLinecap="round" opacity="0.94">
           <circle cx="36" cy="45" r="8.8" />
           <circle cx="64" cy="45" r="8.8" />
           <path d="M44.8 45 H55.2" />
@@ -301,19 +336,19 @@ export function BearEyeRig({ role, status, seed }: { role: BotRoleKind; status: 
     <svg className="bear-eye-rig" width="100%" height="100%" viewBox="0 0 100 100" aria-hidden="true">
       {eyes.map(([cx, cy, side]) => {
         if (status === "done") {
-          return <g key={side} className="bear-eye-happy"><path d={`M ${cx - 5} ${cy + 1.1} Q ${cx} ${cy - 5.4} ${cx + 5} ${cy + 1.1}`} stroke="#100906" strokeWidth="3.2" strokeLinecap="round" fill="none" /></g>;
+          return <g key={side} className="bear-eye-happy"><path d={`M ${cx - 5} ${cy + 1.1} Q ${cx} ${cy - 5.4} ${cx + 5} ${cy + 1.1}`} stroke="var(--bear-ink-eye)" strokeWidth="3.2" strokeLinecap="round" fill="none" /></g>;
         }
         if (status === "error") {
           const dir = side === "left" ? 1 : -1;
-          return <g key={side} className="bear-eye-error"><path d={`M ${cx - 3.8 * dir} ${cy - 3} L ${cx + 3.3 * dir} ${cy} L ${cx - 3.8 * dir} ${cy + 3}`} stroke="#100906" strokeWidth="2.9" strokeLinecap="round" strokeLinejoin="round" fill="none" /></g>;
+          return <g key={side} className="bear-eye-error"><path d={`M ${cx - 3.8 * dir} ${cy - 3} L ${cx + 3.3 * dir} ${cy} L ${cx - 3.8 * dir} ${cy + 3}`} stroke="var(--bear-ink-eye)" strokeWidth="2.9" strokeLinecap="round" strokeLinejoin="round" fill="none" /></g>;
         }
         const wide = status === "waiting" ? 1.1 : 1;
         return (
           <g key={side} className={`bear-eye-group bear-eye-group-${side}`} style={{ animationDelay: blinkDelay, animationDuration: blinkDuration }}>
-            <ellipse cx={cx} cy={cy} rx={face.eyeRx * wide} ry={face.eyeRy * wide} fill="#fff8ec" stroke="#100906" strokeWidth="1.7" />
+            <ellipse cx={cx} cy={cy} rx={face.eyeRx * wide} ry={face.eyeRy * wide} fill="var(--bear-eye-white)" stroke="var(--bear-ink-eye)" strokeWidth="1.7" />
             <g className={`bear-eye-glance bear-eye-glance-${side}`} style={{ animationDelay: glanceDelay, animationDuration: glanceDuration }}>
-              <circle cx={cx + 0.7} cy={cy + 0.5} r={face.pupilR} fill="#08070a" />
-              <circle cx={cx + 1.7} cy={cy - 1.1} r={Math.max(0.9, face.pupilR * 0.36)} fill="#ffffff" />
+              <circle cx={cx + 0.7} cy={cy + 0.5} r={face.pupilR} fill="var(--bear-ink-pupil)" />
+              <circle cx={cx + 1.7} cy={cy - 1.1} r={Math.max(0.9, face.pupilR * 0.36)} fill="var(--bear-ink-white)" />
             </g>
             {((role === "team_lead" && side === "right") ||
               (role === "artist_3d" && side === "left") ||

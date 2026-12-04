@@ -3,7 +3,7 @@ import { appendFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
-import type { SecretScrubber } from "../config";
+import { scrubToolCallTitle, type SecretScrubber } from "../config";
 import { isPathStrictlyWithinRoot } from "./nativeHttpRuntime";
 import { buildSafeSpawnCommand } from "./winSpawn";
 import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "./processTree";
@@ -314,11 +314,30 @@ export function evaluateAutonomyPermission(
   autonomyLevel: AutonomyLevel = "medium",
   extraProtectedDirs: string[] = [],
   enforceWorktreeBoundary = true,
+  allowedTools?: string[],
 ): AutonomyPermissionEvaluation {
   const title = params.toolCall?.title ?? "";
   const kind = (params.toolCall?.kind ?? "").toLowerCase();
   const locations = (params.toolCall?.locations ?? []).map((l) => l.path).filter((p): p is string => Boolean(p));
   const commandOrPath = locations[0] ?? title;
+
+  // 0. Universal bot-profile tool allowlist enforcement on ACP
+  if (allowedTools && allowedTools.length > 0) {
+    const allowSet = new Set(allowedTools.map((t) => t.trim().toLowerCase()).filter(Boolean));
+    const toolToken = (title.split(/\s+/)[0] ?? "").trim().toLowerCase();
+    const mcpStripped = toolToken.replace(/^mcp__[^_]+__/, "");
+    const matchesAllowed =
+      (toolToken && allowSet.has(toolToken)) ||
+      (mcpStripped && allowSet.has(mcpStripped)) ||
+      (kind && allowSet.has(kind));
+    if (!matchesAllowed) {
+      return {
+        decision: "deny",
+        reason: `tool_not_allowed_for_bot_profile:${mcpStripped || toolToken || kind || "unknown"}`,
+        commandOrPath,
+      };
+    }
+  }
 
   const defaultSystemDir = join(homedir(), "bot-factory", "system");
   const protectedDirs = [...new Set([defaultSystemDir, ...extraProtectedDirs].map((d) => resolve(d)))];
@@ -693,24 +712,22 @@ export class AcpSubprocessRuntime implements AgentRuntime {
 
   public async startSession(spec: RuntimeSessionSpec): Promise<RuntimeSessionHandle> {
     const providerCfg = this.config.providers[spec.provider] as ExtendedProviderConfig | undefined;
-    if (!providerCfg) {
-      throw new Error(`Invalid ACP provider configuration: ${spec.provider}`);
-    }
-    if (providerCfg.runtime !== "acp_stdio" || !providerCfg.command) {
+    const effectiveCommand = spec.commandOverride?.trim() || providerCfg?.command || "";
+    if (!effectiveCommand || (!spec.commandOverride && providerCfg?.runtime !== "acp_stdio")) {
       throw new Error(`Invalid ACP provider configuration: ${spec.provider}`);
     }
 
-    const resolvedModelId = providerCfg.models[spec.model]?.id ?? spec.model;
-    const baseArgs = [...(providerCfg.args ?? [])];
-    const childEnv = buildMinimalAcpEnv();
-    if (providerCfg.env) {
+    const resolvedModelId = providerCfg?.models?.[spec.model]?.id ?? spec.model;
+    const baseArgs = [...(spec.argsOverride ?? providerCfg?.args ?? [])];
+    const childEnv = spec.isolatedEnv ? { ...spec.isolatedEnv } : buildMinimalAcpEnv();
+    if (!spec.isolatedEnv && providerCfg?.env) {
       for (const [k, v] of Object.entries(providerCfg.env)) {
         if (k.toUpperCase() === "BOT_FACTORY_TOKEN") continue;
         childEnv[k] = v;
       }
     }
 
-    if (isDevinCommand(providerCfg.command) && resolvedModelId) {
+    if (isDevinCommand(effectiveCommand) && resolvedModelId) {
       if (!childEnv.DEVIN_MODEL) {
         childEnv.DEVIN_MODEL = resolvedModelId;
       }
@@ -722,7 +739,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     const logFile = `${this.logsDir}/${spec.agentId}-acp-stderr.log`;
     mkdirSync(dirname(logFile), { recursive: true });
 
-    const spawnCmd = buildSafeSpawnCommand(providerCfg.command, baseArgs);
+    const spawnCmd = buildSafeSpawnCommand(effectiveCommand, baseArgs);
     const spawnOpts: Record<string, unknown> = {
       cwd: spec.cwd,
       stdin: "pipe",
@@ -736,7 +753,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     }
     const proc = Bun.spawn(spawnCmd.argv, spawnOpts as Parameters<typeof Bun.spawn>[1]);
     attachManagedProcess(proc, `acp:${spec.provider}:${spec.agentId}`, {
-      exeHint: basename(spawnCmd.argv[0] ?? providerCfg.command),
+      exeHint: basename(spawnCmd.argv[0] ?? effectiveCommand),
     });
 
     const state: ActiveAcpProcess = {
@@ -1491,6 +1508,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
         autonomyLevel,
         [systemDir],
         this.config.guardrails.acpWorktreeBoundaryEnforced,
+        state.spec.allowedTools,
       );
 
       if (evalRes.decision === "deny") {
@@ -1585,7 +1603,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
         this.pushEvent(state, {
           type: "tool_call",
           toolCallId,
-          title: this.scrubber.scrub(String(update.title ?? fallbackTitle)),
+          title: scrubToolCallTitle(String(update.title ?? fallbackTitle), this.scrubber),
           status,
           filePath,
           diffPreview,

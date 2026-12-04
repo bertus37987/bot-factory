@@ -67,7 +67,7 @@ export function TeamSwitcher({ projects, agents, project, onSelect }: TeamSwitch
         ref={trigger}
         type="button"
         className="bots-team-trigger"
-        aria-label={`Switch team: ${project?.name ?? "No team"}`}
+        aria-label={`Team wechseln: ${project?.name ?? "Kein Team"}`}
         aria-expanded={open}
         aria-haspopup="listbox"
         disabled={!teams.length}
@@ -80,7 +80,7 @@ export function TeamSwitcher({ projects, agents, project, onSelect }: TeamSwitch
         <TeamPortrait roles={triggerRoles} size={26} />
         <span className="bots-team-trigger-copy">
           <span>Team</span>
-          <strong>{project?.name ?? "No team yet"}</strong>
+          <strong>{project?.name ?? "Noch kein Team"}</strong>
         </span>
         <ChevronDown size={14} />
       </button>
@@ -89,12 +89,12 @@ export function TeamSwitcher({ projects, agents, project, onSelect }: TeamSwitch
           <input
             ref={search}
             role="combobox"
-            aria-label="Find a team"
+            aria-label="Team suchen"
             aria-autocomplete="list"
             aria-expanded="true"
             aria-controls={listId}
             aria-activedescendant={current ? `${listId}-${current.id}` : undefined}
-            placeholder="Find a team..."
+            placeholder="Team suchen…"
             value={query}
             onChange={(e) => { setQuery(e.target.value); setCursor(0); }}
             onKeyDown={(e) => {
@@ -130,15 +130,15 @@ export function TeamSwitcher({ projects, agents, project, onSelect }: TeamSwitch
                 >
                   <TeamPortrait roles={teamRoles} size={28} />
                   <span className="bots-team-option-copy"><strong>{team.name}</strong><small>
-                    {members.length} {members.length === 1 ? "bot" : "bots"}
-                    {team.status === "paused" ? " / Paused" : working > 0 ? ` / ${working} working` : ""}
-                    {team.id === project?.id ? " / Current" : ""}
+                    {members.length} {members.length === 1 ? "Bot" : "Bots"}
+                    {team.status === "paused" ? " · Pausiert" : working > 0 ? ` · ${working} aktiv` : ""}
+                    {team.id === project?.id ? " · Aktuell" : ""}
                   </small></span>
                 </div>
               );
             })}
           </div>
-          {!results.length && <p role="status">No matching teams.</p>}
+          {!results.length && <p role="status">Keine passenden Teams.</p>}
         </div>
       )}
     </div>

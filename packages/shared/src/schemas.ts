@@ -7,7 +7,27 @@ export const RuntimeKindSchema = z.enum(["native_http", "acp_stdio", "cli_stream
 
 export const ProviderProtocolSchema = z.enum(["openai_compatible", "google_gemini", "anthropic"]);
 
-export const CliStreamAdapterSchema = z.enum(["claude", "codex"]);
+export const CliStreamAdapterSchema = z.enum(["claude", "codex", "gemini", "opencode", "antigravity"]);
+
+export const ProviderInstanceDriverSchema = z.enum([
+  "claude_cli",
+  "codex_cli",
+  "gemini_cli",
+  "opencode_cli",
+  "acp_stdio",
+  "native_http",
+]);
+
+export const ProviderInstanceAuthModeSchema = z.enum(["cli_login", "api_key"]);
+
+export const McpServerTransportSchema = z.enum(["stdio", "http", "sse"]);
+
+export const ExplicitRouteOverrideSchema = z.object({
+  providerInstanceId: z.string().min(1).max(128).optional(),
+  harness: z.union([ProviderInstanceDriverSchema, CliStreamAdapterSchema]).optional(),
+  provider: z.string().min(1).max(128).optional(),
+  model: z.string().min(1).max(200).optional(),
+});
 
 export const AutonomyLevelSchema = z.enum(["spec", "low", "medium", "high"]);
 
@@ -455,7 +475,10 @@ export const BudgetSummaryProjectionSchema = z.object({
 });
 
 export const EscalationKindSchema = z.enum([
+  "decision",
+  "pr_merge",
   "permission",
+  "report_fyi",
   "merge_approval",
   "verifier_needs_human",
   "unknown_admission",
@@ -873,6 +896,7 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     commandId: z.string().max(128),
     type: z.literal("steer.submit"),
     projectId: z.string(),
+    engagementId: z.string().min(1).optional(),
     message: z.string().min(1).max(65_536),
     reasoningEffort: ReasoningEffortSchema.optional(),
     autonomyLevel: AutonomyLevelSchema.optional(),
@@ -894,6 +918,7 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     taskId: z.string(),
     agentId: z.string().optional(),
     autonomous: z.boolean().optional(),
+    explicitOverride: ExplicitRouteOverrideSchema.optional(),
   }),
   z.object({
     commandId: z.string().max(128),
@@ -936,6 +961,7 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     commandId: z.string().max(128),
     type: z.literal("debate.open"),
     projectId: z.string(),
+    engagementId: z.string().min(1).optional(),
     taskId: z.string().optional(),
     topic: z.string().min(1).max(200),
     reason: z.string().min(1).max(1000),
@@ -1056,8 +1082,26 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     type: z.literal("escalation.respond"),
     escalationId: z.string().min(1),
     decision: z.string().min(1).max(512),
+    customReply: z.string().max(4000).optional(),
     decidedBy: z.string().max(128).optional(),
     channel: z.string().max(64).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("escalation.decide"),
+    escalationId: z.string().min(1),
+    decision: z.string().min(1).max(512),
+    customReply: z.string().max(4000).optional(),
+    decidedBy: z.string().max(128).optional(),
+    channel: z.string().max(64).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("escalation.snooze"),
+    escalationId: z.string().min(1),
+    snoozeMs: z.number().int().min(1_000).max(7 * 24 * 60 * 60 * 1000).optional(),
+    snoozeUntil: z.number().int().positive().optional(),
+    reason: z.string().max(500).optional(),
   }),
   z.object({
     commandId: z.string().max(128),
@@ -1126,11 +1170,15 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     scope: AgentScopeSchema.optional(),
     defaultProvider: z.string().min(1).optional(),
     defaultModel: z.string().min(1).optional(),
+    providerInstanceId: z.string().min(1).max(128).optional(),
+    harness: ProviderInstanceDriverSchema.optional(),
     autonomyLevel: AutonomyLevelSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
     systemPromptSuffix: z.string().max(16_384).optional(),
     allowedTools: z.array(z.string().min(1)).optional(),
     boundSkillIds: z.array(z.string().min(1)).optional(),
+    disabledSkills: z.array(z.string().min(1)).optional(),
+    boundMcpServerIds: z.array(z.string().min(1)).optional(),
     sealOrder: SealOrderSchema.optional(),
     sealSvgPath: z.string().max(256).optional(),
   }),
@@ -1149,11 +1197,15 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     scope: AgentScopeSchema.optional(),
     defaultProvider: z.string().min(1).nullable().optional(),
     defaultModel: z.string().min(1).nullable().optional(),
+    providerInstanceId: z.string().min(1).max(128).nullable().optional(),
+    harness: ProviderInstanceDriverSchema.nullable().optional(),
     autonomyLevel: AutonomyLevelSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
     systemPromptSuffix: z.string().max(16_384).nullable().optional(),
     allowedTools: z.array(z.string().min(1)).nullable().optional(),
     boundSkillIds: z.array(z.string().min(1)).optional(),
+    disabledSkills: z.array(z.string().min(1)).nullable().optional(),
+    boundMcpServerIds: z.array(z.string().min(1)).optional(),
     sealOrder: SealOrderSchema.optional(),
     sealSvgPath: z.string().max(256).nullable().optional(),
   }),
@@ -1438,5 +1490,119 @@ export const RpcCommandSchema: z.ZodType<RpcCommand> = z.discriminatedUnion("typ
     type: z.literal("skill.scan"),
     contentMd: z.string().max(262_144),
     slug: z.string().max(128).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("team_chat.send"),
+    projectId: z.string().min(1),
+    engagementId: z.string().min(1),
+    text: z.string().min(1).max(65_536),
+    senderAgentId: z.string().min(1).optional(),
+    senderName: z.string().max(128).optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
+    autonomyLevel: AutonomyLevelSchema.optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("team_chat.history"),
+    projectId: z.string().min(1),
+    engagementId: z.string().min(1),
+    limit: z.number().int().min(1).max(500).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("team.pm_message"),
+    projectId: z.string().min(1),
+    fromAgentId: z.string().min(1),
+    toEngagementId: z.string().min(1).optional(),
+    toAgentId: z.string().min(1).optional(),
+    subject: z.string().max(256).optional(),
+    message: z.string().min(1).max(65_536),
+    triggerTurn: z.boolean().optional(),
+    hopCount: z.number().int().min(0).max(20).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("merge_queue.enqueue"),
+    projectId: z.string().min(1),
+    taskId: z.string().min(1),
+    strategy: z.enum(["squash", "merge_commit"]).optional(),
+    commitMessage: z.string().max(512).optional(),
+    overrideReason: z.string().max(1000).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("merge_queue.status"),
+    projectId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("task.cancel"),
+    projectId: z.string().min(1),
+    taskId: z.string().min(1),
+    reason: z.string().max(1000).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("provider_instance.list"),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("provider_instance.upsert"),
+    id: z.string().min(1).max(128).optional(),
+    label: z.string().min(1).max(160),
+    driver: ProviderInstanceDriverSchema,
+    command: z.string().max(512).nullable().optional(),
+    args: z.array(z.string().max(512)).max(64).optional(),
+    configDir: z.string().max(1024).nullable().optional(),
+    defaultModel: z.string().max(200).nullable().optional(),
+    providerKey: z.string().max(128).nullable().optional(),
+    authMode: ProviderInstanceAuthModeSchema.optional(),
+    envOverrides: z.record(z.string(), z.string()).optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("provider_instance.delete"),
+    id: z.string().min(1).max(128),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("provider_instance.test"),
+    id: z.string().min(1).max(128),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("mcp.list"),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("mcp.upsert"),
+    id: z.string().min(1).max(128).optional(),
+    name: z.string().min(1).max(128),
+    transport: McpServerTransportSchema,
+    command: z.string().max(512).nullable().optional(),
+    args: z.array(z.string().max(512)).max(64).optional(),
+    url: z.string().max(1024).nullable().optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    secretRefs: z.record(z.string(), z.string()).optional(),
+    enabled: z.boolean().optional(),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("mcp.delete"),
+    id: z.string().min(1).max(128),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("mcp.test"),
+    id: z.string().min(1).max(128),
+  }),
+  z.object({
+    commandId: z.string().max(128),
+    type: z.literal("mcp.bind_bot"),
+    profileId: z.string().min(1).max(128),
+    serverId: z.string().min(1).max(128),
+    bound: z.boolean(),
   }),
 ]);

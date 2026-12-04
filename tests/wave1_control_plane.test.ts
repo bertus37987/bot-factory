@@ -1195,7 +1195,7 @@ describe("Wave 1 — Control-Plane Kernel, Budgets, Escalations, Scheduler, Leas
     expect(crewGoal?.crewId).toBe(crew.id);
     expect(crewGoal?.failurePolicy).toBe("degrade_partial");
 
-    // Main Agent tools: read-only repo tools + scoped artifact write + absence of repo write/shell
+    // Main Agent tools: repo inspection, orchestration, and Wave 6 coding tools (approval-gated shell)
     const toolNames = MAIN_MANAGER_TOOL_DEFS.map((t) => t.name);
     expect(toolNames).toContain("bf_repo_tree");
     expect(toolNames).toContain("bf_repo_read");
@@ -1204,7 +1204,10 @@ describe("Wave 1 — Control-Plane Kernel, Budgets, Escalations, Scheduler, Leas
     expect(toolNames).toContain("bf_schedule_create");
     expect(toolNames).toContain("bf_quick_run");
     expect(toolNames).toContain("bf_blueprint_spawn");
-    expect(toolNames.some((n) => /shell|exec|bash|repo_write|file_write/i.test(n))).toBe(false);
+    expect(toolNames).toContain("bf_file_read");
+    expect(toolNames).toContain("bf_file_write");
+    expect(toolNames).toContain("bf_file_edit");
+    expect(toolNames).toContain("bf_shell_exec");
 
     // Seed a repo file + sensitive .env to verify redaction / exclusion
     writeFileSync(join(projRes.project.repoPath, "README.md"), "# Crew Studio\nLine 2\n", "utf8");
@@ -1333,7 +1336,7 @@ describe("Wave 1 — Control-Plane Kernel, Budgets, Escalations, Scheduler, Leas
   });
 
   it("7. Schema v6 migration & RpcCommandSchema validation for all Wave 1 tables, columns & commands", () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(7);
+    expect(CURRENT_SCHEMA_VERSION).toBe(8);
 
     const dir = makeTempDir("bf-w1-v6-");
     const db = makeOpenDb(dir);
@@ -1441,6 +1444,6 @@ describe("Wave 1 — Control-Plane Kernel, Budgets, Escalations, Scheduler, Leas
     const meta = upgraded.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
       schema_version: number;
     };
-    expect(meta.schema_version).toBe(7);
+    expect(meta.schema_version).toBe(8);
   });
 });

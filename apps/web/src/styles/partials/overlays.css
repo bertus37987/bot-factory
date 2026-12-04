@@ -45,7 +45,7 @@
 
 .modal-title {
   font-family: var(--font-serif);
-  font-size: 19px;
+  font-size: var(--text-xl);
   font-weight: 500;
   line-height: 1.25;
   color: var(--ink-primary);
@@ -138,7 +138,7 @@
 .memory-gauge-fill {
   height: 100%;
   background: var(--nous-cobalt);
-  transition: width 180ms ease;
+  transition: width var(--duration-base) ease;
 }
 
 .memory-facts-table {
@@ -184,14 +184,15 @@
   min-width: 0;
   background: transparent;
   border: none;
-  outline: none;
   padding: 5px 2px;
   font-size: var(--text-base);
   color: var(--ink-primary);
 }
 
 .composer-input:focus-visible {
-  box-shadow: none;
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 
 .palette-list {
@@ -205,7 +206,7 @@
 
 .palette-section-title {
   font-family: var(--font-display);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   text-transform: uppercase;
   letter-spacing: var(--tracking-oswald);
   color: var(--ink-muted);

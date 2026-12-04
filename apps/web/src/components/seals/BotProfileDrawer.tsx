@@ -5,6 +5,9 @@ import type {
   BotFeedbackRecord,
   BotPerformanceMetrics,
   BotProfileRecord,
+  McpServerConfigRecord,
+  ProviderInstanceConfig,
+  ProviderInstanceDriver,
   SkillRecord,
 } from "@bot-factory/shared";
 import {
@@ -26,6 +29,7 @@ import type {
   ProfileDetailsPayload,
   ProfileMemoryResponse,
   RpcCommandInput,
+  UpdateBotProfileInput,
 } from "../../client/useBotFactory";
 import { resolveBotRole } from "../BotAvatars";
 import { BotSeal, mapAgentStatusToSealState } from "./BotSeal";
@@ -61,7 +65,31 @@ export interface BotProfileDrawerProps {
   onSendCommand?: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
   onNotifyError?: (msg: string) => void;
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
+  // Wave 6 wired BYOS/MCP/profile props (for Wave 7B UI integration)
+  providerInstances?: ProviderInstanceConfig[];
+  mcpServers?: McpServerConfigRecord[];
+  onUpdateBotProfile?: (input: UpdateBotProfileInput) => Promise<{ profile: BotProfileRecord }>;
+  onBindMcpServerToBot?: (profileId: string, serverId: string, bound: boolean) => Promise<unknown>;
 }
+
+const HARNESS_DRIVER_OPTIONS: ReadonlyArray<{ value: ProviderInstanceDriver; label: string }> = [
+  { value: "claude_cli", label: "Claude Code CLI" },
+  { value: "codex_cli", label: "Codex CLI" },
+  { value: "gemini_cli", label: "Gemini CLI" },
+  { value: "opencode_cli", label: "OpenCode" },
+  { value: "acp_stdio", label: "Antigravity / ACP" },
+  { value: "native_http", label: "Native HTTP" },
+];
+
+const HARNESS_DRIVER_LABEL: Record<string, string> = Object.fromEntries(
+  HARNESS_DRIVER_OPTIONS.map((opt) => [opt.value, opt.label]),
+);
+
+const FEEDBACK_RATING_LABEL: Record<BotFeedbackRating, string> = {
+  positive: "Positiv",
+  constructive: "Aufbauend",
+  corrective: "Korrigierend",
+};
 
 function buildSparklinePoints(series: number[], width: number, height: number): string {
   const safe = series.length > 1 ? series : [0.2, 0.28, 0.24, 0.42, 0.36, 0.55, 0.48];
@@ -119,6 +147,10 @@ export function BotProfileDrawer({
   onSendCommand,
   onNotifyError,
   onToast,
+  providerInstances = [],
+  mcpServers = [],
+  onUpdateBotProfile,
+  onBindMcpServerToBot,
 }: BotProfileDrawerProps): JSX.Element | null {
   const [activeTab, setActiveTab] = useState<BotProfileTab>("identity");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -143,10 +175,42 @@ export function BotProfileDrawer({
   const [localFeedback, setLocalFeedback] = useState<BotFeedbackRecord[]>([]);
 
   const [promptSuffixDraft, setPromptSuffixDraft] = useState("");
+  const [instanceIdDraft, setInstanceIdDraft] = useState("");
+  const [harnessDraft, setHarnessDraft] = useState<string>("");
+  const [defaultModelDraft, setDefaultModelDraft] = useState("");
+  const [allowedToolsDraft, setAllowedToolsDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
   const [feedbackRating, setFeedbackRating] = useState<BotFeedbackRating>("constructive");
   const [feedbackMd, setFeedbackMd] = useState("");
   const [expandedEvoId, setExpandedEvoId] = useState<string | null>(null);
+
+  const resolvedProviderInstanceId = resolvedProfile?.providerInstanceId;
+  const resolvedHarness = resolvedProfile?.harness;
+  const resolvedDefaultModel = resolvedProfile?.defaultModel;
+  const resolvedAllowedTools = resolvedProfile?.allowedTools;
+
+  // Runtime drafts follow the profile. The id is folded into the source so a
+  // profile switch (even with identical values) re-seeds the drafts.
+  const runtimeSource = useMemo(
+    () =>
+      resolvedProfileId
+        ? {
+            id: resolvedProfileId,
+            providerInstanceId: resolvedProviderInstanceId,
+            harness: resolvedHarness,
+            defaultModel: resolvedDefaultModel,
+            allowedTools: resolvedAllowedTools,
+          }
+        : null,
+    [resolvedProfileId, resolvedProviderInstanceId, resolvedHarness, resolvedDefaultModel, resolvedAllowedTools],
+  );
+
+  useEffect(() => {
+    setInstanceIdDraft(runtimeSource?.providerInstanceId ?? "");
+    setHarnessDraft(runtimeSource?.harness ?? "");
+    setDefaultModelDraft(runtimeSource?.defaultModel ?? "");
+    setAllowedToolsDraft((runtimeSource?.allowedTools ?? []).join(", "));
+  }, [runtimeSource]);
 
   const effectiveMemory = localMemory ?? propMemory;
   const effectiveMetrics = localMetrics ?? propMetrics;
@@ -225,7 +289,7 @@ export function BotProfileDrawer({
     [agent, resolvedProfile?.sealOrder],
   );
   const roleMeta = useMemo(() => (agent ? resolveBotRole(agent) : null), [agent]);
-  const displayName = agent?.name ?? resolvedProfile?.name ?? "Bot Profile";
+  const displayName = agent?.name ?? resolvedProfile?.name ?? "Bot-Profil";
   const seal = useMemo(() => mintSeal(displayName), [displayName]);
   const subagents = useMemo(
     () => (agent ? agents.filter((candidate) => candidate.parentAgentId === agent.id) : []),
@@ -245,11 +309,11 @@ export function BotProfileDrawer({
   const orderMeta = SEAL_ORDER_META[order];
   const sandboxTier = agent
     ? agent.worktreePath || agent.worktreeBranch
-      ? "Isolated Worktree"
+      ? "Isolierter Worktree"
       : agent.subagentMode === "readonly"
-        ? "Read-Only Sandbox"
-        : "Project Workspace"
-    : "Persistent Identity";
+        ? "Nur-Lesen-Sandbox"
+        : "Projekt-Arbeitsbereich"
+    : "Bleibende Identität";
   const activeSkills =
     skills && skills.length > 0
       ? skills
@@ -298,21 +362,88 @@ export function BotProfileDrawer({
         type: "bot.new_context",
         agentId: agent.id,
         preserveSummary: true,
-        reason: "Triggered from Bot Profile Drawer",
+        reason: "Aus dem Bot-Profil ausgelöst",
       });
       onToast?.(`Started fresh context for ${agent.name} (personal memory preserved)`, "success");
     });
   };
 
   const handleSavePromptSuffix = async () => {
-    if (!resolvedProfileId || !onSendCommand) return;
+    if (!resolvedProfileId || (!onSendCommand && !onUpdateBotProfile)) return;
     await runAction("save_prompt", async () => {
-      await onSendCommand({
-        type: "profile.update",
-        profileId: resolvedProfileId,
-        systemPromptSuffix: promptSuffixDraft.trim() || null,
-      });
-      onToast?.("Updated persistent directives", "success");
+      if (onUpdateBotProfile) {
+        await onUpdateBotProfile({
+          profileId: resolvedProfileId,
+          systemPromptSuffix: promptSuffixDraft.trim() || null,
+        });
+      } else if (onSendCommand) {
+        await onSendCommand({
+          type: "profile.update",
+          profileId: resolvedProfileId,
+          systemPromptSuffix: promptSuffixDraft.trim() || null,
+        });
+      }
+      onToast?.("Direktiven gespeichert", "success");
+      await refreshDetails(resolvedProfileId);
+    });
+  };
+
+  const handleSaveRuntimeConfig = async () => {
+    if (!resolvedProfileId || (!onUpdateBotProfile && !onSendCommand)) return;
+    const allowedTools = allowedToolsDraft
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    await runAction("save_runtime", async () => {
+      const payload = {
+        providerInstanceId: instanceIdDraft || null,
+        harness: (harnessDraft as ProviderInstanceDriver) || null,
+        defaultModel: defaultModelDraft.trim() || null,
+        allowedTools,
+      };
+      if (onUpdateBotProfile) {
+        await onUpdateBotProfile({ profileId: resolvedProfileId, ...payload });
+      } else if (onSendCommand) {
+        await onSendCommand({ type: "profile.update", profileId: resolvedProfileId, ...payload });
+      }
+      onToast?.("Bot-Konfiguration gespeichert", "success");
+      await refreshDetails(resolvedProfileId);
+    });
+  };
+
+  const handleToggleMcpServer = async (serverId: string, currentlyBound: boolean) => {
+    if (!resolvedProfileId) return;
+    await runAction(`mcp:${serverId}`, async () => {
+      if (onBindMcpServerToBot) {
+        await onBindMcpServerToBot(resolvedProfileId, serverId, !currentlyBound);
+      } else if (onSendCommand) {
+        await onSendCommand({
+          type: "mcp.bind_bot",
+          profileId: resolvedProfileId,
+          serverId,
+          bound: !currentlyBound,
+        });
+      }
+      await refreshDetails(resolvedProfileId);
+    });
+  };
+
+  const handleToggleDisabledSkill = async (skillSlugOrId: string, currentlyDisabled: boolean) => {
+    if (!resolvedProfileId || (!onUpdateBotProfile && !onSendCommand)) return;
+    const current = new Set(resolvedProfile?.disabledSkills ?? []);
+    if (currentlyDisabled) current.delete(skillSlugOrId);
+    else current.add(skillSlugOrId);
+    const nextDisabled = Array.from(current);
+    await runAction(`disable-skill:${skillSlugOrId}`, async () => {
+      if (onUpdateBotProfile) {
+        await onUpdateBotProfile({ profileId: resolvedProfileId, disabledSkills: nextDisabled });
+      } else if (onSendCommand) {
+        await onSendCommand({
+          type: "profile.update",
+          profileId: resolvedProfileId,
+          disabledSkills: nextDisabled,
+        });
+      }
       await refreshDetails(resolvedProfileId);
     });
   };
@@ -362,7 +493,7 @@ export function BotProfileDrawer({
         applyEvolution: true,
       });
       setFeedbackMd("");
-      onToast?.("Feedback queued for bot evolution", "success");
+      onToast?.("Feedback für die Weiterentwicklung vorgemerkt", "success");
       setTimeout(() => void refreshDetails(resolvedProfileId), 350);
     });
   };
@@ -374,9 +505,9 @@ export function BotProfileDrawer({
         type: "profile.rollback_evolution",
         profileId: resolvedProfileId,
         evolutionId,
-        reason: "Manual rollback from BotProfileDrawer",
+        reason: "Manuelles Zurückrollen aus dem Bot-Profil",
       });
-      onToast?.("Evolution rollback queued", "success");
+      onToast?.("Rückrollen der Weiterentwicklung vorgemerkt", "success");
       setTimeout(() => void refreshDetails(resolvedProfileId), 350);
     });
   };
@@ -391,7 +522,7 @@ export function BotProfileDrawer({
       <button
         type="button"
         className="bf-profile-backdrop-dismiss"
-        aria-label="Close bot profile"
+        aria-label="Bot-Profil schließen"
         tabIndex={-1}
         onClick={onClose}
       />
@@ -400,7 +531,7 @@ export function BotProfileDrawer({
         className="bf-profile-drawer"
         role="dialog"
         aria-modal="true"
-        aria-label="Bot Profile"
+        aria-label="Bot-Profil"
       >
         <header className="bf-profile-header">
           <div className="bf-profile-identity">
@@ -441,18 +572,18 @@ export function BotProfileDrawer({
                 className="bf-profile-btn primary"
                 disabled={busyAction !== null}
                 onClick={() => void handleNewContext()}
-                title="Reset session context while preserving personal BOT_MEMORY.md"
+                title="Sitzungskontext zurücksetzen, persönliches BOT_MEMORY.md bleibt erhalten"
               >
                 <RotateCcw size={12} strokeWidth={1.8} />
-                <span>{busyAction === "new_context" ? "Resetting…" : "New Context"}</span>
+                <span>{busyAction === "new_context" ? "Wird zurückgesetzt…" : "Neuer Kontext"}</span>
               </button>
             )}
             <button
               type="button"
               className="bf-profile-icon-btn"
               onClick={onClose}
-              aria-label="Close bot profile"
-              title="Close (Esc)"
+              aria-label="Bot-Profil schließen"
+              title="Schließen (Esc)"
             >
               <X size={15} strokeWidth={1.7} />
             </button>
@@ -460,7 +591,7 @@ export function BotProfileDrawer({
         </header>
 
         {/* 4 Monochrome SaaS Tabs */}
-        <div className="w6-drawer-tabs" role="tablist" aria-label="Bot profile sections">
+        <div className="w6-drawer-tabs" role="tablist" aria-label="Bot-Profil-Bereiche">
           <button
             type="button"
             role="tab"
@@ -469,7 +600,7 @@ export function BotProfileDrawer({
             onClick={() => setActiveTab("identity")}
           >
             <User size={12} strokeWidth={1.7} />
-            <span>Identity &amp; Tools</span>
+            <span>Identität &amp; Werkzeuge</span>
           </button>
           <button
             type="button"
@@ -479,7 +610,7 @@ export function BotProfileDrawer({
             onClick={() => setActiveTab("memory")}
           >
             <FileText size={12} strokeWidth={1.7} />
-            <span>Personal Memory</span>
+            <span>Speicher</span>
           </button>
           <button
             type="button"
@@ -489,7 +620,7 @@ export function BotProfileDrawer({
             onClick={() => setActiveTab("skills")}
           >
             <BookOpen size={12} strokeWidth={1.7} />
-            <span>Skills</span>
+            <span>Skills &amp; MCP</span>
           </button>
           <button
             type="button"
@@ -499,7 +630,7 @@ export function BotProfileDrawer({
             onClick={() => setActiveTab("growth")}
           >
             <Activity size={12} strokeWidth={1.7} />
-            <span>Growth, Feedback &amp; Traces</span>
+            <span>Leistung &amp; Feedback</span>
           </button>
         </div>
 
@@ -508,40 +639,40 @@ export function BotProfileDrawer({
             <>
               <section className="bf-profile-section">
                 <div className="bf-profile-section-head">
-                  <h3 className="bf-profile-section-title">Identity &amp; Purpose</h3>
+                  <h3 className="bf-profile-section-title">Identität &amp; Zweck</h3>
                   <span className="bf-profile-subagent-meta">{seal?.seed ?? "seal/v1"}</span>
                 </div>
                 <p className="bf-profile-writ-summary">
                   {resolvedProfile?.purpose?.trim() ||
                     resolvedProfile?.description?.trim() ||
                     agent?.lastSummary?.trim() ||
-                    `${orderMeta.label} order operative assigned to ${roleMeta?.jobTitle ?? "project execution"}.`}
+                    `${orderMeta.label}-Ordner, eingesetzt als ${roleMeta?.jobTitle ?? "Projekt-Ausführung"}.`}
                 </p>
                 <dl className="bf-profile-kv-grid">
                   <div className="bf-profile-kv">
-                    <dt>Role / Scope</dt>
+                    <dt>Rolle / Bereich</dt>
                     <dd>
-                      {resolvedProfile?.role ?? roleMeta?.jobTitle ?? "Specialist"} ·{" "}
+                      {resolvedProfile?.role ?? roleMeta?.jobTitle ?? "Spezialist"} ·{" "}
                       {agent?.scope ?? resolvedProfile?.scope ?? "peer"}
-                      {agent ? ` (d${agent.depth ?? 0})` : ""}
+                      {agent ? ` (Ebene ${agent.depth ?? 0})` : ""}
                     </dd>
                   </div>
                   <div className="bf-profile-kv">
-                    <dt>Profile / Mission</dt>
+                    <dt>Profil / Mission</dt>
                     <dd>{resolvedProfileId ?? agent?.missionId ?? "ad-hoc"}</dd>
                   </div>
                   <div className="bf-profile-kv">
-                    <dt>Provider / Model</dt>
+                    <dt>Anbieter / Modell</dt>
                     <dd>
                       {agent
                         ? `${agent.provider}/${agent.model}`
                         : resolvedProfile?.defaultProvider && resolvedProfile?.defaultModel
                           ? `${resolvedProfile.defaultProvider}/${resolvedProfile.defaultModel}`
-                          : "default routing"}
+                          : "Standard-Routing"}
                     </dd>
                   </div>
                   <div className="bf-profile-kv">
-                    <dt>Runtime / Sandbox</dt>
+                    <dt>Laufzeit / Sandbox</dt>
                     <dd>
                       {agent?.runtimeType ?? "profile"} · {sandboxTier}
                     </dd>
@@ -550,13 +681,13 @@ export function BotProfileDrawer({
                     <>
                       <div className="bf-profile-kv">
                         <dt>Worktree</dt>
-                        <dd>{agent.worktreeBranch ?? agent.worktreePath ?? "shared root"}</dd>
+                        <dd>{agent.worktreeBranch ?? agent.worktreePath ?? "gemeinsamer Stamm"}</dd>
                       </div>
                       <div className="bf-profile-kv">
-                        <dt>Session</dt>
+                        <dt>Sitzung</dt>
                         <dd>
-                          {agent.pid ? `pid ${agent.pid}` : "parked"} ·{" "}
-                          {agent.activeSessionId ? agent.activeSessionId.slice(0, 10) : "no session"}
+                          {agent.pid ? `PID ${agent.pid}` : "geparkt"} ·{" "}
+                          {agent.activeSessionId ? agent.activeSessionId.slice(0, 10) : "keine Sitzung"}
                         </dd>
                       </div>
                     </>
@@ -565,9 +696,9 @@ export function BotProfileDrawer({
 
                 <div className="bf-profile-toggle-row">
                   <div>
-                    <div style={{ fontSize: "12.5px", fontWeight: 500 }}>Atelier Monogram</div>
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}>Atelier-Monogramm</div>
                     <div className="bf-profile-subagent-meta">
-                      Swap geometric sigil for 2-letter {seal?.callsign ?? "BF"} hallmark
+                      Geometrisches Siegel gegen zweibuchstabigen {seal?.callsign ?? "BF"}-Stempel tauschen
                     </div>
                   </div>
                   <button
@@ -577,20 +708,107 @@ export function BotProfileDrawer({
                     disabled={!onToggleMonogram}
                     onClick={onToggleMonogram}
                   >
-                    {monogramMode ? "MONOGRAM ON" : "SIGIL ON"}
+                    {monogramMode ? "MONOGRAMM AN" : "SIEGEL AN"}
                   </button>
                 </div>
               </section>
 
               <section className="bf-profile-section">
                 <div className="bf-profile-section-head">
-                  <h3 className="bf-profile-section-title">Opt-In Tool Allowlist &amp; Directives</h3>
+                  <h3 className="bf-profile-section-title">Harness, Modell &amp; Tool-Allowlist</h3>
                   <span className="bf-profile-subagent-meta">
                     {resolvedProfile?.allowedTools?.length
-                      ? `${resolvedProfile.allowedTools.length} restricted`
-                      : "Unrestricted (Zero Degradation)"}
+                      ? `${resolvedProfile.allowedTools.length} erlaubt`
+                      : "Uneingeschränkt"}
                   </span>
                 </div>
+
+                {resolvedProfileId && (
+                  <div className="w6-drawer-editor-block" style={{ marginBottom: 10 }}>
+                    <label className="w6-field">
+                      <span>Provider-Instanz / Harness</span>
+                      <select
+                        className="field-input"
+                        value={instanceIdDraft}
+                        disabled={busyAction !== null}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setInstanceIdDraft(nextId);
+                          const match = providerInstances.find((i) => i.id === nextId);
+                          if (match) {
+                            setHarnessDraft(match.driver);
+                            if (match.defaultModel && !defaultModelDraft) {
+                              setDefaultModelDraft(match.defaultModel);
+                            }
+                          }
+                        }}
+                      >
+                        <option value="">Standard-Routing</option>
+                        {providerInstances.map((inst) => (
+                          <option key={inst.id} value={inst.id}>
+                            {inst.label} ({HARNESS_DRIVER_LABEL[inst.driver] ?? inst.driver})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <label className="w6-field">
+                        <span>Harness-Treiber</span>
+                        <select
+                          className="field-input"
+                          value={harnessDraft}
+                          disabled={busyAction !== null}
+                          onChange={(e) => setHarnessDraft(e.target.value)}
+                        >
+                          <option value="">Automatisch</option>
+                          {HARNESS_DRIVER_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="w6-field">
+                        <span>Standardmodell</span>
+                        <input
+                          type="text"
+                          className="field-input"
+                          placeholder="z. B. claude-sonnet-4-5"
+                          value={defaultModelDraft}
+                          disabled={busyAction !== null}
+                          onChange={(e) => setDefaultModelDraft(e.target.value)}
+                        />
+                      </label>
+                    </div>
+
+                    <label className="w6-field">
+                      <span>Tool-Allowlist (kommagetrennt, leer = alle erlaubt)</span>
+                      <input
+                        type="text"
+                        className="field-input"
+                        placeholder="z. B. bf_file_read, bf_file_edit, bf_shell_exec"
+                        value={allowedToolsDraft}
+                        disabled={busyAction !== null}
+                        onChange={(e) => setAllowedToolsDraft(e.target.value)}
+                      />
+                    </label>
+
+                    <div className="w6-form-actions">
+                      <button
+                        type="button"
+                        className="bf-profile-btn primary"
+                        data-testid="save-bot-runtime-btn"
+                        disabled={(!onUpdateBotProfile && !onSendCommand) || busyAction === "save_runtime"}
+                        onClick={() => void handleSaveRuntimeConfig()}
+                      >
+                        <Save size={11} strokeWidth={1.8} />
+                        <span>{busyAction === "save_runtime" ? "Speichert…" : "Konfiguration speichern"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="bf-profile-chip-list">
                   {resolvedProfile?.allowedTools && resolvedProfile.allowedTools.length > 0 ? (
@@ -601,7 +819,7 @@ export function BotProfileDrawer({
                     ))
                   ) : (
                     <span className="bf-profile-subagent-meta">
-                      All native harness &amp; scoped MCP tools enabled.
+                      Alle nativen und zugewiesenen MCP-Werkzeuge sind aktiv.
                     </span>
                   )}
                 </div>
@@ -609,11 +827,11 @@ export function BotProfileDrawer({
                 {resolvedProfileId && (
                   <div className="w6-drawer-editor-block">
                     <label className="w6-field">
-                      <span>Persistent System Prompt Suffix</span>
+                      <span>Persistente System-Direktiven</span>
                       <textarea
                         rows={4}
                         className="w6-drawer-textarea"
-                        placeholder="Add persistent engineering rules or guardrails for this bot identity…"
+                        placeholder="Dauerhafte Teamregeln oder Leitplanken für diesen Bot…"
                         value={promptSuffixDraft}
                         onChange={(e) => setPromptSuffixDraft(e.target.value)}
                       />
@@ -626,7 +844,7 @@ export function BotProfileDrawer({
                         onClick={() => void handleSavePromptSuffix()}
                       >
                         <Save size={11} strokeWidth={1.8} />
-                        <span>{busyAction === "save_prompt" ? "Saving…" : "Save Directives"}</span>
+                        <span>{busyAction === "save_prompt" ? "Speichert…" : "Direktiven speichern"}</span>
                       </button>
                     </div>
                   </div>
@@ -638,11 +856,11 @@ export function BotProfileDrawer({
                   <div className="bf-profile-section-head">
                     <h3 className="bf-profile-section-title">Subagents ({subagents.length})</h3>
                     {parentAgent && (
-                      <span className="bf-profile-subagent-meta">Parent: {parentAgent.name}</span>
+                      <span className="bf-profile-subagent-meta">Übergeordnet: {parentAgent.name}</span>
                     )}
                   </div>
                   {subagents.length === 0 ? (
-                    <div className="bf-profile-subagent-meta">No child subagents attached.</div>
+                    <div className="bf-profile-subagent-meta">Keine untergeordneten Subagents angehängt.</div>
                   ) : (
                     <ul className="bf-profile-subagent-list">
                       {subagents.map((child) => (
@@ -671,12 +889,12 @@ export function BotProfileDrawer({
 
               {steerOpen && agent && (
                 <section className="bf-profile-section">
-                  <h3 className="bf-profile-section-title">Direct Steer</h3>
+                  <h3 className="bf-profile-section-title">Direkt lenken</h3>
                   <div className="bf-profile-steer-row">
                     <input
                       type="text"
                       className="bf-profile-steer-input"
-                      placeholder={`Steer ${agent.name}...`}
+                      placeholder={`Anweisung an ${agent.name}…`}
                       value={steerText}
                       onChange={(e) => setSteerText(e.target.value)}
                       onKeyDown={(e) => {
@@ -692,7 +910,7 @@ export function BotProfileDrawer({
                       disabled={!steerText.trim() || !onSteer || busyAction === "steer"}
                       onClick={() => void handleSteerSubmit()}
                     >
-                      Send
+                      Senden
                     </button>
                   </div>
                 </section>
@@ -703,7 +921,7 @@ export function BotProfileDrawer({
           {activeTab === "memory" && (
             <section className="bf-profile-section">
               <div className="bf-profile-section-head">
-                <h3 className="bf-profile-section-title">Personal Memory (BOT_MEMORY.md)</h3>
+                <h3 className="bf-profile-section-title">Persönlicher Speicher (BOT_MEMORY.md)</h3>
                 <div className="w6-card-actions">
                   <span className="bf-profile-subagent-meta bf-tabular">
                     {memoryDraft.length} / 4000 chars
@@ -716,7 +934,7 @@ export function BotProfileDrawer({
                       onClick={() => void refreshDetails(resolvedProfileId)}
                     >
                       <RefreshCw size={11} />
-                      <span>Reload</span>
+                      <span>Neu laden</span>
                     </button>
                   )}
                 </div>
@@ -724,7 +942,7 @@ export function BotProfileDrawer({
 
               {!resolvedProfileId ? (
                 <div className="w6-empty-box">
-                  This session is running as an ad-hoc bot without a persistent `profileId`. Create or spawn from a persistent bot identity in Roster &amp; Crews to persist `BOT_MEMORY.md` across engagements.
+                  Diese Sitzung läuft als Ad-hoc-Bot ohne dauerhafte `profileId`. Erstelle oder starte den Bot aus einer dauerhaften Identität unter Roster &amp; Crews, damit `BOT_MEMORY.md` über Einsätze hinweg erhalten bleibt.
                 </div>
               ) : (
                 <>
@@ -738,7 +956,7 @@ export function BotProfileDrawer({
                     rows={11}
                     className="w6-drawer-textarea w6-mono-textarea"
                     aria-label="BOT_MEMORY.md content"
-                    placeholder="# Personal Bot Memory&#10;- Document lessons, project conventions, and guardrails..."
+                    placeholder="# Persönlicher Bot-Speicher&#10;- Lektionen, Projekt-Konventionen und Leitplanken festhalten…"
                     value={memoryDraft}
                     onChange={(e) => setMemoryDraft(e.target.value)}
                   />
@@ -752,14 +970,14 @@ export function BotProfileDrawer({
                       onClick={() => void handleSaveMemory()}
                     >
                       <Save size={11} strokeWidth={1.8} />
-                      <span>{busyAction === "save_memory" ? "Saving…" : "Save BOT_MEMORY.md"}</span>
+                      <span>{busyAction === "save_memory" ? "Speichert…" : "BOT_MEMORY.md speichern"}</span>
                     </button>
                   </div>
 
                   <div className="w6-l2-stats-box">
                     <div className="bf-profile-section-head">
                       <h4 className="bf-profile-section-title">
-                        L2 Memory Facts (`bot:{resolvedProfileId}`)
+                        L2-Speicherfakten (`bot:{resolvedProfileId}`)
                       </h4>
                       <span className="bf-profile-subagent-meta">
                         {effectiveMemory?.facts.length ?? memoryFactsCount ?? 0} facts
@@ -778,7 +996,7 @@ export function BotProfileDrawer({
                       </ul>
                     ) : (
                       <div className="bf-profile-subagent-meta">
-                        No consolidated L2 facts stored for this bot yet.
+                        Noch keine konsolidierten L2-Fakten für diesen Bot gespeichert.
                       </div>
                     )}
                   </div>
@@ -788,105 +1006,174 @@ export function BotProfileDrawer({
           )}
 
           {activeTab === "skills" && (
-            <section className="bf-profile-section">
-              <div className="bf-profile-section-head">
-                <h3 className="bf-profile-section-title">Bound Skills (`bf-skill/v1`)</h3>
-                <span className="bf-profile-subagent-meta">
-                  {resolvedProfileId
-                    ? `${boundSkillIds.size} bound`
-                    : `${activeSkills.length} active`}
-                </span>
-              </div>
+            <>
+              <section className="bf-profile-section">
+                <div className="bf-profile-section-head">
+                  <h3 className="bf-profile-section-title">MCP-Server-Bindungen</h3>
+                  <span className="bf-profile-subagent-meta">
+                    {(resolvedProfile?.boundMcpServerIds ?? []).length} zugewiesen
+                  </span>
+                </div>
 
-              {!resolvedProfileId ? (
-                <div className="bf-profile-chip-list">
-                  {activeSkills.map((skill) => (
-                    <span key={skill} className="bf-profile-chip">
-                      {skill}
-                    </span>
-                  ))}
-                </div>
-              ) : skillsCatalog.length === 0 ? (
-                <div className="bf-profile-chip-list">
-                  {activeSkills.length === 0 ? (
-                    <span className="bf-profile-subagent-meta">
-                      No skills found in catalog yet.
-                    </span>
-                  ) : (
-                    activeSkills.map((sid) => (
-                      <span key={sid} className="bf-profile-chip">
-                        {sid}
-                      </span>
-                    ))
-                  )}
-                </div>
-              ) : (
-                <div className="w6-skill-bind-list">
-                  {skillsCatalog.map((skill) => {
-                    const isBound = boundSkillIds.has(skill.id) || boundSkillIds.has(skill.slug);
-                    const busy = busyAction === `skill:${skill.id}`;
-                    return (
-                      <div key={skill.id} className={`w6-skill-bind-row ${isBound ? "is-bound" : ""}`.trim()}>
-                        <div className="w6-skill-bind-copy">
-                          <div className="w6-card-title-group">
-                            <strong>{skill.name}</strong>
-                            <span className="w6-pill is-subtle">{skill.category}</span>
-                            {!skill.enabled && <span className="w6-pill is-subtle">disabled</span>}
+                {!resolvedProfileId ? (
+                  <div className="bf-profile-subagent-meta">
+                    MCP-Bindungen sind für persistente Bot-Profile verfügbar.
+                  </div>
+                ) : mcpServers.length === 0 ? (
+                  <div className="bf-profile-subagent-meta">
+                    Noch keine MCP-Plugins unter Einstellungen → MCP-Plugins registriert.
+                  </div>
+                ) : (
+                  <div className="w6-skill-bind-list">
+                    {mcpServers.map((srv) => {
+                      const isBound = (resolvedProfile?.boundMcpServerIds ?? []).includes(srv.id);
+                      const busy = busyAction === `mcp:${srv.id}`;
+                      return (
+                        <div key={srv.id} className={`w6-skill-bind-row ${isBound ? "is-bound" : ""}`.trim()}>
+                          <div className="w6-skill-bind-copy">
+                            <div className="w6-card-title-group">
+                              <strong>{srv.name}</strong>
+                              <span className="w6-pill is-subtle">{srv.transport}</span>
+                              {!srv.enabled && <span className="w6-pill is-subtle">deaktiviert</span>}
+                            </div>
+                            <div className="bf-profile-subagent-meta">
+                              {srv.cachedTools?.length ?? 0} Werkzeuge
+                            </div>
                           </div>
-                          <div className="bf-profile-subagent-meta">{skill.description}</div>
+                          <button
+                            type="button"
+                            className={`bf-profile-btn ${isBound ? "primary" : ""}`.trim()}
+                            disabled={(!onBindMcpServerToBot && !onSendCommand) || busy}
+                            onClick={() => void handleToggleMcpServer(srv.id, isBound)}
+                          >
+                            {busy ? "…" : isBound ? "Zugewiesen" : "Zuweisen"}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          data-testid={`bind-skill-${skill.slug}`}
-                          className={`bf-profile-btn ${isBound ? "primary" : ""}`.trim()}
-                          disabled={!onSendCommand || busy}
-                          onClick={() => void handleToggleSkill(skill.id, isBound)}
-                        >
-                          {busy ? "…" : isBound ? "Bound" : "Bind"}
-                        </button>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section className="bf-profile-section">
+                <div className="bf-profile-section-head">
+                  <h3 className="bf-profile-section-title">Skills &amp; Deaktivierungen (`bf-skill/v1`)</h3>
+                  <span className="bf-profile-subagent-meta">
+                    {resolvedProfileId
+                      ? `${boundSkillIds.size} zugewiesen · ${(resolvedProfile?.disabledSkills ?? []).length} deaktiviert`
+                      : `${activeSkills.length} aktiv`}
+                  </span>
                 </div>
-              )}
-            </section>
+
+                {!resolvedProfileId ? (
+                  <div className="bf-profile-chip-list">
+                    {activeSkills.map((skill) => (
+                      <span key={skill} className="bf-profile-chip">
+                        {skill}
+                      </span>
+                    ))}
+                  </div>
+                ) : skillsCatalog.length === 0 ? (
+                  <div className="bf-profile-chip-list">
+                    {activeSkills.length === 0 ? (
+                      <span className="bf-profile-subagent-meta">
+                        Noch keine Skills im Katalog gefunden.
+                      </span>
+                    ) : (
+                      activeSkills.map((sid) => (
+                        <span key={sid} className="bf-profile-chip">
+                          {sid}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div className="w6-skill-bind-list">
+                    {skillsCatalog.map((skill) => {
+                      const isBound = boundSkillIds.has(skill.id) || boundSkillIds.has(skill.slug);
+                      const disabledSet = new Set(resolvedProfile?.disabledSkills ?? []);
+                      const isMuted = disabledSet.has(skill.slug) || disabledSet.has(skill.id);
+                      const busyBind = busyAction === `skill:${skill.id}`;
+                      const busyMute = busyAction === `disable-skill:${skill.slug}`;
+                      return (
+                        <div key={skill.id} className={`w6-skill-bind-row ${isBound ? "is-bound" : ""}`.trim()}>
+                          <div className="w6-skill-bind-copy">
+                            <div className="w6-card-title-group">
+                              <strong>{skill.name}</strong>
+                              <span className="w6-pill is-subtle">{skill.category}</span>
+                              {(!skill.enabled || isMuted) && (
+                                <span className="w6-pill is-subtle">
+                                  {isMuted ? "für Bot deaktiviert" : "global aus"}
+                                </span>
+                              )}
+                            </div>
+                            <div className="bf-profile-subagent-meta">{skill.description}</div>
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              data-testid={`disable-skill-${skill.slug}`}
+                              className="bf-profile-btn"
+                              disabled={(!onUpdateBotProfile && !onSendCommand) || busyMute}
+                              onClick={() => void handleToggleDisabledSkill(skill.slug, isMuted)}
+                              title="Skill für diesen Bot explizit deaktivieren oder zulassen"
+                            >
+                              {busyMute ? "…" : isMuted ? "Freigeben" : "Deaktivieren"}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`bind-skill-${skill.slug}`}
+                              className={`bf-profile-btn ${isBound ? "primary" : ""}`.trim()}
+                              disabled={!onSendCommand || busyBind}
+                              onClick={() => void handleToggleSkill(skill.id, isBound)}
+                            >
+                              {busyBind ? "…" : isBound ? "Zugewiesen" : "Zuweisen"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </>
           )}
 
           {activeTab === "growth" && (
             <>
               <section className="bf-profile-section">
                 <div className="bf-profile-section-head">
-                  <h3 className="bf-profile-section-title">Trace-Derived Performance KPIs</h3>
+                  <h3 className="bf-profile-section-title">Leistungskennzahlen aus Traces</h3>
                   <span className="bf-profile-subagent-meta bf-tabular">
-                    {costUsd !== undefined ? `$${costUsd.toFixed(4)} project` : `${turns} turns`}
+                    {costUsd !== undefined ? `$${costUsd.toFixed(4)} im Projekt` : `${turns} Züge`}
                   </span>
                 </div>
 
                 {effectiveMetrics ? (
                   <div className="w6-kpi-grid" data-testid="profile-kpi-grid">
                     <div className="w6-kpi-card">
-                      <span>Verified Pass Rate</span>
+                      <span>Bestehensquote geprüft</span>
                       <strong>{Math.round(effectiveMetrics.verifiedPassRate * 100)}%</strong>
                       <small>
                         {effectiveMetrics.verifiedPassCount} pass / {effectiveMetrics.verifiedFailCount} fail
                       </small>
                     </div>
                     <div className="w6-kpi-card">
-                      <span>Avg Retries</span>
+                      <span>Ø Wiederholungen</span>
                       <strong>{effectiveMetrics.avgRetries.toFixed(2)}</strong>
-                      <small>{effectiveMetrics.completedTasks}/{effectiveMetrics.totalTasks} tasks</small>
+                      <small>{effectiveMetrics.completedTasks}/{effectiveMetrics.totalTasks} Aufgaben</small>
                     </div>
                     <div className="w6-kpi-card">
-                      <span>Tool Error Rate</span>
+                      <span>Tool-Fehlerquote</span>
                       <strong>{Math.round(effectiveMetrics.toolErrorRate * 100)}%</strong>
                       <small>
-                        {effectiveMetrics.failedToolCalls}/{effectiveMetrics.totalToolCalls} calls
+                        {effectiveMetrics.failedToolCalls}/{effectiveMetrics.totalToolCalls} Aufrufe
                       </small>
                     </div>
                     <div className="w6-kpi-card">
-                      <span>Avg Latency</span>
+                      <span>Ø Latenz</span>
                       <strong>{Math.round(effectiveMetrics.avgTurnLatencyMs)}ms</strong>
-                      <small>${effectiveMetrics.totalCostUsd.toFixed(4)} total</small>
+                      <small>{effectiveMetrics.totalCostUsd.toFixed(4)} $ gesamt</small>
                     </div>
                   </div>
                 ) : (
@@ -901,7 +1188,7 @@ export function BotProfileDrawer({
                       y1={33}
                       x2={220}
                       y2={33}
-                      stroke="rgba(169,198,220,0.14)"
+                      stroke="var(--border-hairline)"
                       strokeWidth={1}
                     />
                     <polyline fill="none" stroke="currentColor" strokeWidth={1.6} points={sparkPoints} />
@@ -910,7 +1197,7 @@ export function BotProfileDrawer({
 
                 {effectiveMetrics && effectiveMetrics.recentFailurePatterns.length > 0 && (
                   <div className="w6-failure-patterns">
-                    <span className="bf-profile-section-title">Recent Failure Patterns</span>
+                    <span className="bf-profile-section-title">Häufige Fehlermuster</span>
                     <ul>
                       {effectiveMetrics.recentFailurePatterns.map((pat, i) => (
                         <li key={i}>{pat}</li>
@@ -924,13 +1211,13 @@ export function BotProfileDrawer({
                 <>
                   <section className="bf-profile-section">
                     <div className="bf-profile-section-head">
-                      <h3 className="bf-profile-section-title">User Feedback → Evolution</h3>
-                      <span className="bf-profile-subagent-meta">Scanner-gated</span>
+                      <h3 className="bf-profile-section-title">Feedback → Weiterentwicklung</h3>
+                      <span className="bf-profile-subagent-meta">nach Scanner-Prüfung</span>
                     </div>
                     <div className="w6-feedback-composer">
                       <fieldset
                         className="w6-rating-row"
-                        aria-label="Feedback rating"
+                        aria-label="Feedback-Bewertung"
                         style={{ border: 0, padding: 0, margin: 0 }}
                       >
                         {(["positive", "constructive", "corrective"] as const).map((r) => (
@@ -941,7 +1228,7 @@ export function BotProfileDrawer({
                             className={`w6-engagement-pill ${feedbackRating === r ? "is-active" : ""}`.trim()}
                             onClick={() => setFeedbackRating(r)}
                           >
-                            {r}
+                            {FEEDBACK_RATING_LABEL[r]}
                           </button>
                         ))}
                       </fieldset>
@@ -949,7 +1236,7 @@ export function BotProfileDrawer({
                         rows={3}
                         className="w6-drawer-textarea"
                         data-testid="profile-feedback-input"
-                        placeholder="Give persistent feedback to evolve this bot's memory and directives..."
+                        placeholder="Dauerhaftes Feedback geben, um Speicher und Direktiven dieses Bots weiterzuentwickeln…"
                         value={feedbackMd}
                         onChange={(e) => setFeedbackMd(e.target.value)}
                       />
@@ -963,7 +1250,7 @@ export function BotProfileDrawer({
                         >
                           <Send size={11} strokeWidth={1.8} />
                           <span>
-                            {busyAction === "feedback" ? "Applying…" : "Send Feedback & Evolve"}
+                            {busyAction === "feedback" ? "Wird angewendet…" : "Feedback senden & weiterentwickeln"}
                           </span>
                         </button>
                       </div>
@@ -1034,7 +1321,7 @@ export function BotProfileDrawer({
                                     </span>
                                   )}
                                   {evo.rolledBackAt && (
-                                    <span className="w6-pill is-subtle">rolled back</span>
+                                    <span className="w6-pill is-subtle">zurückgerollt</span>
                                   )}
                                 </div>
                                 <div className="w6-card-actions">
@@ -1046,7 +1333,7 @@ export function BotProfileDrawer({
                                       disabled={busyAction !== null}
                                       onClick={() => void handleRollbackEvolution(evo.id)}
                                     >
-                                      {busyAction === `rollback:${evo.id}` ? "Rolling back…" : "Rollback"}
+                                      {busyAction === `rollback:${evo.id}` ? "Wird zurückgerollt…" : "Zurückrollen"}
                                     </button>
                                   )}
                                 </div>
@@ -1057,20 +1344,20 @@ export function BotProfileDrawer({
                                 className="btn xs ghost"
                                 onClick={() => setExpandedEvoId(isExpanded ? null : evo.id)}
                               >
-                                {isExpanded ? "Hide Diff" : "View Snapshot Diff"}
+                                {isExpanded ? "Vergleich ausblenden" : "Snapshot-Vergleich anzeigen"}
                               </button>
                               {isExpanded && (
                                 <div className="w6-evo-diff">
                                   <div>
-                                    <strong>Previous Memory</strong>
+                                    <strong>Vorheriger Speicher</strong>
                                     <pre className="w6-findings-pre">
-                                      {evo.prevSnapshot.botMemoryMd || "(empty)"}
+                                      {evo.prevSnapshot.botMemoryMd || "(leer)"}
                                     </pre>
                                   </div>
                                   <div>
-                                    <strong>Next Memory</strong>
+                                    <strong>Neuer Speicher</strong>
                                     <pre className="w6-findings-pre">
-                                      {evo.nextSnapshot.botMemoryMd || "(empty)"}
+                                      {evo.nextSnapshot.botMemoryMd || "(leer)"}
                                     </pre>
                                   </div>
                                 </div>
@@ -1098,7 +1385,7 @@ export function BotProfileDrawer({
                     disabled={busyAction !== null}
                     onClick={() => void runAction("resume", () => onResume(agent.id))}
                   >
-                    {busyAction === "resume" ? "Resuming..." : "Resume"}
+                    {busyAction === "resume" ? "Wird fortgesetzt…" : "Fortsetzen"}
                   </button>
                 ) : (
                   <button
@@ -1107,20 +1394,20 @@ export function BotProfileDrawer({
                     disabled={busyAction !== null}
                     onClick={() => void runAction("pause", () => onPause(agent.id))}
                   >
-                    {busyAction === "pause" ? "Pausing..." : "Pause"}
+                    {busyAction === "pause" ? "Wird pausiert…" : "Pausieren"}
                   </button>
                 )}
 
                 <button
                   type="button"
                   className="bf-profile-btn"
-                  title={onSteer ? "Send steering instruction" : "Direct steer preview"}
+                  title={onSteer ? "Lenkungsanweisung senden" : "Vorschau der Direktlenkung"}
                   onClick={() => {
                     setActiveTab("identity");
                     setSteerOpen((prev) => !prev);
                   }}
                 >
-                  Steer
+                  Lenken
                 </button>
 
                 {confirmRetire ? (
@@ -1135,7 +1422,7 @@ export function BotProfileDrawer({
                       })
                     }
                   >
-                    {busyAction === "stop" ? "Retiring..." : "Confirm Retire"}
+                    {busyAction === "stop" ? "Wird stillgelegt…" : "Stilllegen bestätigen"}
                   </button>
                 ) : (
                   <button
@@ -1144,7 +1431,7 @@ export function BotProfileDrawer({
                     disabled={busyAction !== null || isStopped}
                     onClick={() => setConfirmRetire(true)}
                   >
-                    Retire
+                    Stilllegen
                   </button>
                 )}
               </>

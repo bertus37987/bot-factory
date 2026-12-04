@@ -123,7 +123,7 @@ function runGitSync(
   return finishGitResult(result, args, opts?.allowFail);
 }
 
-async function runGitRaw(
+export async function runGitRaw(
   args: string[],
   cwd: string,
   opts?: { env?: Record<string, string>; allowFail?: boolean },
@@ -641,7 +641,7 @@ function shortWorktreeId(agentId: string, taskId: string): string {
   return createHash("sha1").update(entropy).digest("hex").slice(0, 8);
 }
 
-function gitCommitEnv(extra?: Record<string, string>): Record<string, string> {
+export function gitCommitEnv(extra?: Record<string, string>): Record<string, string> {
   return {
     GIT_AUTHOR_NAME: "Bot Factory",
     GIT_AUTHOR_EMAIL: "bot-factory@local",
@@ -992,7 +992,7 @@ async function runGitPathBatches(
   }
 }
 
-async function unstageSensitivePaths(cwd: string, env?: Record<string, string>): Promise<void> {
+export async function unstageSensitivePaths(cwd: string, env?: Record<string, string>): Promise<void> {
   const staged = await runGitRaw(["diff", "--cached", "--name-only", "-z"], cwd, { env, allowFail: true });
   if (staged.code !== 0 || !staged.stdout) return;
   const sensitive = staged.stdout
@@ -1467,6 +1467,32 @@ export async function extractAndApplySubagentPatch(params: {
  * Merge a verified bot worktree branch back into the project's base repository,
  * creating a pre-merge hidden safety ref and aborting cleanly on conflict.
  */
+export async function cleanupTaskWorktreeFiles(params: {
+  repoPath: string;
+  worktreePath?: string | null;
+  branch?: string | null;
+}): Promise<{ cleanedWorktree: boolean; deletedBranch: boolean; error?: string }> {
+  let cleanedWorktree = true;
+  let deletedBranch = false;
+  let error: string | undefined;
+
+  if (params.worktreePath && params.worktreePath !== params.repoPath && existsSync(params.worktreePath)) {
+    try {
+      await removeBotWorktree(params.repoPath, params.worktreePath);
+    } catch (err) {
+      cleanedWorktree = false;
+      error = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (params.branch && params.branch !== "main" && params.branch !== "master") {
+    const res = await runGit(["branch", "-D", params.branch], params.repoPath, { allowFail: true });
+    deletedBranch = res.code === 0;
+  }
+
+  return { cleanedWorktree, deletedBranch, ...(error ? { error } : {}) };
+}
+
 export async function mergeBotWorktree(params: {
   repoPath: string;
   worktreePath: string;

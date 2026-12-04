@@ -1,31 +1,44 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentRecord,
   AnnotationRecord,
   ArtifactEntry,
+  AutonomyLevel,
   BotEvolutionRecord,
   BotFeedbackRecord,
   BotPerformanceMetrics,
   BotProfileRecord,
+  ChatToolCallEvent,
+  ChatTurnCompletionEvent,
   CheckpointRecord,
   CrewRecord,
   CrossTeamAuditRecord,
   DebateMessageRecord,
   DebateRecord,
+  EscalationRecord,
+  ExplicitRouteOverride,
   GitDiffResponse,
   HtirSpanRecord,
   HubConfig,
+  McpServerConfigRecord,
+  McpToolSchemaEntry,
   MemoryFactRecord,
+  MergeQueueEntry,
+  MetaChatToolCall,
   PermissionRequestRecord,
   ProjectEngagementRecord,
   ProjectRecord,
+  ProviderInstanceConfig,
+  ProviderInstanceDriver,
   QuietStatusProjection,
+  ReasoningEffort,
   RepoFileEntry,
   RpcCommand,
   SelfModProposalRecord,
   SkillRecord,
   SubscriptionTopic,
   TaskRecord,
+  TeamChatMessageRecord,
   TeamGoalRecord,
   TimelineItem,
   VerificationReportRecord,
@@ -216,15 +229,45 @@ function createStreamingStore(): StreamingStoreController {
 }
 
 export function useChatStreaming(store: StreamingStore): ChatStreamingSnapshot {
-  return useSyncExternalStore(store.subscribe, store.getChatSnapshot, store.getChatSnapshot);
+  const [snap, setSnap] = useState<ChatStreamingSnapshot>(() => store.getChatSnapshot());
+  useEffect(() => {
+    setSnap(store.getChatSnapshot());
+    return store.subscribe(() => {
+      const next = store.getChatSnapshot();
+      startTransition(() => {
+        setSnap((prev) => (prev === next ? prev : next));
+      });
+    });
+  }, [store]);
+  return snap;
 }
 
 export function useIsChatStreaming(store: StreamingStore): boolean {
-  return useSyncExternalStore(store.subscribe, store.isChatStreaming, store.isChatStreaming);
+  const [streaming, setStreaming] = useState<boolean>(() => store.isChatStreaming());
+  useEffect(() => {
+    setStreaming(store.isChatStreaming());
+    return store.subscribe(() => {
+      const next = store.isChatStreaming();
+      startTransition(() => {
+        setStreaming((prev) => (prev === next ? prev : next));
+      });
+    });
+  }, [store]);
+  return streaming;
 }
 
 export function useBotsStreaming(store: StreamingStore): BotsStreamingSnapshot {
-  return useSyncExternalStore(store.subscribe, store.getBotsSnapshot, store.getBotsSnapshot);
+  const [snap, setSnap] = useState<BotsStreamingSnapshot>(() => store.getBotsSnapshot());
+  useEffect(() => {
+    setSnap(store.getBotsSnapshot());
+    return store.subscribe(() => {
+      const next = store.getBotsSnapshot();
+      startTransition(() => {
+        setSnap((prev) => (prev === next ? prev : next));
+      });
+    });
+  }, [store]);
+  return snap;
 }
 
 export interface ArtifactCardEvent {
@@ -302,8 +345,35 @@ export interface ProfileDetailsPayload {
   feedback: BotFeedbackRecord[];
 }
 
+export interface ProviderInstanceTestResponse {
+  ok: boolean;
+  instanceId: string;
+  driver: ProviderInstanceDriver;
+  authStatus: ProviderInstanceConfig["authStatus"];
+  command: string | null;
+  configDir: string | null;
+  versionOutput?: string;
+  isolatedEnvKeys: string[];
+  detail: string;
+  instance?: ProviderInstanceConfig;
+}
+
+export interface McpServerTestResponse {
+  ok: boolean;
+  server: McpServerConfigRecord;
+  tools: McpToolSchemaEntry[];
+  error?: string;
+}
+
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 export type RpcCommandInput = DistributiveOmit<RpcCommand, "commandId"> & { commandId?: string };
+export type ProviderInstanceUpsertInput = Omit<
+  Extract<RpcCommand, { type: "provider_instance.upsert" }>,
+  "commandId" | "type"
+>;
+export type McpServerUpsertInput = Omit<Extract<RpcCommand, { type: "mcp.upsert" }>, "commandId" | "type">;
+export type CreateBotProfileInput = Omit<Extract<RpcCommand, { type: "profile.create" }>, "commandId" | "type">;
+export type UpdateBotProfileInput = Omit<Extract<RpcCommand, { type: "profile.update" }>, "commandId" | "type">;
 
 const INITIAL_QUIET_STATUS: QuietStatusProjection = {
   activeProjects: 0,
@@ -330,6 +400,106 @@ function mergeGoals(existing: TeamGoalRecord[], incoming: TeamGoalRecord[]): Tea
   return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+export interface ConversationSummary {
+  /** Stable id: "main" for global Main Agent, or projectId for a project thread. */
+  id: string;
+  kind: "main" | "project";
+  projectId: string | null;
+  title: string;
+  /** Single-line trimmed preview snippet (<= 96 chars). */
+  lastMessageSnippet: string;
+  /** Epoch ms of latest message, tool step, task, or project activity. */
+  lastActivityAt: number;
+  /** True while the main agent or any project bot is actively working or debating. */
+  isActive: boolean;
+  /** Non-sidekick bots in scope currently working or debating. */
+  activeBotCount: number;
+  /** Total non-sidekick bots assigned to this scope. */
+  totalBotCount: number;
+  /** Pending escalations requiring user input in this scope. */
+  needsYouCount: number;
+  /** Unread message/escalation count since last marked read. */
+  unreadCount: number;
+  hasUnread: boolean;
+  /** Tool call steps recorded in this scope. */
+  stepCount: number;
+}
+
+export interface ConversationStats {
+  total: number;
+  active: number;
+  unread: number;
+}
+
+const MAX_CHAT_TOOL_CALLS = 200;
+
+function formatToolPayloadSnippet(cleaned: string): string {
+  const withoutToolJson = cleaned.replace(
+    /^(?:[a-z]+_[a-z0-9_]+\s*(?:·|:|-)\s*)?\{\s*"[^"]+"\s*:[\s\S]*$/i,
+    "",
+  );
+  if (withoutToolJson !== cleaned && withoutToolJson.trim().length === 0) {
+    return "Werkzeug ausgeführt";
+  }
+  if (/^\s*[[{]\s*(?:"[^"]*"\s*:|[[{])/.test(cleaned)) {
+    return "Werkzeug ausgeführt";
+  }
+  return cleaned;
+}
+
+function summarizeSnippet(raw: string | null | undefined, maxChars = 48): string {
+  if (!raw) return "";
+  const stripped = raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[*_`#>]+/g, "")
+    .replace(/^(?:\[[^\]\n]*(?:\/|·|local-sim|mock)[^\]\n]*\]\s*)+/i, "")
+    .replace(
+      /\bProject workspace ready(?:\s+(?:at|in)\s+(?:[A-Za-z]:\\[^\s,;)]+|\/[^\s,;)]+))?\.?/gi,
+      "Projekt bereit",
+    )
+    .replace(
+      /[A-Za-z]:\\(?:[^\s,;)]+\\)*([^\s,;)]*)/g,
+      (_match, leaf: string) => (leaf && leaf.length > 0 ? leaf : "Projektordner"),
+    )
+    .replace(
+      /\/(?:Users|home|var|tmp|mnt|srv|opt|workspace)\/(?:[^\s,;)]+\/)*([^\s,;)]*)/g,
+      (_match, leaf: string) => (leaf && leaf.length > 0 ? leaf : "Projektordner"),
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!stripped) return "";
+  const plain = formatToolPayloadSnippet(stripped);
+  if (plain.length <= maxChars) return plain;
+  return `${plain.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+/** Pure state reconciler for `escalation.decided` / `escalation.expired` WS events. */
+export function reconcileEscalationRemoval(
+  prevStatus: QuietStatusProjection,
+  prevAgents: AgentRecord[],
+  removed: Pick<EscalationRecord, "id" | "agentId">,
+): { nextStatus: QuietStatusProjection; nextAgents: AgentRecord[] } {
+  const existing = prevStatus.pendingEscalations ?? [];
+  const nextPending = existing.filter((e) => e.id !== removed.id);
+  const nextStatus: QuietStatusProjection = {
+    ...prevStatus,
+    pendingEscalations: nextPending,
+  };
+  if (!removed.agentId) {
+    return { nextStatus, nextAgents: prevAgents };
+  }
+  const hasOtherPending = nextPending.some((e) => e.agentId === removed.agentId);
+  if (hasOtherPending) {
+    return { nextStatus, nextAgents: prevAgents };
+  }
+  const nextAgents = prevAgents.map((agent) =>
+    agent.id === removed.agentId && agent.status === "requires_action"
+      ? { ...agent, status: "idle" as const }
+      : agent,
+  );
+  return { nextStatus, nextAgents };
+}
+
 function topicEntityId(topic: string): string | undefined {
   const segments = topic.split(":");
   return segments.length > 1 ? segments[1] : undefined;
@@ -342,6 +512,9 @@ export function useBotFactory() {
       string,
       { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
     >(),
+  );
+  const pendingOptimisticChatsRef = useRef(
+    new Map<string, { optId: string; commandId: string; text: string; createdAt: number; confirmed: boolean }>(),
   );
   const topicRefCounts = useRef(new Map<SubscriptionTopic, number>());
   const reconnectAttemptRef = useRef(0);
@@ -365,6 +538,17 @@ export function useBotFactory() {
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [chatMessages, setChatMessages] = useState<TimelineItem[]>([]);
   const [chatCards, setChatCards] = useState<ArtifactCardEvent[]>([]);
+  const [chatToolCalls, setChatToolCalls] = useState<MetaChatToolCall[]>([]);
+  const [chatTurnCompletions, setChatTurnCompletions] = useState<ChatTurnCompletionEvent[]>([]);
+  const [lastTurnDurationMs, setLastTurnDurationMs] = useState<number | null>(null);
+  const [lastReadAtByConversation, setLastReadAtByConversation] = useState<Record<string, number>>(() => ({
+    main: Date.now(),
+  }));
+  const statusCoalesceRef = useRef<{
+    pending: Partial<QuietStatusProjection> | null;
+    lastFlushedAt: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({ pending: null, lastFlushedAt: 0, timer: null });
   const streamingStoreRef = useRef<StreamingStoreController | null>(null);
   if (streamingStoreRef.current === null) {
     streamingStoreRef.current = createStreamingStore();
@@ -401,6 +585,12 @@ export function useBotFactory() {
   const [botMetricsByProfile, setBotMetricsByProfile] = useState<Record<string, BotPerformanceMetrics>>({});
   const [botEvolutionsByProfile, setBotEvolutionsByProfile] = useState<Record<string, BotEvolutionRecord[]>>({});
   const [botFeedbackByProfile, setBotFeedbackByProfile] = useState<Record<string, BotFeedbackRecord[]>>({});
+  const [teamChatMessagesByEngagement, setTeamChatMessagesByEngagement] = useState<
+    Record<string, TeamChatMessageRecord[]>
+  >({});
+  const [mergeQueueByProject, setMergeQueueByProject] = useState<Record<string, MergeQueueEntry[]>>({});
+  const [providerInstances, setProviderInstances] = useState<ProviderInstanceConfig[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerConfigRecord[]>([]);
 
   const setActiveCodeContext = useCallback((projectId: string | null, agentId: string | null) => {
     activeCodeContextRef.current = { projectId, agentId };
@@ -496,8 +686,27 @@ export function useBotFactory() {
     setLastMergeFailure(null);
   }, []);
 
+  const confirmOptimisticChat = useCallback((opts: { text?: string; anyActive?: boolean }) => {
+    const entries = pendingOptimisticChatsRef.current;
+    if (entries.size === 0) return;
+    for (const entry of entries.values()) {
+      const matches =
+        opts.anyActive === true ||
+        (typeof opts.text === "string" && entry.text.trim() === opts.text.trim());
+      if (!matches) continue;
+      entry.confirmed = true;
+      const pending = pendingAcks.current.get(entry.commandId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingAcks.current.delete(entry.commandId);
+        pending.resolve({ accepted: true, reconciledByEvent: true });
+      }
+      if (!opts.anyActive) break;
+    }
+  }, []);
+
   const sendCommand = useCallback(
-    <T = unknown>(payload: RpcCommandInput): Promise<T> => {
+    <T = unknown>(payload: RpcCommandInput, opts?: { timeoutMs?: number }): Promise<T> => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         return Promise.reject(new Error(`Daemon WebSocket disconnected (${payload.type})`));
@@ -509,13 +718,22 @@ export function useBotFactory() {
       }
       const commandId = payload.commandId ?? newId("cmd");
       const full = { ...payload, commandId } as RpcCommand;
+      const timeoutMs = opts?.timeoutMs ?? (full.type === "chat.send" ? 60_000 : 20_000);
       return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => {
           if (pendingAcks.current.has(commandId)) {
             pendingAcks.current.delete(commandId);
+            // If an optimistic chat turn has already been confirmed by WS events or live streaming,
+            // never fail with a false timeout that could trigger a duplicate resend.
+            const optimistic = pendingOptimisticChatsRef.current.get(commandId);
+            if (optimistic?.confirmed || (full.type === "chat.send" && streamingController.store.isChatStreaming())) {
+              if (optimistic) optimistic.confirmed = true;
+              resolve({ accepted: true, reconciledByEvent: true } as T);
+              return;
+            }
             reject(new Error(`Command timeout: ${full.type}`));
           }
-        }, 20_000);
+        }, timeoutMs);
         pendingAcks.current.set(commandId, {
           resolve: (v) => resolve(v as T),
           reject,
@@ -524,7 +742,7 @@ export function useBotFactory() {
         sendRaw({ kind: "command", payload: full });
       });
     },
-    [sendRaw],
+    [sendRaw, streamingController],
   );
 
   const fetchConfigAndSecrets = useCallback(async () => {
@@ -832,6 +1050,366 @@ export function useBotFactory() {
     return json.spans ?? [];
   }, []);
 
+  const loadTeamChatHistory = useCallback(
+    async (projectId: string, engagementId: string, limit = 100): Promise<TeamChatMessageRecord[]> => {
+      const url = `/api/projects/${encodeURIComponent(projectId)}/engagements/${encodeURIComponent(engagementId)}/chat?limit=${Math.max(1, Math.min(200, Math.trunc(limit)))}`;
+      const res = await fetch(url, { cache: "no-store" });
+      if (res.status === 401) {
+        setAuthRequired(true);
+        throw new Error("Authentication required");
+      }
+      if (!res.ok) throw new Error(`Failed to load team chat history (${res.status})`);
+      const json = (await res.json()) as { messages?: TeamChatMessageRecord[] };
+      const list = json.messages ?? [];
+      setTeamChatMessagesByEngagement((prev) => ({ ...prev, [engagementId]: list }));
+      return list;
+    },
+    [],
+  );
+
+  const sendTeamChatMessage = useCallback(
+    async (
+      projectId: string,
+      engagementId: string,
+      content: string,
+      opts?: { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel },
+    ) => {
+      return await sendCommand<{
+        message: TeamChatMessageRecord;
+        targetAgentId?: string | null;
+        isDirectMention?: boolean;
+      }>({
+        type: "team_chat.send",
+        projectId,
+        engagementId,
+        text: content,
+        ...(opts?.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
+        ...(opts?.autonomyLevel ? { autonomyLevel: opts.autonomyLevel } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const sendPmMessage = useCallback(
+    async (params: {
+      projectId: string;
+      fromAgentId: string;
+      toEngagementId?: string;
+      toAgentId?: string;
+      subject?: string;
+      message: string;
+      triggerTurn?: boolean;
+    }) => {
+      return await sendCommand({
+        type: "team.pm_message",
+        projectId: params.projectId,
+        fromAgentId: params.fromAgentId,
+        ...(params.toEngagementId ? { toEngagementId: params.toEngagementId } : {}),
+        ...(params.toAgentId ? { toAgentId: params.toAgentId } : {}),
+        ...(params.subject ? { subject: params.subject } : {}),
+        message: params.message,
+        ...(params.triggerTurn !== undefined ? { triggerTurn: params.triggerTurn } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const submitSteer = useCallback(
+    async (params: {
+      projectId: string;
+      engagementId?: string;
+      message: string;
+      reasoningEffort?: ReasoningEffort;
+      autonomyLevel?: AutonomyLevel;
+    }) => {
+      return await sendCommand({
+        type: "steer.submit",
+        projectId: params.projectId,
+        ...(params.engagementId ? { engagementId: params.engagementId } : {}),
+        message: params.message,
+        ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+        ...(params.autonomyLevel ? { autonomyLevel: params.autonomyLevel } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const openDebate = useCallback(
+    async (params: {
+      projectId: string;
+      engagementId?: string;
+      topic: string;
+      reason: string;
+      participantAgentIds: string[];
+      taskId?: string;
+      maxRounds?: number;
+    }) => {
+      return await sendCommand({
+        type: "debate.open",
+        projectId: params.projectId,
+        ...(params.engagementId ? { engagementId: params.engagementId } : {}),
+        topic: params.topic,
+        reason: params.reason,
+        participantAgentIds: params.participantAgentIds,
+        ...(params.taskId ? { taskId: params.taskId } : {}),
+        ...(params.maxRounds !== undefined ? { maxRounds: params.maxRounds } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const fetchMergeQueue = useCallback(async (projectId: string): Promise<MergeQueueEntry[]> => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/merge-queue`, { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch merge queue (${res.status})`);
+    const json = (await res.json()) as { queue?: MergeQueueEntry[] };
+    const list = json.queue ?? [];
+    setMergeQueueByProject((prev) => ({ ...prev, [projectId]: list }));
+    return list;
+  }, []);
+
+  const enqueueMerge = useCallback(
+    async (
+      projectId: string,
+      taskId: string,
+      opts?: { strategy?: "squash" | "merge_commit"; commitMessage?: string },
+    ) => {
+      return await sendCommand<{ entry?: MergeQueueEntry; queue?: MergeQueueEntry[] }>({
+        type: "merge_queue.enqueue",
+        projectId,
+        taskId,
+        strategy: opts?.strategy ?? "squash",
+        ...(opts?.commitMessage ? { commitMessage: opts.commitMessage } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const cancelTask = useCallback(
+    async (projectId: string, taskId: string, reason?: string) => {
+      return await sendCommand({
+        type: "task.cancel",
+        projectId,
+        taskId,
+        ...(reason ? { reason } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const fetchProviderInstances = useCallback(async (): Promise<ProviderInstanceConfig[]> => {
+    const res = await fetch("/api/provider-instances", { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch provider instances (${res.status})`);
+    const json = (await res.json()) as { instances?: ProviderInstanceConfig[] };
+    const list = json.instances ?? [];
+    setProviderInstances(list);
+    return list;
+  }, []);
+
+  const upsertProviderInstance = useCallback(
+    async (input: ProviderInstanceUpsertInput): Promise<{ instance: ProviderInstanceConfig }> => {
+      const res = await sendCommand<{ instance: ProviderInstanceConfig }>({
+        type: "provider_instance.upsert",
+        ...input,
+      });
+      if (res?.instance?.id) {
+        setProviderInstances((prev) => upsertById(prev, res.instance));
+      }
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const deleteProviderInstance = useCallback(
+    async (id: string): Promise<{ id: string; deleted: boolean }> => {
+      const res = await sendCommand<{ id: string; deleted: boolean }>({
+        type: "provider_instance.delete",
+        id,
+      });
+      setProviderInstances((prev) => prev.filter((item) => item.id !== id));
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const testProviderInstance = useCallback(
+    async (id: string): Promise<ProviderInstanceTestResponse> => {
+      const res = await sendCommand<ProviderInstanceTestResponse>(
+        { type: "provider_instance.test", id },
+        { timeoutMs: 30_000 },
+      );
+      if (res?.instance?.id) {
+        const updatedInst = res.instance;
+        setProviderInstances((prev) => upsertById(prev, updatedInst));
+      }
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const fetchMcpServers = useCallback(async (): Promise<McpServerConfigRecord[]> => {
+    const res = await fetch("/api/mcp-servers", { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) throw new Error(`Failed to fetch MCP servers (${res.status})`);
+    const json = (await res.json()) as { servers?: McpServerConfigRecord[] };
+    const list = json.servers ?? [];
+    setMcpServers(list);
+    return list;
+  }, []);
+
+  const upsertMcpServer = useCallback(
+    async (input: McpServerUpsertInput): Promise<{ server: McpServerConfigRecord }> => {
+      const res = await sendCommand<{ server: McpServerConfigRecord }>({
+        type: "mcp.upsert",
+        ...input,
+      });
+      if (res?.server?.id) {
+        setMcpServers((prev) => upsertById(prev, res.server));
+      }
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const deleteMcpServer = useCallback(
+    async (id: string): Promise<{ id: string; deleted: boolean }> => {
+      const res = await sendCommand<{ id: string; deleted: boolean }>({
+        type: "mcp.delete",
+        id,
+      });
+      setMcpServers((prev) => prev.filter((item) => item.id !== id));
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const testMcpServer = useCallback(
+    async (id: string): Promise<McpServerTestResponse> => {
+      const res = await sendCommand<McpServerTestResponse>(
+        { type: "mcp.test", id },
+        { timeoutMs: 30_000 },
+      );
+      if (res?.server?.id) {
+        setMcpServers((prev) => upsertById(prev, res.server));
+      }
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const bindMcpServerToBot = useCallback(
+    async (
+      profileId: string,
+      serverId: string,
+      bound: boolean,
+    ): Promise<{ profileId: string; serverId: string; bound: boolean; profile?: BotProfileRecord | null }> => {
+      const res = await sendCommand<{
+        profileId: string;
+        serverId: string;
+        bound: boolean;
+        profile?: BotProfileRecord | null;
+      }>({
+        type: "mcp.bind_bot",
+        profileId,
+        serverId,
+        bound,
+      });
+      if (res?.profile?.id) {
+        const updatedProfile = res.profile;
+        setProfiles((prev) => upsertById(prev, updatedProfile));
+      }
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const dispatchTask = useCallback(
+    async (params: {
+      projectId: string;
+      taskId: string;
+      agentId?: string;
+      autonomous?: boolean;
+      explicitOverride?: ExplicitRouteOverride;
+    }) => {
+      return await sendCommand({
+        type: "task.dispatch",
+        projectId: params.projectId,
+        taskId: params.taskId,
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+        ...(params.autonomous !== undefined ? { autonomous: params.autonomous } : {}),
+        ...(params.explicitOverride ? { explicitOverride: params.explicitOverride } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const createBotProfile = useCallback(
+    async (input: CreateBotProfileInput): Promise<{ profile: BotProfileRecord }> => {
+      const res = await sendCommand<{ profile: BotProfileRecord }>({
+        type: "profile.create",
+        ...input,
+      });
+      if (res?.profile?.id) {
+        setProfiles((prev) => upsertById(prev, res.profile));
+      }
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const updateBotProfile = useCallback(
+    async (input: UpdateBotProfileInput): Promise<{ profile: BotProfileRecord }> => {
+      const res = await sendCommand<{ profile: BotProfileRecord }>({
+        type: "profile.update",
+        ...input,
+      });
+      if (res?.profile?.id) {
+        setProfiles((prev) => upsertById(prev, res.profile));
+      }
+      return res;
+    },
+    [sendCommand],
+  );
+
+  const decideEscalation = useCallback(
+    async (
+      escalationId: string,
+      decision: string,
+      customReply?: string,
+      opts?: { reason?: string },
+    ) => {
+      return await sendCommand({
+        type: "escalation.decide",
+        escalationId,
+        decision,
+        ...(customReply?.trim() ? { customReply: customReply.trim() } : {}),
+        ...(opts?.reason ? { reason: opts.reason } : {}),
+      });
+    },
+    [sendCommand],
+  );
+
+  const snoozeEscalation = useCallback(
+    async (escalationId: string, snoozeUntil: number) => {
+      return await sendCommand({
+        type: "escalation.snooze",
+        escalationId,
+        snoozeUntil,
+      });
+    },
+    [sendCommand],
+  );
+
   const unlockWithToken = useCallback(async (token: string) => {
     const trimmed = token.trim();
     if (!trimmed) {
@@ -1039,6 +1617,8 @@ export function useBotFactory() {
               crews?: CrewRecord[];
               engagements?: ProjectEngagementRecord[];
               traces?: TraceSummary[];
+              providerInstances?: ProviderInstanceConfig[];
+              mcpServers?: McpServerConfigRecord[];
               providers: ProviderSummary[];
             };
             setQuietStatus(snap.status ?? INITIAL_QUIET_STATUS);
@@ -1063,6 +1643,12 @@ export function useBotFactory() {
             if (Array.isArray(snap.traces)) {
               setTraces(snap.traces);
             }
+            if (Array.isArray(snap.providerInstances)) {
+              setProviderInstances(snap.providerInstances);
+            }
+            if (Array.isArray(snap.mcpServers)) {
+              setMcpServers(snap.mcpServers);
+            }
             if (Array.isArray(snap.goals)) {
               const grouped: Record<string, TeamGoalRecord[]> = {};
               for (const g of snap.goals) {
@@ -1073,11 +1659,44 @@ export function useBotFactory() {
             }
             setHydrated(true);
           } else if (msg.topic === "chat:meta") {
-            const snap = msg.data as { messages: TimelineItem[]; cards?: ArtifactCardEvent[] };
+            const snap = msg.data as {
+              messages: TimelineItem[];
+              cards?: ArtifactCardEvent[];
+              toolCalls?: MetaChatToolCall[];
+              turnCompletions?: ChatTurnCompletionEvent[];
+            };
             streamingController.clearChat();
-            setChatMessages(snap.messages ?? []);
+            const incomingMessages = snap.messages ?? [];
+            for (const inc of incomingMessages) {
+              if (inc.role === "user") {
+                confirmOptimisticChat({ text: inc.content });
+              }
+            }
+            setChatMessages((prev) => {
+              const pendingOptimistic = prev.filter(
+                (m) =>
+                  m.id.startsWith("opt_msg_") &&
+                  !incomingMessages.some((inc) => inc.role === "user" && inc.content === m.content),
+              );
+              return pendingOptimistic.length > 0 ? [...incomingMessages, ...pendingOptimistic] : incomingMessages;
+            });
             if (snap.cards) {
               setChatCards(snap.cards);
+            }
+            if (Array.isArray(snap.toolCalls)) {
+              setChatToolCalls(snap.toolCalls.slice(-MAX_CHAT_TOOL_CALLS));
+            }
+            if (Array.isArray(snap.turnCompletions)) {
+              setChatTurnCompletions(snap.turnCompletions);
+            }
+            const latestTurn = snap.turnCompletions?.at(-1);
+            if (latestTurn && typeof latestTurn.durationMs === "number") {
+              setLastTurnDurationMs(latestTurn.durationMs);
+            } else {
+              const lastAssistant = [...incomingMessages].reverse().find((m) => m.role === "assistant" && typeof m.durationMs === "number");
+              if (lastAssistant && typeof lastAssistant.durationMs === "number") {
+                setLastTurnDurationMs(lastAssistant.durationMs);
+              }
             }
           } else if (msg.topic.endsWith(":board")) {
             const projectId = topicEntityId(msg.topic);
@@ -1149,6 +1768,11 @@ export function useBotFactory() {
           } else if (msg.topic === "global:selfmod") {
             const snap = msg.data as { proposals: SelfModProposalRecord[] };
             setSelfModProposals(snap.proposals ?? []);
+          } else if (msg.topic.startsWith("team:") && msg.topic.endsWith(":chat")) {
+            const engagementId = topicEntityId(msg.topic);
+            if (engagementId === undefined) return;
+            const snap = msg.data as { messages?: TeamChatMessageRecord[] };
+            setTeamChatMessagesByEngagement((prev) => ({ ...prev, [engagementId]: snap.messages ?? [] }));
           } else if (msg.topic.endsWith(":timeline")) {
             const agentId = topicEntityId(msg.topic);
             if (agentId === undefined) return;
@@ -1167,20 +1791,44 @@ export function useBotFactory() {
           lastSeqByTopic.set(msg.topic, msg.seq);
           if (msg.topic === "global:status") {
             if (msg.eventType === "status.updated") {
-              const nextStatus = msg.data as QuietStatusProjection;
-              setQuietStatus(nextStatus);
-              if (Array.isArray(nextStatus.pendingPermissions)) {
-                setPendingPermissions(nextStatus.pendingPermissions);
-              }
-              const activeGoals = nextStatus.activeGoals;
-              if (Array.isArray(activeGoals)) {
-                setGoalsByProject((prev) => {
-                  const next = { ...prev };
-                  for (const g of activeGoals) {
-                    next[g.projectId] = mergeGoals(next[g.projectId] ?? [], [g]);
+              const nextPatch = msg.data as Partial<QuietStatusProjection>;
+              const bucket = statusCoalesceRef.current;
+              const applyStatus = (patch: Partial<QuietStatusProjection>) => {
+                bucket.lastFlushedAt = Date.now();
+                startTransition(() => {
+                  setQuietStatus((prev) => ({
+                    ...prev,
+                    ...patch,
+                    inboxNotices: Array.isArray(patch.inboxNotices) ? patch.inboxNotices : prev.inboxNotices,
+                  }));
+                  if (Array.isArray(patch.pendingPermissions)) {
+                    setPendingPermissions(patch.pendingPermissions);
                   }
-                  return next;
+                  const activeGoals = patch.activeGoals;
+                  if (Array.isArray(activeGoals)) {
+                    setGoalsByProject((prev) => {
+                      const next = { ...prev };
+                      for (const g of activeGoals) {
+                        next[g.projectId] = mergeGoals(next[g.projectId] ?? [], [g]);
+                      }
+                      return next;
+                    });
+                  }
                 });
+              };
+              const elapsed = Date.now() - bucket.lastFlushedAt;
+              if (elapsed >= 250 && !bucket.timer) {
+                applyStatus(nextPatch);
+              } else {
+                bucket.pending = bucket.pending ? { ...bucket.pending, ...nextPatch } : nextPatch;
+                if (!bucket.timer) {
+                  bucket.timer = setTimeout(() => {
+                    bucket.timer = null;
+                    const queued = bucket.pending;
+                    bucket.pending = null;
+                    if (queued) applyStatus(queued);
+                  }, Math.max(0, 250 - elapsed));
+                }
               }
             } else if (msg.eventType === "project.created") {
               const payload = msg.data as { project?: ProjectRecord; projectManager?: AgentRecord };
@@ -1238,6 +1886,64 @@ export function useBotFactory() {
               if (targetId) {
                 setPendingPermissions((prev) => prev.filter((p) => p.id !== targetId));
               }
+            } else if (msg.eventType === "escalation.created") {
+              const created = msg.data as EscalationRecord;
+              if (created?.id && created.state === "pending") {
+                const queuedStatus = statusCoalesceRef.current.pending;
+                if (queuedStatus && Array.isArray(queuedStatus.pendingEscalations)) {
+                  queuedStatus.pendingEscalations = upsertById(queuedStatus.pendingEscalations, created, true);
+                }
+                setQuietStatus((prev) => {
+                  const nextPending = upsertById(prev.pendingEscalations ?? [], created, true);
+                  return {
+                    ...prev,
+                    pendingEscalations: nextPending,
+                  };
+                });
+              }
+            } else if (msg.eventType === "escalation.snoozed") {
+              const snoozed = msg.data as EscalationRecord;
+              if (snoozed?.id) {
+                const queuedStatus = statusCoalesceRef.current.pending;
+                if (queuedStatus && Array.isArray(queuedStatus.pendingEscalations)) {
+                  queuedStatus.pendingEscalations = upsertById(queuedStatus.pendingEscalations, snoozed);
+                }
+                setQuietStatus((prev) => ({
+                  ...prev,
+                  pendingEscalations: upsertById(prev.pendingEscalations ?? [], snoozed),
+                }));
+              }
+            } else if (msg.eventType === "escalation.decided" || msg.eventType === "escalation.expired") {
+              const resolvedEsc = msg.data as Partial<EscalationRecord>;
+              const escId = resolvedEsc?.id;
+              if (escId) {
+                // Purge from any buffered coalesced status.updated so it cannot resurrect this escalation.
+                const queuedStatus = statusCoalesceRef.current.pending;
+                if (queuedStatus && Array.isArray(queuedStatus.pendingEscalations)) {
+                  queuedStatus.pendingEscalations = queuedStatus.pendingEscalations.filter((e) => e.id !== escId);
+                }
+                let remainingForAgent = false;
+                setQuietStatus((prev) => {
+                  const nextPending = (prev.pendingEscalations ?? []).filter((e) => e.id !== escId);
+                  remainingForAgent = Boolean(
+                    resolvedEsc.agentId && nextPending.some((e) => e.agentId === resolvedEsc.agentId),
+                  );
+                  return {
+                    ...prev,
+                    pendingEscalations: nextPending,
+                  };
+                });
+                if (resolvedEsc.agentId) {
+                  setAgents((prev) => {
+                    if (remainingForAgent) return prev;
+                    return prev.map((agent) =>
+                      agent.id === resolvedEsc.agentId && agent.status === "requires_action"
+                        ? { ...agent, status: "idle" }
+                        : agent,
+                    );
+                  });
+                }
+              }
             } else if (msg.eventType === "memory.l1.updated") {
               const info = msg.data as { target?: string; usedChars?: number; maxChars?: number };
               const memoryTarget = info?.target;
@@ -1281,6 +1987,50 @@ export function useBotFactory() {
               if (crewId) {
                 setCrews((prev) => prev.filter((c) => c.id !== crewId));
               }
+            } else if (msg.eventType === "provider_instance.updated") {
+              const inst = msg.data as ProviderInstanceConfig;
+              if (inst?.id) {
+                setProviderInstances((prev) => upsertById(prev, inst));
+              }
+            } else if (msg.eventType === "provider_instance.deleted") {
+              const payload = msg.data as { id?: string };
+              if (payload?.id) {
+                setProviderInstances((prev) => prev.filter((item) => item.id !== payload.id));
+              }
+            } else if (msg.eventType === "mcp.updated") {
+              const srv = msg.data as McpServerConfigRecord;
+              if (srv?.id) {
+                setMcpServers((prev) => upsertById(prev, srv));
+              }
+            } else if (msg.eventType === "mcp.deleted") {
+              const payload = msg.data as { id?: string };
+              if (payload?.id) {
+                setMcpServers((prev) => prev.filter((item) => item.id !== payload.id));
+              }
+            } else if (msg.eventType === "mcp.binding_updated") {
+              const payload = msg.data as {
+                profileId?: string;
+                serverId?: string;
+                bound?: boolean;
+                boundMcpServerIds?: string[];
+              };
+              const targetProfileId = payload?.profileId;
+              if (targetProfileId) {
+                setProfiles((prev) =>
+                  prev.map((profile) => {
+                    if (profile.id !== targetProfileId) return profile;
+                    if (Array.isArray(payload.boundMcpServerIds)) {
+                      return { ...profile, boundMcpServerIds: payload.boundMcpServerIds };
+                    }
+                    const current = new Set(profile.boundMcpServerIds ?? []);
+                    if (payload.serverId) {
+                      if (payload.bound) current.add(payload.serverId);
+                      else current.delete(payload.serverId);
+                    }
+                    return { ...profile, boundMcpServerIds: Array.from(current) };
+                  }),
+                );
+              }
             } else if (msg.eventType === "bot.context_reset") {
               const reset = msg.data as { agentId?: string; sessionId?: string };
               if (reset?.agentId) {
@@ -1307,18 +2057,79 @@ export function useBotFactory() {
             if (msg.eventType === "chat.delta") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
+                confirmOptimisticChat({ anyActive: true });
                 streamingController.appendChatText(delta.text);
               }
             } else if (msg.eventType === "chat.thought") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
+                confirmOptimisticChat({ anyActive: true });
                 streamingController.appendChatThought(delta.text);
               }
             } else if (msg.eventType === "chat.message") {
               const item = msg.data as TimelineItem;
-              setChatMessages((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]));
+              if (item.role === "user") {
+                confirmOptimisticChat({ text: item.content });
+              } else if (item.role === "assistant") {
+                confirmOptimisticChat({ anyActive: true });
+              }
+              setChatMessages((prev) => {
+                if (prev.some((m) => m.id === item.id)) return prev;
+                if (item.role === "user") {
+                  const optIdx = prev.findIndex(
+                    (m) => m.id.startsWith("opt_msg_") && m.role === "user" && m.content === item.content,
+                  );
+                  if (optIdx >= 0) {
+                    const next = prev.slice();
+                    next[optIdx] = item;
+                    return next;
+                  }
+                }
+                return [...prev, item];
+              });
               if (item.role === "assistant") {
                 streamingController.clearChat();
+                if (typeof item.durationMs === "number") {
+                  setLastTurnDurationMs(item.durationMs);
+                }
+              }
+            } else if (msg.eventType === "chat.turn_completed") {
+              const evt = msg.data as ChatTurnCompletionEvent;
+              confirmOptimisticChat({ anyActive: true });
+              if (evt?.messageId) {
+                setChatTurnCompletions((prev) =>
+                  prev.some((t) => t.messageId === evt.messageId) ? prev : [...prev, evt],
+                );
+              }
+              if (typeof evt?.durationMs === "number") {
+                setLastTurnDurationMs(evt.durationMs);
+              }
+            } else if (msg.eventType === "chat.tool_call") {
+              const evt = msg.data as ChatToolCallEvent;
+              confirmOptimisticChat({ anyActive: true });
+              if (evt?.toolCallId && evt?.toolStatus) {
+                const row: MetaChatToolCall = {
+                  id: evt.id,
+                  toolCallId: evt.toolCallId,
+                  toolStatus: evt.toolStatus,
+                  ...(evt.title ? { title: evt.title } : {}),
+                  ...(evt.filePath ? { filePath: evt.filePath } : {}),
+                  startedAt: evt.startedAt ?? null,
+                  finishedAt: evt.finishedAt ?? null,
+                  durationMs: evt.durationMs ?? null,
+                };
+                startTransition(() => {
+                  setChatToolCalls((prev) => {
+                    const idx = prev.findIndex((t) => t.toolCallId === row.toolCallId);
+                    if (idx >= 0) {
+                      const next = prev.slice();
+                      next[idx] = row;
+                      return next;
+                    }
+                    const next = [...prev, row];
+                    return next.length > MAX_CHAT_TOOL_CALLS ? next.slice(-MAX_CHAT_TOOL_CALLS) : next;
+                  });
+                });
               }
             } else if (msg.eventType === "chat.artifact_card") {
               const card = msg.data as ArtifactCardEvent;
@@ -1446,6 +2257,25 @@ export function useBotFactory() {
                   return { ...prev, [projectId]: mergeGoals(current, [nextGoal]) };
                 });
               }
+            } else if (msg.eventType === "merge_queue.updated") {
+              const entry = msg.data as MergeQueueEntry;
+              if (entry?.id || entry?.taskId) {
+                setMergeQueueByProject((prev) => {
+                  const list = prev[projectId] ?? [];
+                  const idx = list.findIndex((item) => item.id === entry.id || item.taskId === entry.taskId);
+                  const next = idx >= 0 ? list.map((item, i) => (i === idx ? entry : item)) : [...list, entry];
+                  return { ...prev, [projectId]: next };
+                });
+              }
+            } else if (msg.eventType === "team_chat.message") {
+              const chatMsg = msg.data as TeamChatMessageRecord;
+              if (chatMsg?.id && chatMsg.engagementId) {
+                setTeamChatMessagesByEngagement((prev) => {
+                  const list = prev[chatMsg.engagementId] ?? [];
+                  if (list.some((m) => m.id === chatMsg.id)) return prev;
+                  return { ...prev, [chatMsg.engagementId]: [...list, chatMsg] };
+                });
+              }
             } else if (msg.eventType === "task.merge_failed") {
               const failure = msg.data as {
                 taskId: string;
@@ -1495,6 +2325,19 @@ export function useBotFactory() {
                 if (list.some((v) => v.id === report.id)) return prev;
                 return { ...prev, [projectId]: [report, ...list] };
               });
+            }
+          } else if (msg.topic.startsWith("team:") && msg.topic.endsWith(":chat")) {
+            const engagementId = topicEntityId(msg.topic);
+            if (engagementId === undefined) return;
+            if (msg.eventType === "team_chat.message") {
+              const chatMsg = msg.data as TeamChatMessageRecord;
+              if (chatMsg?.id) {
+                setTeamChatMessagesByEngagement((prev) => {
+                  const list = prev[engagementId] ?? [];
+                  if (list.some((m) => m.id === chatMsg.id)) return prev;
+                  return { ...prev, [engagementId]: [...list, chatMsg] };
+                });
+              }
             }
           } else if (msg.topic.endsWith(":timeline")) {
             const agentId = topicEntityId(msg.topic);
@@ -1585,6 +2428,11 @@ export function useBotFactory() {
       reconnectNowRef.current = null;
       codeContextAbortRef.current?.abort();
       streamingController.dispose();
+      if (statusCoalesceRef.current.timer) {
+        clearTimeout(statusCoalesceRef.current.timer);
+        statusCoalesceRef.current.timer = null;
+      }
+      statusCoalesceRef.current.pending = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearHeartbeat();
       for (const timer of contextRefreshTimersRef.current.values()) {
@@ -1595,10 +2443,201 @@ export function useBotFactory() {
         clearTimeout(pending.timer);
       }
       pendingAcks.current.clear();
+      pendingOptimisticChatsRef.current.clear();
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [fetchProfileDetails, scheduleProjectContextRefresh, sendRaw, streamingController]);
+  }, [confirmOptimisticChat, fetchProfileDetails, scheduleProjectContextRefresh, sendRaw, streamingController]);
+
+  const markConversationRead = useCallback((conversationId: string) => {
+    setLastReadAtByConversation((prev) => ({
+      ...prev,
+      [conversationId]: Date.now(),
+    }));
+  }, []);
+
+  const conversations = useMemo<ConversationSummary[]>(() => {
+    const pendingEscalations = quietStatus.pendingEscalations ?? [];
+    const mainAgent = agents.find((a) => a.scope === "global");
+    const lastMainMsg = chatMessages.at(-1);
+    const lastMainTool = chatToolCalls.at(-1);
+    const mainReadAt = lastReadAtByConversation.main ?? 0;
+    const mainEscalations = pendingEscalations.filter((e) => !e.projectId);
+    const mainUnreadMsgs = chatMessages.filter(
+      (m) => m.role === "assistant" && m.createdAt > mainReadAt,
+    ).length;
+    const mainUnread = mainUnreadMsgs + mainEscalations.length;
+    const mainLastTs = Math.max(
+      lastMainMsg?.createdAt ?? 0,
+      lastMainTool?.finishedAt ?? lastMainTool?.startedAt ?? 0,
+      mainAgent?.updatedAt ?? 0,
+    );
+    const mainSnippet =
+      summarizeSnippet(lastMainMsg?.content) ||
+      (lastMainTool?.title ? summarizeSnippet(lastMainTool.title) : "") ||
+      summarizeSnippet(mainAgent?.lastSummary);
+    const globalBots = agents.filter((a) => a.scope === "global");
+    const activeGlobalBots = globalBots.filter((a) => a.status === "working" || a.status === "debating").length;
+
+    const list: ConversationSummary[] = [
+      {
+        id: "main",
+        kind: "main",
+        projectId: null,
+        title: "Hauptagent",
+        lastMessageSnippet: mainSnippet,
+        lastActivityAt: mainLastTs,
+        isActive: mainAgent?.status === "working" || mainAgent?.status === "debating" || activeGlobalBots > 0,
+        activeBotCount: activeGlobalBots,
+        totalBotCount: globalBots.length,
+        needsYouCount: mainEscalations.length,
+        unreadCount: mainUnread,
+        hasUnread: mainUnread > 0,
+        stepCount: chatToolCalls.length,
+      },
+    ];
+
+    const projectSummaries: ConversationSummary[] = projects.map((project) => {
+      const members = agents.filter((a) => a.projectId === project.id && a.scope !== "sidekick");
+      const activeBots = members.filter((a) => a.status === "working" || a.status === "debating");
+      const projEscalations = pendingEscalations.filter((e) => e.projectId === project.id);
+      const projTasks = tasksByProject[project.id] ?? [];
+      const readAt = lastReadAtByConversation[project.id] ?? 0;
+
+      let latestItem: TimelineItem | null = null;
+      let stepCount = 0;
+      let unreadItems = 0;
+      for (const member of members) {
+        const timeline = timelinesByAgent[member.id];
+        if (!timeline || timeline.length === 0) continue;
+        for (const item of timeline) {
+          if (item.kind === "tool_call") stepCount += 1;
+          if (item.kind === "message" && item.role === "assistant" && item.createdAt > readAt) {
+            unreadItems += 1;
+          }
+          if (!latestItem || item.createdAt > latestItem.createdAt) {
+            latestItem = item;
+          }
+        }
+      }
+
+      const latestTask = projTasks.reduce<TaskRecord | null>(
+        (best, t) => (!best || t.updatedAt > best.updatedAt ? t : best),
+        null,
+      );
+      const latestAgent = members.reduce<AgentRecord | null>(
+        (best, a) => (!best || a.updatedAt > best.updatedAt ? a : best),
+        null,
+      );
+      const lastActivityAt = Math.max(
+        latestItem?.createdAt ?? 0,
+        latestTask?.updatedAt ?? 0,
+        latestAgent?.updatedAt ?? 0,
+        project.createdAt ?? 0,
+      );
+      const lastMessageSnippet =
+        summarizeSnippet(latestItem?.content || latestItem?.title) ||
+        summarizeSnippet(latestAgent?.lastSummary) ||
+        summarizeSnippet(latestTask?.title);
+      const unreadCount = unreadItems + projEscalations.length;
+
+      return {
+        id: project.id,
+        kind: "project",
+        projectId: project.id,
+        title: project.name,
+        lastMessageSnippet,
+        lastActivityAt,
+        isActive: activeBots.length > 0,
+        activeBotCount: activeBots.length,
+        totalBotCount: members.length,
+        needsYouCount: projEscalations.length,
+        unreadCount,
+        hasUnread: unreadCount > 0,
+        stepCount,
+      };
+    });
+
+    projectSummaries.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    return [...list, ...projectSummaries];
+  }, [
+    agents,
+    chatMessages,
+    chatToolCalls,
+    lastReadAtByConversation,
+    projects,
+    quietStatus.pendingEscalations,
+    tasksByProject,
+    timelinesByAgent,
+  ]);
+
+  const conversationStats = useMemo<ConversationStats>(() => {
+    let active = 0;
+    let unread = 0;
+    for (const c of conversations) {
+      if (c.isActive) active += 1;
+      if (c.hasUnread) unread += 1;
+    }
+    return { total: conversations.length, active, unread };
+  }, [conversations]);
+
+  const sendChatOptimistic = useCallback(
+    async (params: {
+      text: string;
+      projectId?: string;
+      reasoningEffort?: ReasoningEffort;
+      autonomyLevel?: AutonomyLevel;
+    }) => {
+      const optId = newId("opt_msg");
+      const commandId = newId("cmd");
+      const now = Date.now();
+      const optimisticItem: TimelineItem = {
+        id: optId,
+        agentId: "meta",
+        sessionId: "optimistic",
+        seq: Number.MAX_SAFE_INTEGER,
+        kind: "message",
+        role: "user",
+        content: params.text,
+        createdAt: now,
+      };
+      pendingOptimisticChatsRef.current.set(commandId, {
+        optId,
+        commandId,
+        text: params.text,
+        createdAt: now,
+        confirmed: false,
+      });
+      setChatMessages((prev) => [...prev, optimisticItem]);
+      try {
+        await sendCommand(
+          {
+            commandId,
+            type: "chat.send",
+            text: params.text,
+            projectId: params.projectId,
+            reasoningEffort: params.reasoningEffort,
+            autonomyLevel: params.autonomyLevel,
+          },
+          { timeoutMs: 60_000 },
+        );
+        const entry = pendingOptimisticChatsRef.current.get(commandId);
+        if (entry) entry.confirmed = true;
+      } catch (err) {
+        const entry = pendingOptimisticChatsRef.current.get(commandId);
+        const isTimeout = err instanceof Error && err.message.startsWith("Command timeout:");
+        // Never drop an accepted/active turn on a slow ack timeout; only roll back real failures.
+        if (isTimeout && (entry?.confirmed || streamingController.store.isChatStreaming())) {
+          return;
+        }
+        setChatMessages((prev) => prev.filter((m) => m.id !== optId));
+        throw err;
+      } finally {
+        pendingOptimisticChatsRef.current.delete(commandId);
+      }
+    },
+    [sendCommand, streamingController],
+  );
 
   return useMemo(
     () => ({
@@ -1613,6 +2652,12 @@ export function useBotFactory() {
       providers,
       chatMessages,
       chatCards,
+      chatToolCalls,
+      chatTurnCompletions,
+      lastTurnDurationMs,
+      conversations,
+      conversationStats,
+      markConversationRead,
       streamingStore: streamingController.store,
       tasksByProject,
       goalsByProject,
@@ -1643,6 +2688,10 @@ export function useBotFactory() {
       botMetricsByProfile,
       botEvolutionsByProfile,
       botFeedbackByProfile,
+      teamChatMessagesByEngagement,
+      mergeQueueByProject,
+      providerInstances,
+      mcpServers,
       setActiveCodeContext,
       refreshProjectCodeContext,
       fetchConfigAndSecrets,
@@ -1659,9 +2708,32 @@ export function useBotFactory() {
       fetchProfileDetails,
       fetchTraces,
       fetchTraceSpans,
+      loadTeamChatHistory,
+      sendTeamChatMessage,
+      sendPmMessage,
+      submitSteer,
+      openDebate,
+      fetchMergeQueue,
+      enqueueMerge,
+      cancelTask,
+      fetchProviderInstances,
+      upsertProviderInstance,
+      deleteProviderInstance,
+      testProviderInstance,
+      fetchMcpServers,
+      upsertMcpServer,
+      deleteMcpServer,
+      testMcpServer,
+      bindMcpServerToBot,
+      dispatchTask,
+      createBotProfile,
+      updateBotProfile,
+      decideEscalation,
+      snoozeEscalation,
       subscribe,
       unsubscribe,
       sendCommand,
+      sendChatOptimistic,
     }),
     [
       connected,
@@ -1675,6 +2747,12 @@ export function useBotFactory() {
       providers,
       chatMessages,
       chatCards,
+      chatToolCalls,
+      chatTurnCompletions,
+      lastTurnDurationMs,
+      conversations,
+      conversationStats,
+      markConversationRead,
       streamingController,
       tasksByProject,
       goalsByProject,
@@ -1705,6 +2783,10 @@ export function useBotFactory() {
       botMetricsByProfile,
       botEvolutionsByProfile,
       botFeedbackByProfile,
+      teamChatMessagesByEngagement,
+      mergeQueueByProject,
+      providerInstances,
+      mcpServers,
       setActiveCodeContext,
       refreshProjectCodeContext,
       fetchConfigAndSecrets,
@@ -1721,9 +2803,32 @@ export function useBotFactory() {
       fetchProfileDetails,
       fetchTraces,
       fetchTraceSpans,
+      loadTeamChatHistory,
+      sendTeamChatMessage,
+      sendPmMessage,
+      submitSteer,
+      openDebate,
+      fetchMergeQueue,
+      enqueueMerge,
+      cancelTask,
+      fetchProviderInstances,
+      upsertProviderInstance,
+      deleteProviderInstance,
+      testProviderInstance,
+      fetchMcpServers,
+      upsertMcpServer,
+      deleteMcpServer,
+      testMcpServer,
+      bindMcpServerToBot,
+      dispatchTask,
+      createBotProfile,
+      updateBotProfile,
+      decideEscalation,
+      snoozeEscalation,
       subscribe,
       unsubscribe,
       sendCommand,
+      sendChatOptimistic,
     ],
   );
 }

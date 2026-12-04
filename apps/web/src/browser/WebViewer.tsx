@@ -75,7 +75,7 @@ export function WebViewer({
           minHeight: Math.min(480, viewportHeight),
           border: "var(--nous-hairline)",
           display: "block",
-          background: "#ffffff",
+          background: "var(--web-viewer-canvas)",
           margin: "0 auto",
         }
       : {

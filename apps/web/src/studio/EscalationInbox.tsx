@@ -157,19 +157,19 @@ export function EscalationInbox({
       ref={panelRef}
       className="escalation-inbox"
       role="dialog"
-      aria-label="Escalation Inbox"
+      aria-label="Eskalationen"
     >
       <div className="escalation-header">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Bell size={14} strokeWidth={1.7} />
-          <span style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>Escalation Inbox</span>
-          {totalActions > 0 && <span className="pill accent">{totalActions} action</span>}
+          <span style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>Eskalationen</span>
+          {totalActions > 0 && <span className="pill accent">{totalActions} offen</span>}
         </div>
         <button
           type="button"
           className="btn xs ghost"
           onClick={onClose}
-          aria-label="Close escalation inbox"
+          aria-label="Eskalationen schließen"
         >
           <X size={13} strokeWidth={1.7} />
         </button>
@@ -194,7 +194,7 @@ export function EscalationInbox({
               fontSize: "var(--text-xs)",
             }}
           >
-            All clear — no pending decision gates, permission prompts, crash recoveries, or notices.
+            Alles erledigt — keine offenen Entscheidungen, Freigaben oder Hinweise.
           </div>
         )}
 
@@ -243,7 +243,7 @@ export function EscalationInbox({
                         flexWrap: "wrap",
                       }}
                     >
-                      <ShieldAlert size={14} strokeWidth={1.7} color="var(--nous-vermilion, #ff8442)" />
+                      <ShieldAlert size={14} strokeWidth={1.7} color="var(--nous-vermilion)" />
                       <span style={{ fontWeight: 600, fontSize: "var(--text-xs)" }}>
                         {agent?.name ?? esc.kind.replaceAll("_", " ")}
                       </span>
@@ -311,9 +311,9 @@ export function EscalationInbox({
                             {steelman && (
                               <div
                                 style={{
-                                  fontSize: "10.5px",
-                                  color: "var(--nous-amber, #ffcd42)",
-                                  borderLeft: "2px solid rgba(255, 205, 66, 0.65)",
+                                  fontSize: "var(--text-2xs)",
+                                  color: "var(--nous-amber)",
+                                  borderLeft: "2px solid var(--status-warning-border)",
                                   paddingLeft: 6,
                                 }}
                               >
@@ -390,7 +390,7 @@ export function EscalationInbox({
                       style={{
                         padding: "6px 8px",
                         borderRadius: 6,
-                        border: "1px solid rgba(110, 221, 255, 0.35)",
+                        border: "1px solid var(--border-strong)",
                         background: "var(--bg-canvas)",
                         fontSize: "var(--text-2xs)",
                         color: "var(--ink-secondary)",

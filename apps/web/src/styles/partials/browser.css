@@ -101,9 +101,9 @@
   gap: 6px;
   padding: 0 9px;
   border: var(--nous-hairline);
-  background: rgba(8, 11, 15, 0.25);
+  background: var(--bg-overlay);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-secondary);
 }
 
@@ -131,9 +131,14 @@
   width: 100%;
   border: none;
   background: transparent;
-  outline: none;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-primary);
+}
+
+.browser-omnibox input:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 
 .image-zoom-toolbar {
@@ -156,7 +161,7 @@
 
 .attachment-fix-now.btn {
   min-height: 30px;
-  border-radius: var(--studio-row-radius, 6px);
+  border-radius: var(--studio-row-radius);
   background: var(--action-primary-bg);
   border-color: var(--action-primary-bg);
   color: var(--action-primary-fg);
@@ -178,7 +183,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   color: var(--ink-primary);
 }
 
@@ -188,7 +193,7 @@
   flex-wrap: wrap;
   gap: 8px;
   padding: 7px 10px;
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   border-bottom: var(--nous-hairline);
   flex-shrink: 0;
 }
@@ -199,7 +204,7 @@
   margin: 0;
   padding: 0;
   border: var(--nous-hairline);
-  background: var(--nous-slate-1, #12151b);
+  background: var(--nous-slate-1);
 }
 
 .ved-seg-btn {
@@ -230,8 +235,8 @@
 
 .ved-seg-btn.active {
   background: var(--studio-selected);
-  color: var(--nous-cobalt-ice, #6eddff);
-  box-shadow: inset 0 -2px 0 var(--nous-cobalt, #0847c4);
+  color: var(--nous-cobalt-ice);
+  box-shadow: inset 0 -2px 0 var(--nous-cobalt);
 }
 
 .ved-control-group {
@@ -249,9 +254,9 @@
   height: 24px;
   padding: 0 8px;
   border: var(--nous-hairline);
-  background: var(--nous-slate-1, #12151b);
+  background: var(--nous-slate-1);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--ink-secondary);
   max-width: 240px;
@@ -268,7 +273,7 @@
 }
 
 .ved-dot.live {
-  background: var(--nous-mint, #6effd6);
+  background: var(--nous-mint);
 }
 
 .ved-dim {
@@ -288,13 +293,13 @@
 }
 
 .ved-banner.error {
-  background: var(--nous-vermilion-soft, rgba(255, 132, 66, 0.14));
-  color: var(--nous-vermilion, #ff8442);
+  background: var(--nous-vermilion-soft);
+  color: var(--nous-vermilion);
 }
 
 .ved-banner.info {
-  background: var(--nous-cobalt-soft, rgba(8, 71, 196, 0.16));
-  color: var(--nous-cobalt-ice, #6eddff);
+  background: var(--nous-cobalt-soft);
+  color: var(--nous-cobalt-ice);
 }
 
 .ved-layout {
@@ -330,7 +335,7 @@
   display: flex;
   flex-direction: column;
   min-height: 240px;
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   border-bottom: var(--nous-hairline);
 }
 
@@ -341,7 +346,7 @@
   gap: 6px;
   padding: 6px 10px;
   border-bottom: var(--nous-hairline);
-  background: var(--nous-slate-1, #12151b);
+  background: var(--nous-slate-1);
   flex-shrink: 0;
 }
 
@@ -359,21 +364,21 @@
   height: 26px;
   padding: 0 8px;
   border: var(--nous-hairline);
-  border-radius: 0px;
-  background: var(--nous-obsidian, #080b0f);
+  border-radius: var(--radius-sm);
+  background: var(--nous-obsidian);
   color: var(--ink-primary);
   font-family: var(--font-mono);
-  font-size: 11px;
-  outline: none;
+  font-size: var(--text-2xs);
 }
 
-.ved-mono-input:focus {
-  border-color: var(--nous-cobalt-ice, #6eddff);
+.ved-mono-input:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
 }
 
 .ved-meta-mono {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
 }
@@ -386,7 +391,7 @@
   justify-content: center;
   padding: 10px;
   overflow: auto;
-  background: var(--nous-vanta, #000000);
+  background: var(--nous-vanta);
 }
 
 .ved-canvas-frame {
@@ -395,7 +400,7 @@
   max-width: 100%;
   max-height: 100%;
   border: var(--nous-hairline-strong);
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   overflow: hidden;
 }
 
@@ -408,7 +413,11 @@
   width: 100%;
   height: 100%;
   cursor: default;
-  outline: none;
+}
+
+.ved-stream-canvas:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: -2px;
 }
 
 .ved-stream-canvas.is-inspect {
@@ -437,8 +446,8 @@
 
 .ved-pin-overlay {
   position: absolute;
-  border: 2px solid var(--nous-cobalt-ice, #6eddff);
-  background: rgba(110, 221, 255, 0.12);
+  border: 2px solid var(--nous-cobalt-ice);
+  background: var(--nous-cobalt-soft);
   pointer-events: none;
 }
 
@@ -456,7 +465,7 @@
   display: flex;
   flex-direction: column;
   gap: 0px;
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
 }
 
 .ved-card {
@@ -464,7 +473,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  background: var(--nous-slate-1, #12151b);
+  background: var(--nous-slate-1);
   border-bottom: var(--nous-hairline);
 }
 
@@ -511,24 +520,24 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 6px;
-  border: 1px solid var(--nous-cobalt-border, rgba(110, 221, 255, 0.32));
-  background: var(--nous-cobalt-soft, rgba(8, 71, 196, 0.16));
-  color: var(--nous-cobalt-ice, #6eddff);
+  border: 1px solid var(--nous-cobalt-border);
+  background: var(--nous-cobalt-soft);
+  color: var(--nous-cobalt-ice);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
 }
 
 .ved-src-badge.is-ungrounded {
-  border-color: var(--nous-amber-border, rgba(255, 205, 66, 0.36));
-  background: var(--nous-amber-soft, rgba(255, 205, 66, 0.12));
-  color: var(--nous-amber, #ffcd42);
+  border-color: var(--nous-amber-border);
+  background: var(--nous-amber-soft);
+  color: var(--nous-amber);
 }
 
 .ved-selector-readout {
   padding: 4px 7px;
   border: var(--nous-hairline);
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-primary);
@@ -542,7 +551,7 @@
   max-width: 100%;
   object-fit: contain;
   border: var(--nous-hairline);
-  background: var(--nous-vanta, #000000);
+  background: var(--nous-vanta);
   align-self: flex-start;
 }
 
@@ -559,9 +568,9 @@
   gap: 6px;
   padding: 3px 6px;
   border: var(--nous-hairline);
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-2xs);
 }
 
 .ved-style-k {
@@ -604,13 +613,13 @@
 
 .ved-whatif-label {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   color: var(--ink-secondary);
 }
 
 .ved-whatif-row input[type="range"] {
   width: 100%;
-  accent-color: var(--nous-cobalt, #0847c4);
+  accent-color: var(--nous-cobalt);
 }
 
 .ved-color-swatch {
@@ -628,10 +637,10 @@
   padding: 0 5px;
   border: var(--nous-hairline);
   border-radius: 0px;
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   color: var(--ink-primary);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -657,9 +666,9 @@
   gap: 6px;
   padding: 4px 6px;
   border: var(--nous-hairline);
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
 }
 
 .ved-gate-name {
@@ -674,13 +683,13 @@
 }
 
 .ved-pass-icon {
-  color: var(--nous-mint, #6effd6);
+  color: var(--nous-mint);
   display: inline-flex;
   align-items: center;
 }
 
 .ved-fail-icon {
-  color: var(--nous-vermilion, #ff8442);
+  color: var(--nous-vermilion);
   display: inline-flex;
   align-items: center;
 }
@@ -689,20 +698,20 @@
   padding: 1px 6px;
   border: var(--nous-hairline);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
 }
 
 .ved-qa-badge.pass {
-  border-color: var(--nous-mint-border, rgba(110, 255, 214, 0.32));
-  background: var(--nous-mint-soft, rgba(110, 255, 214, 0.1));
-  color: var(--nous-mint, #6effd6);
+  border-color: var(--nous-mint-border);
+  background: var(--nous-mint-soft);
+  color: var(--nous-mint);
 }
 
 .ved-qa-badge.fail {
-  border-color: var(--nous-vermilion-border, rgba(255, 132, 66, 0.45));
-  background: var(--nous-vermilion-soft, rgba(255, 132, 66, 0.14));
-  color: var(--nous-vermilion, #ff8442);
+  border-color: var(--nous-vermilion-border);
+  background: var(--nous-vermilion-soft);
+  color: var(--nous-vermilion);
 }
 
 .ved-assertions-list {
@@ -722,7 +731,7 @@
   padding: 5px 6px;
   border: var(--nous-hairline);
   border-radius: 0px;
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   color: var(--ink-primary);
   text-align: left;
   cursor: pointer;
@@ -734,14 +743,14 @@
 
 .ved-assertion-row.selected {
   background: var(--studio-selected);
-  border-color: var(--nous-cobalt-border, rgba(110, 221, 255, 0.32));
-  box-shadow: inset 2px 0 0 var(--nous-cobalt, #0847c4);
+  border-color: var(--nous-cobalt-border);
+  box-shadow: inset 2px 0 0 var(--nous-cobalt);
 }
 
 .ved-assertion-ts,
 .ved-assertion-vp {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
 }
@@ -761,7 +770,7 @@
 
 .ved-assertion-detail {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--ink-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -779,7 +788,7 @@
   max-height: 180px;
   object-fit: contain;
   border: var(--nous-hairline);
-  background: var(--nous-vanta, #000000);
+  background: var(--nous-vanta);
 }
 
 .ved-qa-diag {
@@ -794,18 +803,18 @@
   justify-content: space-between;
   padding: 4px 6px;
   border: var(--nous-hairline);
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--ink-secondary);
 }
 
 .ved-diag-pill strong.pass {
-  color: var(--nous-mint, #6effd6);
+  color: var(--nous-mint);
 }
 
 .ved-diag-pill strong.fail {
-  color: var(--nous-vermilion, #ff8442);
+  color: var(--nous-vermilion);
 }
 
 .ved-diag-list {
@@ -813,15 +822,15 @@
   padding: 6px 8px;
   list-style: none;
   border: var(--nous-hairline);
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   display: flex;
   flex-direction: column;
   gap: 3px;
   max-height: 110px;
   overflow-y: auto;
   font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--nous-amber, #ffcd42);
+  font-size: var(--text-2xs);
+  color: var(--nous-amber);
 }
 
 .ved-diag-list li {
@@ -834,9 +843,9 @@
   margin: 0;
   padding: 8px;
   border: var(--nous-hairline);
-  background: var(--nous-obsidian, #080b0f);
+  background: var(--nous-obsidian);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   line-height: 1.45;
   color: var(--ink-secondary);
   max-height: 160px;

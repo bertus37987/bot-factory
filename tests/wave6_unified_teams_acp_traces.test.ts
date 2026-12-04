@@ -318,7 +318,7 @@ describe("Wave 6 — Unified Teams, ACP Bridge, Bot Memory, HTIR Traces & Evolut
         schema_version: number;
       };
       expect(meta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
-      expect(meta.schema_version).toBe(7);
+      expect(meta.schema_version).toBe(8);
     } finally {
       rawCheck.close();
     }
@@ -355,7 +355,7 @@ describe("Wave 6 — Unified Teams, ACP Bridge, Bot Memory, HTIR Traces & Evolut
     expect(MCP_TOOLS.length).toBe(19);
     expect(PEER_EXTRA_MCP_TOOLS.length).toBe(4);
     const peerTools = getToolsForScope("peer");
-    expect(peerTools.length).toBe(23);
+    expect(peerTools.length).toBe(31);
     const globalToolNames = new Set(getToolsForScope("global").map((t) => t.name));
     expect(globalToolNames.has("bf_profile_create")).toBe(true);
     expect(globalToolNames.has("bf_crew_create")).toBe(true);

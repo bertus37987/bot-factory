@@ -8,14 +8,20 @@ import type {
   CrossTeamAuditRecord,
   DebateMessageRecord,
   DebateRecord,
+  EscalationRecord,
+  ExplicitRouteOverride,
   GitDiffResponse,
   HtirSpanRecord,
+  McpServerConfigRecord,
+  MergeQueueEntry,
   ProjectEngagementRecord,
   ProjectRecord,
+  ProviderInstanceConfig,
   SelfModKind,
   SelfModProposalRecord,
   SkillRecord,
   TaskRecord,
+  TeamChatMessageRecord,
   TeamGoalRecord,
   TimelineItem,
   VerificationReportRecord,
@@ -23,6 +29,7 @@ import type {
 import {
   AlertCircle,
   ArrowLeft,
+  AtSign,
   OctagonX,
   Pause,
   Plus,
@@ -32,11 +39,13 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { createPortal } from "react-dom";
 import type {
+  CreateBotProfileInput,
   MergeFailureNotice,
   ProviderSummary,
   RpcCommandInput,
   StreamingStore,
   TraceSummary,
+  UpdateBotProfileInput,
 } from "../client/useBotFactory";
 import {
   PrecisionComposer,
@@ -45,15 +54,27 @@ import {
   type ModelTargetSelection,
 } from "../components/PrecisionComposer";
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
-import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
 import { BotChatStream, resolveSingleMentionTarget } from "./BotChatStream";
-import { CrossTeamAuditPanel } from "./CrossTeamAuditPanel";
-import { RosterCrewsView } from "./RosterCrewsView";
-import { TeamOperationsDeck } from "./TeamOperationsDeck";
-import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
-import { TraceInspectorView } from "./TraceInspectorView";
+import { EngagementSwitcher } from "./EngagementSwitcher";
+import { TeamsView } from "./TeamsView";
+import type { TodoCreateInput } from "./TodoBoardView";
 import "./BotsInbox.css";
 
+const CheckpointsMergePanel = lazy(() =>
+  import("../studio/CheckpointsMergePanel").then((module) => ({ default: module.CheckpointsMergePanel })),
+);
+const CrossTeamAuditPanel = lazy(() =>
+  import("./CrossTeamAuditPanel").then((module) => ({ default: module.CrossTeamAuditPanel })),
+);
+const RosterCrewsView = lazy(() =>
+  import("./RosterCrewsView").then((module) => ({ default: module.RosterCrewsView })),
+);
+const TodoBoardView = lazy(() =>
+  import("./TodoBoardView").then((module) => ({ default: module.TodoBoardView })),
+);
+const TraceInspectorView = lazy(() =>
+  import("./TraceInspectorView").then((module) => ({ default: module.TraceInspectorView })),
+);
 const SelfModPanel = lazy(() =>
   import("../phase3/Phase3Panels").then((module) => ({ default: module.SelfModPanel })),
 );
@@ -65,6 +86,7 @@ export type BotsSubView =
   | "checkpoints"
   | "selfmod"
   | "roster"
+  | "teams"
   | "traces";
 
 export interface BotsTabProps {
@@ -85,6 +107,7 @@ export interface BotsTabProps {
   traces?: TraceSummary[];
   skillsCatalog?: SkillRecord[];
   timelinesByAgent: Record<string, TimelineItem[]>;
+  escalations?: EscalationRecord[];
   streamingStore?: StreamingStore;
   streamingBotTextByAgent?: Record<string, string>;
   streamingBotThoughtByAgent?: Record<string, string>;
@@ -123,6 +146,8 @@ export interface BotsTabProps {
   onInspectProfile?: (profile: BotProfileRecord, linkedAgent?: AgentRecord | null) => void;
   onFocusPane?: () => void;
   onSelectSubView: (view: BotsSubView, agentId?: string | null) => void;
+  drawerOpen?: boolean;
+  onToggleDrawer?: () => void;
   onOpenProjectModal: () => void;
   onOpenBotSpawnModal: () => void;
   onOpenBrowserItem: (
@@ -138,6 +163,55 @@ export interface BotsTabProps {
   onFetchTraces?: (opts?: { projectId?: string; profileId?: string; limit?: number }) => Promise<TraceSummary[]>;
   onFetchTraceSpans?: (traceId: string) => Promise<HtirSpanRecord[]>;
   onNotifyError: (msg: string) => void;
+  // Wave 6 wired data & actions (for Wave 7B UI integration)
+  teamChatMessages?: TeamChatMessageRecord[];
+  teamChatMessagesByEngagement?: Record<string, TeamChatMessageRecord[]>;
+  mergeQueue?: MergeQueueEntry[];
+  providerInstances?: ProviderInstanceConfig[];
+  mcpServers?: McpServerConfigRecord[];
+  onLoadTeamChatHistory?: (projectId: string, engagementId: string, limit?: number) => Promise<TeamChatMessageRecord[]>;
+  onSendTeamChatMessage?: (
+    projectId: string,
+    engagementId: string,
+    content: string,
+    opts?: { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel },
+  ) => Promise<unknown>;
+  onSendPmMessage?: (params: {
+    projectId: string;
+    fromAgentId: string;
+    toEngagementId?: string;
+    toAgentId?: string;
+    subject?: string;
+    message: string;
+    triggerTurn?: boolean;
+  }) => Promise<unknown>;
+  onOpenDebate?: (params: {
+    projectId: string;
+    engagementId?: string;
+    topic: string;
+    reason: string;
+    participantAgentIds: string[];
+    taskId?: string;
+    maxRounds?: number;
+  }) => Promise<unknown>;
+  onEnqueueMerge?: (
+    projectId: string,
+    taskId: string,
+    opts?: { strategy?: "squash" | "merge_commit"; commitMessage?: string },
+  ) => Promise<unknown>;
+  onCancelTask?: (projectId: string, taskId: string, reason?: string) => Promise<unknown>;
+  onDispatchTask?: (params: {
+    projectId: string;
+    taskId: string;
+    agentId?: string;
+    autonomous?: boolean;
+    explicitOverride?: ExplicitRouteOverride;
+  }) => Promise<unknown>;
+  onDecideEscalation?: (escalationId: string, decision: string, customReply?: string) => Promise<unknown>;
+  onSnoozeEscalation?: (escalationId: string, snoozeUntil: number) => Promise<unknown>;
+  onCreateBotProfile?: (input: CreateBotProfileInput) => Promise<{ profile: BotProfileRecord }>;
+  onUpdateBotProfile?: (input: UpdateBotProfileInput) => Promise<{ profile: BotProfileRecord }>;
+  onBindMcpServerToBot?: (profileId: string, serverId: string, bound: boolean) => Promise<unknown>;
 }
 
 export function BotsTab(props: BotsTabProps): JSX.Element {
@@ -159,6 +233,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     traces = [],
     skillsCatalog = [],
     timelinesByAgent,
+    escalations = [],
     streamingStore,
     streamingBotTextByAgent,
     streamingBotThoughtByAgent,
@@ -180,17 +255,19 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     onRemoveAttachment,
     onClearAttachments,
     headerControlsSlot,
-    costSummary,
-    monogramMode = false,
+    costSummary: _costSummary,
+    monogramMode: _monogramMode = false,
     hasPendingEscalations,
     pendingEscalationsCount,
     onOpenNeedsYou,
     onCreateSchedule,
     costLabel,
-    onInspectBot,
+    onInspectBot: _onInspectBot,
     onInspectProfile,
     onFocusPane,
     onSelectSubView,
+    drawerOpen,
+    onToggleDrawer,
     onOpenProjectModal,
     onOpenBotSpawnModal,
     onOpenBrowserItem,
@@ -200,6 +277,18 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     onFetchTraces,
     onFetchTraceSpans,
     onNotifyError,
+    teamChatMessages = [],
+    teamChatMessagesByEngagement = {},
+    mergeQueue = [],
+    providerInstances = [],
+    mcpServers = [],
+    onLoadTeamChatHistory,
+    onSendTeamChatMessage,
+    onDispatchTask,
+    onDecideEscalation,
+    onSnoozeEscalation,
+    onUpdateBotProfile,
+    onBindMcpServerToBot,
   } = props;
 
   const [auditPanelOpen, setAuditPanelOpen] = useState(false);
@@ -235,29 +324,45 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     [agents, activeProject],
   );
 
+  const effectiveEngagementId = useMemo(
+    () =>
+      activeEngagementId ??
+      engagements.find((e) => e.status === "active")?.id ??
+      engagements[0]?.id ??
+      null,
+    [activeEngagementId, engagements],
+  );
+
   const activeEngagement = useMemo(
-    () => (activeEngagementId ? engagements.find((e) => e.id === activeEngagementId) ?? null : null),
-    [engagements, activeEngagementId],
+    () => (effectiveEngagementId ? engagements.find((e) => e.id === effectiveEngagementId) ?? null : null),
+    [engagements, effectiveEngagementId],
+  );
+
+  const resolvedTeamChatMessages = useMemo(
+    () =>
+      (effectiveEngagementId ? teamChatMessagesByEngagement[effectiveEngagementId] : undefined) ??
+      teamChatMessages,
+    [effectiveEngagementId, teamChatMessagesByEngagement, teamChatMessages],
   );
 
   const projectAgents = useMemo(() => {
-    if (!activeEngagementId) return allProjectAgents;
+    if (!effectiveEngagementId) return allProjectAgents;
     const scoped = allProjectAgents.filter(
-      (a) => a.engagementId === activeEngagementId || (activeEngagement?.leadAgentId && a.id === activeEngagement.leadAgentId),
+      (a) => a.engagementId === effectiveEngagementId || (activeEngagement?.leadAgentId && a.id === activeEngagement.leadAgentId),
     );
     return scoped.length > 0 ? scoped : allProjectAgents;
-  }, [allProjectAgents, activeEngagementId, activeEngagement]);
+  }, [allProjectAgents, effectiveEngagementId, activeEngagement]);
 
   const scopedTasks = useMemo(
-    () => (activeEngagementId ? tasks.filter((t) => t.engagementId === activeEngagementId) : tasks),
-    [tasks, activeEngagementId],
+    () => (effectiveEngagementId ? tasks.filter((t) => t.engagementId === effectiveEngagementId) : tasks),
+    [tasks, effectiveEngagementId],
   );
 
   const scopedGoals = useMemo(() => {
-    if (!activeEngagementId) return goals;
-    const matched = goals.filter((g) => g.engagementId === activeEngagementId);
+    if (!effectiveEngagementId) return goals;
+    const matched = goals.filter((g) => g.engagementId === effectiveEngagementId);
     return matched.length > 0 ? matched : goals;
-  }, [goals, activeEngagementId]);
+  }, [goals, effectiveEngagementId]);
 
   const teamLead = useMemo(
     () => projectAgents.find((a) => a.scope === "project") ?? null,
@@ -306,6 +411,13 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
       onNotifyError(msg);
     });
   }, [isVisible, activeProjectId, activeSubView, onFetchCheckpoints, onNotifyError]);
+
+  // Hydrate scoped team group chat messages when viewing chat_group or switching engagements
+  useEffect(() => {
+    if (!isVisible || !activeProjectId || !effectiveEngagementId || !onLoadTeamChatHistory) return;
+    if (activeSubView !== "chat_group") return;
+    void onLoadTeamChatHistory(activeProjectId, effectiveEngagementId, 100).catch(() => {});
+  }, [isVisible, activeProjectId, effectiveEngagementId, activeSubView, onLoadTeamChatHistory]);
 
   const setActionBusy = useCallback((key: string, busy: boolean) => {
     if (busy) busyActionsRef.current.add(key);
@@ -373,11 +485,6 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     }
     return activeAgent ? timelinesByAgent[activeAgent.id] ?? [] : [];
   }, [activeSubView, activeAgent, projectAgents, timelinesByAgent]);
-
-  const activeGoal = useMemo(
-    () => scopedGoals.find((g) => g.status === "active") ?? scopedGoals[0] ?? null,
-    [scopedGoals],
-  );
 
   const activeModelLabel = useMemo(() => {
     if (selectedTarget) return `${selectedTarget.provider}/${selectedTarget.model}`;
@@ -485,7 +592,13 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
   };
 
   const renderBotHeaderControls = () => {
-    if (!headerControlsSlot || !activeProject) return null;
+    if (
+      !headerControlsSlot ||
+      !activeProject ||
+      (activeSubView !== "chat_group" && activeSubView !== "chat_single" && activeSubView !== "roster")
+    ) {
+      return null;
+    }
     const target = controlTargetAgent;
     return createPortal(
       <div
@@ -504,10 +617,10 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             type="button"
             className="btn xs ghost"
             onClick={() => onSelectSubView("chat_group", null)}
-            title="Back to multi-bot Group Chat"
+            title="Zurück zum Team-Chat"
           >
             <ArrowLeft size={11} strokeWidth={1.6} />
-            <span>Group</span>
+            <span>Gruppe</span>
           </button>
         )}
         {target && (
@@ -517,7 +630,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 <span>Bot</span>
                 <select
                   className="todo-board-select bots-header-select"
-                  aria-label="Bot control target"
+                  aria-label="Ziel-Bot steuern"
                   value={target.id}
                   onChange={(e) => {
                     setControlTargetId(e.target.value);
@@ -532,7 +645,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 </select>
               </label>
             ) : (
-              <span className="bots-header-target-name" title={`Control target: ${target.name}`}>
+              <span className="bots-header-target-name" title={`Steuerungsziel: ${target.name}`}>
                 {target.name}
               </span>
             )}
@@ -545,10 +658,10 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 className="btn xs"
                 disabled={isActionBusy(`bot:${target.id}:bot.resume`)}
                 onClick={() => void handleBotControl(target, "bot.resume").catch(() => {})}
-                title={`Resume ${target.name}`}
+                title={`${target.name} fortsetzen`}
               >
                 <RotateCw size={11} strokeWidth={1.6} />
-                <span>{isActionBusy(`bot:${target.id}:bot.resume`) ? "Resuming…" : "Resume"}</span>
+                <span>{isActionBusy(`bot:${target.id}:bot.resume`) ? "Läuft…" : "Fortsetzen"}</span>
               </button>
             )}
             <button
@@ -560,10 +673,10 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 target.status === "stopped"
               }
               onClick={() => void handleBotControl(target, "bot.pause").catch(() => {})}
-              title={`Pause ${target.name}`}
+              title={`${target.name} pausieren`}
             >
               <Pause size={11} strokeWidth={1.6} />
-              <span>{isActionBusy(`bot:${target.id}:bot.pause`) ? "Pausing…" : "Pause"}</span>
+              <span>{isActionBusy(`bot:${target.id}:bot.pause`) ? "Pausiert…" : "Pausieren"}</span>
             </button>
             {stopConfirmAgentId === target.id ? (
               <span className="bots-stop-confirm">
@@ -577,10 +690,10 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                   }}
                 >
                   <OctagonX size={11} strokeWidth={1.6} />
-                  <span>{isActionBusy(`bot:${target.id}:bot.stop`) ? "Stopping…" : "Confirm Stop"}</span>
+                  <span>{isActionBusy(`bot:${target.id}:bot.stop`) ? "Stoppt…" : "Stopp bestätigen"}</span>
                 </button>
                 <button type="button" className="btn xs ghost" onClick={clearStopConfirm}>
-                  Cancel
+                  Abbrechen
                 </button>
               </span>
             ) : (
@@ -589,10 +702,10 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 className="btn xs danger"
                 disabled={target.status === "stopped"}
                 onClick={() => armStopConfirm(target.id)}
-                title={`Hard-stop ${target.name}`}
+                title={`${target.name} stoppen`}
               >
                 <OctagonX size={11} strokeWidth={1.6} />
-                <span>Stop</span>
+                <span>Stopp</span>
               </button>
             )}
           </>
@@ -601,7 +714,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           type="button"
           className="btn xs bots-header-spawn"
           onClick={onOpenBotSpawnModal}
-          title="Spawn a new project bot"
+          title="Neuen Bot im Projekt starten"
         >
           <Plus size={11} strokeWidth={1.6} />
           <span>Bot</span>
@@ -617,34 +730,6 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
       data-density="compact"
       onFocusCapture={() => onFocusPane?.()}
     >
-      {/* World 2 Team Operations Deck */}
-      {activeProject && activeSubView !== "selfmod" && (
-        <TeamOperationsDeck
-          project={activeProject}
-          agents={projectAgents}
-          tasks={scopedTasks}
-          activeGoal={activeGoal}
-          activeSubView={activeSubView}
-          activeAgentId={activeAgent?.id ?? null}
-          engagements={engagements}
-          activeEngagementId={activeEngagementId}
-          onSelectEngagement={onSelectEngagement}
-          auditPanelOpen={auditPanelOpen}
-          onToggleAuditPanel={() => setAuditPanelOpen((v) => !v)}
-          auditsCount={crossTeamAudits.length}
-          costSummary={costSummary}
-          monogramMode={monogramMode}
-          onSelectSubView={onSelectSubView}
-          onInspectBot={(agent) => {
-            if (onInspectBot) {
-              onInspectBot(agent);
-            } else {
-              onSelectSubView("chat_single", agent.id);
-            }
-          }}
-        />
-      )}
-
       {renderBotHeaderControls()}
 
       <div className={`bots-center-scroll ${chatOpen ? "chat-mode" : ""}`.trim()}>
@@ -656,7 +741,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 <span>{uiError}</span>
               </span>
               <button type="button" className="btn xs ghost" onClick={() => setUiError(null)}>
-                Dismiss
+                Schließen
               </button>
             </div>
           </div>
@@ -668,18 +753,20 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           activeSubView !== "selfmod" &&
           (engagements.filter((e) => e.status === "active").length >= 2 || auditPanelOpen) && (
             <div style={{ padding: "12px 18px 0" }}>
-              <CrossTeamAuditPanel
-                project={activeProject}
-                engagements={engagements}
-                audits={crossTeamAudits}
-                onSendCommand={onSendCommand}
-                onNotifyError={onNotifyError}
-                onClose={
-                  engagements.filter((e) => e.status === "active").length < 2
-                    ? () => setAuditPanelOpen(false)
-                    : undefined
-                }
-              />
+              <Suspense fallback={null}>
+                <CrossTeamAuditPanel
+                  project={activeProject}
+                  engagements={engagements}
+                  audits={crossTeamAudits}
+                  onSendCommand={onSendCommand}
+                  onNotifyError={onNotifyError}
+                  onClose={
+                    engagements.filter((e) => e.status === "active").length < 2
+                      ? () => setAuditPanelOpen(false)
+                      : undefined
+                  }
+                />
+              </Suspense>
             </div>
           )}
 
@@ -688,28 +775,99 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           activeSubView !== "roster" &&
           activeSubView !== "traces" && (
           <div className="bots-empty-state">
-            <div className="bots-empty-title">No Project Team Active</div>
+            <div className="bots-empty-title">Kein aktives Team</div>
             <p className="bots-empty-sub">
-              Create a project workspace or attach a local Git repository — Bot-Factory provisions a Team Lead,
-              isolated bot worktrees, and annotatable preview artifacts.
+              Erstelle ein Projekt oder verknüpfe ein lokales Git-Repository — Bot-Factory startet einen Team-Lead, isolierte Worktrees und eine Live-Vorschau.
             </p>
             <button type="button" className="btn primary" onClick={onOpenProjectModal}>
               <Plus size={14} strokeWidth={1.6} />
-              <span>Create Project Workspace</span>
+              <span>Neues Projekt anlegen</span>
             </button>
           </div>
         )}
 
-        {activeProject && (activeSubView === "chat_single" || activeSubView === "chat_group") && (
-          <BotChatStream
-            key={conversationKey}
-            mode={activeSubView === "chat_group" ? "group" : "single"}
+        {activeProject && activeSubView === "teams" && (
+          <TeamsView
             project={activeProject}
-            activeAgent={activeAgent}
-            metaAgentId={metaAgentId}
             agents={projectAgents}
-            timeline={mergedTimeline}
-            streamingStore={streamingStore}
+            allProjectAgents={allProjectAgents}
+            engagements={engagements}
+            activeEngagementId={effectiveEngagementId}
+            onSelectEngagement={onSelectEngagement}
+            mergeQueue={mergeQueue}
+            onOpenMergeQueue={() => onSelectSubView("checkpoints")}
+            tasks={scopedTasks}
+            timelinesByAgent={timelinesByAgent}
+            escalations={escalations}
+            drawerOpen={drawerOpen}
+            onToggleDrawer={onToggleDrawer}
+            onSelectBot={(agentId) => onSelectSubView("chat_single", agentId)}
+            onOpenTeamChat={() => onSelectSubView("chat_group", null)}
+            onOpenBoard={() => onSelectSubView("board")}
+            onPauseAll={async () => {
+              const targets = projectAgents.filter(
+                (a) => a.status !== "paused" && a.status !== "stopped",
+              );
+              await Promise.allSettled(
+                targets.map((a) => onSendCommand({ type: "bot.pause", agentId: a.id })),
+              );
+            }}
+            onResumeAll={async () => {
+              const targets = projectAgents.filter((a) => a.status === "paused");
+              await Promise.allSettled(
+                targets.map((a) => onSendCommand({ type: "bot.resume", agentId: a.id })),
+              );
+            }}
+            onRespondEscalation={async (escalationId, decision) => {
+              await runSafe(`escalation:${escalationId}`, async () => {
+                await onSendCommand({ type: "escalation.respond", escalationId, decision });
+              }).catch(() => {});
+            }}
+            onDecideEscalation={
+              onDecideEscalation
+                ? async (escalationId, decision, customReply) => {
+                    await runSafe(`escalation:decide:${escalationId}`, async () => {
+                      await onDecideEscalation(escalationId, decision, customReply);
+                    }).catch(() => {});
+                  }
+                : undefined
+            }
+            onSnoozeEscalation={
+              onSnoozeEscalation
+                ? async (escalationId, snoozeUntil) => {
+                    await runSafe(`escalation:snooze:${escalationId}`, async () => {
+                      await onSnoozeEscalation(escalationId, snoozeUntil);
+                    }).catch(() => {});
+                  }
+                : undefined
+            }
+          />
+        )}
+
+        {activeProject && (activeSubView === "chat_single" || activeSubView === "chat_group") && (
+          <>
+            {activeSubView === "chat_group" && (
+              <div style={{ padding: "10px 18px 0" }}>
+                <EngagementSwitcher
+                  engagements={engagements}
+                  agents={allProjectAgents}
+                  activeEngagementId={effectiveEngagementId}
+                  onSelectEngagement={onSelectEngagement}
+                  ariaLabel="Team-Chat wechseln"
+                />
+              </div>
+            )}
+            <BotChatStream
+              key={`${conversationKey}:${effectiveEngagementId ?? "all"}`}
+              mode={activeSubView === "chat_group" ? "group" : "single"}
+              project={activeProject}
+              activeAgent={activeAgent}
+              metaAgentId={metaAgentId}
+              agents={projectAgents}
+              allProjectAgents={allProjectAgents}
+              timeline={mergedTimeline}
+              teamChatMessages={resolvedTeamChatMessages}
+              streamingStore={streamingStore}
             streamingBotTextByAgent={streamingBotTextByAgent}
             streamingBotThoughtByAgent={streamingBotThoughtByAgent}
             tasks={scopedTasks}
@@ -742,116 +900,138 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             onInsertMention={(botName) => setMentionPrefix(botName)}
             onOpenGroupRoom={() => onSelectSubView("chat_group")}
           />
+          </>
         )}
 
         {activeProject && activeSubView === "board" && (
-          <TodoBoardView
-            project={activeProject}
-            tasks={tasks}
-            agents={allProjectAgents}
-            goals={scopedGoals}
-            verifications={verifications}
-            activeEngagementId={activeEngagementId}
-            activeEngagement={activeEngagement}
-            busyAction={boardBusy}
-            onCreateTask={handleCreateTodoTask}
-            onDispatchTask={(taskId, agentId) =>
-              runSafe(`board:dispatch:${taskId}`, () =>
-                onSendCommand({
-                  type: "task.dispatch",
-                  projectId: activeProject.id,
-                  taskId,
-                  ...(agentId ? { agentId } : {}),
-                }),
-              )
-            }
-            onVerifyTask={(taskId) =>
-              runSafe(`board:verify:${taskId}`, () =>
-                onSendCommand({
-                  type: "task.verify",
-                  projectId: activeProject.id,
-                  taskId,
-                }),
-              )
-            }
-            onMergeTask={(taskId) =>
-              runSafe(`board:merge:${taskId}`, () =>
-                onSendCommand({
-                  type: "task.merge",
-                  projectId: activeProject.id,
-                  taskId,
-                  strategy: "squash",
-                }),
-              )
-            }
-            onTriageTask={(taskId, decision, assignAgentId, triageNote) =>
-              runSafe(`board:triage:${taskId}`, () =>
-                onSendCommand({
-                  type: "task.triage_request",
-                  projectId: activeProject.id,
-                  taskId,
-                  decision,
-                  ...(assignAgentId ? { assignAgentId } : {}),
-                  ...(triageNote ? { triageNote } : {}),
-                }),
-              )
-            }
-            onSelectBot={(agentId) => onSelectSubView("chat_single", agentId)}
-            onOpenBrowserItem={onOpenBrowserItem}
-          />
+          <Suspense fallback={null}>
+            <TodoBoardView
+              project={activeProject}
+              tasks={tasks}
+              agents={allProjectAgents}
+              goals={scopedGoals}
+              verifications={verifications}
+              activeEngagementId={effectiveEngagementId}
+              activeEngagement={activeEngagement}
+              providerInstances={providerInstances}
+              busyAction={boardBusy}
+              onCreateTask={handleCreateTodoTask}
+              onDispatchTask={(taskId, agentId, explicitOverride) =>
+                runSafe(`board:dispatch:${taskId}`, () =>
+                  onDispatchTask
+                    ? onDispatchTask({
+                        projectId: activeProject.id,
+                        taskId,
+                        ...(agentId ? { agentId } : {}),
+                        ...(explicitOverride ? { explicitOverride } : {}),
+                      }).then(() => {})
+                    : onSendCommand({
+                        type: "task.dispatch",
+                        projectId: activeProject.id,
+                        taskId,
+                        ...(agentId ? { agentId } : {}),
+                        ...(explicitOverride ? { explicitOverride } : {}),
+                      }),
+                )
+              }
+              onVerifyTask={(taskId) =>
+                runSafe(`board:verify:${taskId}`, () =>
+                  onSendCommand({
+                    type: "task.verify",
+                    projectId: activeProject.id,
+                    taskId,
+                  }),
+                )
+              }
+              onMergeTask={(taskId) =>
+                runSafe(`board:merge:${taskId}`, () =>
+                  onSendCommand({
+                    type: "task.merge",
+                    projectId: activeProject.id,
+                    taskId,
+                    strategy: "squash",
+                  }),
+                )
+              }
+              onTriageTask={(taskId, decision, assignAgentId, triageNote) =>
+                runSafe(`board:triage:${taskId}`, () =>
+                  onSendCommand({
+                    type: "task.triage_request",
+                    projectId: activeProject.id,
+                    taskId,
+                    decision,
+                    ...(assignAgentId ? { assignAgentId } : {}),
+                    ...(triageNote ? { triageNote } : {}),
+                  }),
+                )
+              }
+              onSelectBot={(agentId) => onSelectSubView("chat_single", agentId)}
+              onOpenBrowserItem={onOpenBrowserItem}
+            />
+          </Suspense>
         )}
 
         {activeSubView === "roster" && (
           <div className="bots-workbench-pad">
-            <RosterCrewsView
-              profiles={profiles}
-              crews={crews}
-              agents={agents}
-              providers={providers}
-              activeProject={activeProject}
-              skillsCatalog={skillsCatalog}
-              onSendCommand={onSendCommand}
-              onRefresh={onRefreshRoster}
-              onInspectProfile={onInspectProfile}
-              onEngagementAssigned={(eng) => {
-                onSelectEngagement?.(eng.id);
-                onSelectSubView("chat_group", eng.leadAgentId ?? null);
-              }}
-              onNotifyError={onNotifyError}
-            />
+            <Suspense fallback={null}>
+              <RosterCrewsView
+                profiles={profiles}
+                crews={crews}
+                agents={agents}
+                providers={providers}
+                providerInstances={providerInstances}
+                mcpServers={mcpServers}
+                activeProject={activeProject}
+                skillsCatalog={skillsCatalog}
+                onSendCommand={onSendCommand}
+                onRefresh={onRefreshRoster}
+                onUpdateBotProfile={onUpdateBotProfile}
+                onBindMcpServerToBot={onBindMcpServerToBot}
+                onInspectProfile={onInspectProfile}
+                onEngagementAssigned={(eng) => {
+                  onSelectEngagement?.(eng.id);
+                  onSelectSubView("chat_group", eng.leadAgentId ?? null);
+                }}
+                onNotifyError={onNotifyError}
+              />
+            </Suspense>
           </div>
         )}
 
         {activeSubView === "traces" && (
           <div className="bots-workbench-pad">
-            <TraceInspectorView
-              projects={projects}
-              profiles={profiles}
-              agents={agents}
-              activeProjectId={activeProject?.id ?? null}
-              initialTraces={traces}
-              onFetchTraces={onFetchTraces ?? (async () => traces)}
-              onFetchTraceSpans={onFetchTraceSpans ?? (async () => [])}
-              onNotifyError={onNotifyError}
-            />
+            <Suspense fallback={null}>
+              <TraceInspectorView
+                projects={projects}
+                profiles={profiles}
+                agents={agents}
+                activeProjectId={activeProject?.id ?? null}
+                initialTraces={traces}
+                onFetchTraces={onFetchTraces ?? (async () => traces)}
+                onFetchTraceSpans={onFetchTraceSpans ?? (async () => [])}
+                onNotifyError={onNotifyError}
+              />
+            </Suspense>
           </div>
         )}
 
         {activeSubView === "checkpoints" && (
           <div className="bots-workbench-pad">
-            <CheckpointsMergePanel
-              project={activeProject}
-              agents={projectAgents}
-              tasks={tasks}
-              checkpoints={checkpoints}
-              verifications={verifications}
-              lastMergeFailure={lastMergeFailure}
-              onClearMergeFailure={onClearMergeFailure}
-              onRefreshCheckpoints={onFetchCheckpoints}
-              onSendCommand={onSendCommand}
-              onOpenDiff={() => openDiff()}
-              onNotifyError={onNotifyError}
-            />
+            <Suspense fallback={null}>
+              <CheckpointsMergePanel
+                project={activeProject}
+                agents={projectAgents}
+                tasks={tasks}
+                checkpoints={checkpoints}
+                verifications={verifications}
+                lastMergeFailure={lastMergeFailure}
+                onClearMergeFailure={onClearMergeFailure}
+                onRefreshCheckpoints={onFetchCheckpoints}
+                onSendCommand={onSendCommand}
+                onOpenDiff={() => openDiff()}
+                onNotifyError={onNotifyError}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -898,50 +1078,92 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             : null;
         const destinationText =
           activeSubView === "chat_single" && activeAgent
-            ? `Message → ${activeAgent.name}`
+            ? `Nachricht → ${activeAgent.name}`
             : liveGroupMentionTarget
-              ? `Message → ${liveGroupMentionTarget.name}`
+              ? `Nachricht → ${liveGroupMentionTarget.name}`
               : teamLead
-                ? `Steer Team Lead: ${teamLead.name}`
-                : "No Team Lead to steer";
+                ? `Steuern → Team Lead: ${teamLead.name}`
+                : "Kein Team Lead aktiv";
         const targetLabelText =
           activeSubView === "chat_single" && activeAgent
-            ? `Message → ${activeAgent.name}`
+            ? `Nachricht → ${activeAgent.name}`
             : liveGroupMentionTarget
-              ? `Message → ${liveGroupMentionTarget.name}`
+              ? `Nachricht → ${liveGroupMentionTarget.name}`
               : teamLead
-                ? `Steer → Team Lead: ${teamLead.name}`
-                : "No Team Lead";
+                ? `Steuern → ${teamLead.name}`
+                : "Kein Team Lead";
         const composerPlaceholder =
           activeSubView === "chat_single" && activeAgent
-            ? `Message ${activeAgent.name} directly… (/ for commands)`
+            ? `Nachricht an ${activeAgent.name}… (/ für Befehle)`
             : liveGroupMentionTarget
-              ? `Message @${liveGroupMentionTarget.name} directly… (/ for commands)`
+              ? `Nachricht an @${liveGroupMentionTarget.name}… (/ für Befehle)`
               : mentionPrefix
-                ? `Send steer mentioning @${mentionPrefix}… (/ for commands)`
-                : "Steer the Team Lead… (/ for commands)";
+                ? `Steuern an @${mentionPrefix}… (/ für Befehle)`
+                : "Team-Lead steuern… (/ für Befehle)";
         const composerDisabled =
           activeSubView === "chat_single"
             ? !activeAgent
-            : !teamLead && !liveGroupMentionTarget;
+            : !teamLead && !liveGroupMentionTarget && !effectiveEngagementId;
+        const mentionQueryMatch =
+          activeSubView === "chat_group" ? currentDraft.match(/@([a-zA-Z0-9_-]*)$/) : null;
+        const mentionFilter = mentionQueryMatch?.[1]?.toLowerCase() ?? "";
+        const mentionCandidates =
+          activeSubView === "chat_group"
+            ? projectAgents
+                .filter((bot) => !mentionFilter || bot.name.toLowerCase().includes(mentionFilter))
+                .slice(0, 6)
+            : [];
 
         return (
           <div className="bots-composer-wrap">
-            <div className="bots-compose-destination">
-              {destinationText}
-            </div>
-            {mentionPrefix && (
-              <div style={{ maxWidth: 704, margin: "0 auto 6px", display: "flex", alignItems: "center", gap: 6 }}>
-                <button
-                  type="button"
-                  className="mention-chip"
-                  onClick={() => setMentionPrefix(null)}
-                  title="Clear @mention target"
-                >
-                  <span>Addressing @{mentionPrefix}</span>
-                  <X size={10} strokeWidth={1.8} />
-                </button>
+            {activeSubView === "chat_group" ? (
+              <div className="bots-mention-bar" data-testid="team-mention-bar">
+                <section className="bots-mention-chips" aria-label="Bot direkt ansprechen">
+                  {mentionPrefix ? (
+                    <button
+                      type="button"
+                      className="mention-chip is-active"
+                      onClick={() => setMentionPrefix(null)}
+                      title="Direkt-Erwähnung entfernen"
+                    >
+                      <AtSign size={10} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{mentionPrefix}</span>
+                      <X size={10} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    mentionCandidates.map((bot) => (
+                      <button
+                        key={bot.id}
+                        type="button"
+                        className="mention-chip"
+                        aria-label={`@${bot.name} direkt ansprechen`}
+                        onClick={() => {
+                          if (mentionQueryMatch) {
+                            const nextText = currentDraft.replace(/@[a-zA-Z0-9_-]*$/, "");
+                            handleDraftChange(nextText);
+                          }
+                          setMentionPrefix(bot.name);
+                        }}
+                        title={`@${bot.name} direkt ansprechen (Team-PM bleibt im Kontext)`}
+                      >
+                        <AtSign size={10} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{bot.name}</span>
+                      </button>
+                    ))
+                  )}
+                </section>
+                <span className="bots-routing-hint">
+                  <span className="bots-routing-hint-route">
+                    Normale Nachricht → {teamLead?.name ?? "Team-PM"}
+                  </span>
+                  <span className="bots-routing-hint-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="bots-routing-hint-route">@BotName → direkter Bot (PM im Kontext)</span>
+                </span>
               </div>
+            ) : (
+              <div className="bots-compose-destination">{destinationText}</div>
             )}
             <PrecisionComposer
               key={conversationKey}
@@ -985,7 +1207,12 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
 
                 setSendingByConversation((prev) => ({ ...prev, [conversationKey]: true }));
                 try {
-                  if (directTarget) {
+                  if (activeSubView === "chat_group" && effectiveEngagementId && onSendTeamChatMessage) {
+                    await onSendTeamChatMessage(activeProject.id, effectiveEngagementId, finalMsg, {
+                      reasoningEffort: effort,
+                      autonomyLevel: autonomy,
+                    });
+                  } else if (directTarget) {
                     await onSendCommand({
                       type: "bot.message",
                       projectId: activeProject.id,
@@ -997,6 +1224,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                     await onSendCommand({
                       type: "steer.submit",
                       projectId: activeProject.id,
+                      ...(effectiveEngagementId ? { engagementId: effectiveEngagementId } : {}),
                       message: finalMsg,
                       reasoningEffort: effort,
                       autonomyLevel: autonomy,

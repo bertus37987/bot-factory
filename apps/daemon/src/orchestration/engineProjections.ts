@@ -3,9 +3,12 @@ import type {
   AnnotationRecord,
   ArtifactEntry,
   BotFeedbackRecord,
+  ChatTurnCompletionEvent,
   CrossTeamAuditRecord,
   DebateMessageRecord,
   DebateRecord,
+  MetaChatSnapshot,
+  MetaChatToolCall,
   ProjectEngagementRecord,
   ProjectRecord,
   QuietStatusProjection,
@@ -14,6 +17,8 @@ import type {
   TeamGoalRecord,
   VerificationReportRecord,
 } from "@bot-factory/shared";
+import { scrubToolCallTitle } from "../config";
+import { sanitizeProviderInstanceForExposure } from "../runtimes/secretGuard";
 import { listProjectArtifacts } from "../git/worktrees";
 import type { EngineOperations } from "./engineContext";
 
@@ -129,6 +134,10 @@ export function getGlobalSnapshot(ctx: EngineOperations) {
       crews: ctx.db.listCrews(),
       engagements: ctx.db.listProjectEngagements(),
       traces: ctx.traceService.listTraces({ limit: 50 }),
+      providerInstances: ctx.db
+        .listProviderInstances()
+        .map((inst) => sanitizeProviderInstanceForExposure(inst, ctx.scrubber)),
+      mcpServers: ctx.mcpServerRegistry.listServers(),
       providers: Object.entries(ctx.runtimeCfg.config.providers).map(([name, cfg]) => ({
         name,
         runtime: cfg.runtime,
@@ -137,10 +146,31 @@ export function getGlobalSnapshot(ctx: EngineOperations) {
     };
   }
 
-export function getMetaChatSnapshot(ctx: EngineOperations) {
+export function getMetaChatSnapshot(ctx: EngineOperations): MetaChatSnapshot {
+    const messages = ctx.db.listAgentTimelineByKind(ctx.metaAgentId, "message", 80);
+    const toolCalls: MetaChatToolCall[] = ctx.db
+      .listAgentTimelineByKind(ctx.metaAgentId, "tool_call", 80)
+      .flatMap((m) =>
+        m.toolCallId && m.toolStatus
+          ? [
+              {
+                id: m.id,
+                toolCallId: m.toolCallId,
+                toolStatus: m.toolStatus,
+                ...(m.title ? { title: scrubToolCallTitle(m.title, ctx.scrubber) } : {}),
+                ...(m.filePath ? { filePath: ctx.scrubber.scrub(m.filePath) } : {}),
+                startedAt: m.startedAt ?? null,
+                finishedAt: m.finishedAt ?? null,
+                durationMs: m.durationMs ?? null,
+              },
+            ]
+          : [],
+      );
     return {
       agent: ctx.db.getAgent(ctx.metaAgentId),
-      messages: ctx.db.listAgentTimeline(ctx.metaAgentId, 80).filter((m) => m.kind === "message"),
+      messages,
+      toolCalls,
+      turnCompletions: ctx.db.listRecentEvents("chat:meta", "chat.turn_completed", 80) as ChatTurnCompletionEvent[],
       cards: ctx.db.listRecentEvents("chat:meta", "chat.artifact_card", 20),
     };
   }

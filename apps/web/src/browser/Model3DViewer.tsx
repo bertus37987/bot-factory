@@ -140,7 +140,7 @@ function readStageBackgroundHex(el: HTMLElement): string {
   } catch {
     // Fallback below.
   }
-  return "#f5f5f5";
+  return "var(--bg-surface-subtle)";
 }
 
 export function Model3DViewer({

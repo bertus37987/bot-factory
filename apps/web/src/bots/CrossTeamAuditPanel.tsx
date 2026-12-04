@@ -1,7 +1,20 @@
-import type { CrossTeamAuditRecord, ProjectEngagementRecord, ProjectRecord } from "@bot-factory/shared";
+import type { CrossTeamAuditRecord, CrossTeamAuditStatus, EngagementRole, ProjectEngagementRecord, ProjectRecord } from "@bot-factory/shared";
 import { CheckCircle2, Clock, EyeOff, Play, ShieldAlert, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type JSX } from "react";
 import type { RpcCommandInput } from "../client/useBotFactory";
+
+const ENGAGEMENT_ROLE_LABEL: Partial<Record<EngagementRole, string>> = {
+  primary: "Primär",
+  reviewer: "Prüfung",
+  parallel: "Parallel",
+};
+
+const AUDIT_STATUS_LABEL: Partial<Record<CrossTeamAuditStatus, string>> = {
+  queued: "Wartet",
+  running: "Läuft",
+  passed: "Bestanden",
+  changes_requested: "Änderungen angefordert",
+};
 
 export interface CrossTeamAuditPanelProps {
   project: ProjectRecord;
@@ -82,17 +95,17 @@ export function CrossTeamAuditPanel({
   );
 
   return (
-    <section className="w6-audit-panel" data-testid="cross-team-audit-panel" aria-label="Blind Cross-Team Audit">
+    <section className="w6-audit-panel" data-testid="cross-team-audit-panel" aria-label="Blindes teamübergreifendes Audit">
       <div className="w6-audit-head">
         <div className="w6-audit-title-group">
           <EyeOff size={14} strokeWidth={1.7} />
-          <h3 className="w6-section-title">Blind Cross-Team Audit</h3>
+          <h3 className="w6-section-title">Blindes teamübergreifendes Audit</h3>
           <span className="w6-mono-meta">
-            Reviewer inspects diffs, handoffs &amp; artifacts only — zero builder chat/thoughts
+            Die Prüfung sieht nur Diffs, Übergaben und Artefakte, niemals Chat oder Gedanken des Builder-Teams
           </span>
         </div>
         {onClose && (
-          <button type="button" className="btn xs ghost" onClick={onClose} aria-label="Close audit panel">
+          <button type="button" className="btn xs ghost" onClick={onClose} aria-label="Audit-Panel schließen">
             <X size={12} strokeWidth={1.8} />
           </button>
         )}
@@ -100,44 +113,44 @@ export function CrossTeamAuditPanel({
 
       <form className="w6-audit-form" onSubmit={(e) => void handleRunAudit(e)}>
         <label className="w6-field">
-          <span>Builder Team</span>
+          <span>Builder-Team</span>
           <select
-            aria-label="Builder Team"
+            aria-label="Builder-Team"
             value={builderId}
             disabled={activeEngagements.length === 0 || submitting}
             onChange={(e) => setBuilderId(e.target.value)}
           >
-            {activeEngagements.length === 0 && <option value="">No active teams</option>}
+            {activeEngagements.length === 0 && <option value="">Keine aktiven Teams</option>}
             {activeEngagements.map((eng) => (
               <option key={eng.id} value={eng.id}>
-                {eng.name} · {eng.role}
+                {eng.name} · {ENGAGEMENT_ROLE_LABEL[eng.role] ?? eng.role}
               </option>
             ))}
           </select>
         </label>
 
         <label className="w6-field">
-          <span>Reviewer Team</span>
+          <span>Prüfteam</span>
           <select
-            aria-label="Reviewer Team"
+            aria-label="Prüfteam"
             value={reviewerId}
             disabled={submitting}
             onChange={(e) => setReviewerId(e.target.value)}
           >
-            <option value="">Auto-Provision Distinct Reviewer</option>
+            <option value="">Eigenständigen Prüfer automatisch bereitstellen</option>
             {reviewerCandidates.map((eng) => (
               <option key={eng.id} value={eng.id}>
-                {eng.name} · {eng.role}
+                {eng.name} · {ENGAGEMENT_ROLE_LABEL[eng.role] ?? eng.role}
               </option>
             ))}
           </select>
         </label>
 
         <label className="w6-field w6-audit-scope-field">
-          <span>Scope (optional)</span>
+          <span>Umfang (optional)</span>
           <input
             type="text"
-            placeholder="e.g. Verify auth changes & edge cases"
+            placeholder="z. B. Auth-Änderungen und Randfälle prüfen"
             value={scopeSummary}
             disabled={submitting}
             onChange={(e) => setScopeSummary(e.target.value)}
@@ -151,7 +164,7 @@ export function CrossTeamAuditPanel({
           disabled={!builderId || submitting}
         >
           <Play size={11} strokeWidth={1.8} />
-          <span>{submitting ? "Auditing…" : "Run Blind Cross-Team Audit"}</span>
+          <span>{submitting ? "Prüfung läuft…" : "Blindes Audit starten"}</span>
         </button>
       </form>
 
@@ -174,7 +187,7 @@ export function CrossTeamAuditPanel({
                       ) : (
                         <Clock size={11} strokeWidth={1.8} />
                       )}
-                      <span>{audit.status.replaceAll("_", " ")}</span>
+                      <span>{AUDIT_STATUS_LABEL[audit.status] ?? audit.status}</span>
                     </span>
                     <span className="w6-card-title">
                       {builder?.name ?? audit.builderEngagementId} → {reviewer?.name ?? audit.reviewerEngagementId}
@@ -182,10 +195,10 @@ export function CrossTeamAuditPanel({
                   </div>
                   <div className="w6-card-actions">
                     {audit.feedbackDispatched && (
-                      <span className="w6-pill is-subtle">cross-team feedback dispatched</span>
+                      <span className="w6-pill is-subtle">Feedback ans Team übermittelt</span>
                     )}
                     <span className="w6-mono-meta">
-                      {new Date(audit.updatedAt).toLocaleTimeString()}
+                      {new Date(audit.updatedAt).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}
                     </span>
                   </div>
                 </div>

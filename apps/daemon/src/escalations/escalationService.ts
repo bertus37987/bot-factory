@@ -11,9 +11,11 @@ import {
   type EscalationResumePolicy,
   type PermissionGrantRecord,
   type PermissionGrantScope,
+  type QuietStatusProjection,
   type RiskTier,
   type RpcCommand,
   type SubscriptionTopic,
+  type TypedEscalationOption,
 } from "@bot-factory/shared";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
@@ -53,6 +55,7 @@ export interface EscalationServiceDeps {
   }) => Promise<{ commitSha: string; refName?: string } | null>;
   closeSubprocessForAgent?: (agentId: string, sessionId?: string | null) => Promise<void> | void;
   onCheckpointPark?: (escalation: EscalationRecord) => void;
+  getQuietStatusProjection?: () => QuietStatusProjection;
 }
 
 export interface RequestPermissionEscalationOpts {
@@ -69,6 +72,7 @@ export interface RespondToEscalationInput {
   commandId?: string;
   escalationId: string;
   decision: string;
+  customReply?: string;
   decidedBy?: string;
   channel?: string;
 }
@@ -190,6 +194,7 @@ export class EscalationService extends Service {
   private readonly captureCheckpoint?: EscalationServiceDeps["captureCheckpoint"];
   private readonly closeSubprocessForAgent?: EscalationServiceDeps["closeSubprocessForAgent"];
   private readonly onCheckpointPark?: EscalationServiceDeps["onCheckpointPark"];
+  private readonly getQuietStatusProjection?: EscalationServiceDeps["getQuietStatusProjection"];
   private readonly hotWaits = new Map<string, HotWaitEntry>();
 
   constructor(ctx: Context, deps: EscalationServiceDeps) {
@@ -204,6 +209,7 @@ export class EscalationService extends Service {
     this.captureCheckpoint = deps.captureCheckpoint;
     this.closeSubprocessForAgent = deps.closeSubprocessForAgent;
     this.onCheckpointPark = deps.onCheckpointPark;
+    this.getQuietStatusProjection = deps.getQuietStatusProjection;
   }
 
   protected override onStart(): void {
@@ -380,9 +386,22 @@ export class EscalationService extends Service {
     summary: string;
     report: DecisionReport;
     resumePolicy?: EscalationResumePolicy;
+    recommendedOption?: string | null;
+    options?: TypedEscalationOption[];
+    snoozeUntil?: number | null;
+    engagementId?: string | null;
+    customReply?: string | null;
     expiresAt?: number | null;
   }): EscalationRecord {
     const now = Date.now();
+    const derivedOptions: TypedEscalationOption[] =
+      params.options ??
+      (params.report.options ?? []).map((o) => ({
+        id: o.id,
+        label: o.label,
+        description: o.summary,
+      }));
+    const derivedRec = params.recommendedOption ?? params.report.recommendation?.optionId ?? null;
     const record: EscalationRecord = {
       id: params.id ?? newId("esc"),
       kind: params.kind,
@@ -401,6 +420,11 @@ export class EscalationService extends Service {
       channel: null,
       nonceHash: null,
       resumePolicy: params.resumePolicy ?? "manual",
+      recommendedOption: derivedRec,
+      options: derivedOptions,
+      snoozeUntil: params.snoozeUntil ?? null,
+      engagementId: params.engagementId ?? null,
+      customReply: params.customReply ?? null,
       createdAt: now,
       expiresAt: params.expiresAt ?? now + this.checkpointParkTtlMs,
       decidedAt: null,
@@ -693,6 +717,7 @@ export class EscalationService extends Service {
       const claimed = this.db.claimEscalationDecision({
         id: cmd.escalationId,
         decision: cmd.decision,
+        customReply: cmd.customReply ?? null,
         decidedBy: cmd.decidedBy ?? "operator",
         channel: cmd.channel ?? "rpc",
       });
@@ -771,12 +796,35 @@ export class EscalationService extends Service {
       const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
         { topic: "global:status", eventType: "escalation.decided", payload: redacted },
       ];
+
+      // Clear agent requires_action immediately when no pending escalations remain for this agent
+      // (covers manual resumePolicy and non-live_wait approvals that previously left rows stuck in "needs").
+      if (claimed.agentId && !wait) {
+        const agent = this.db.getAgent(claimed.agentId);
+        if (agent && agent.status === "requires_action") {
+          const remainingForAgent = this.db
+            .listPendingEscalations({ agentId: claimed.agentId })
+            .length > 0;
+          if (!remainingForAgent) {
+            const summary = `Escalation ${cmd.decision}: ${claimed.title.slice(0, 50)}`;
+            this.db.updateAgentStatus(agent.id, "idle", { lastSummary: summary });
+            events.push({
+              topic: "global:status",
+              eventType: "agent.status",
+              payload: { agentId: agent.id, status: "idle", lastSummary: summary },
+            });
+          }
+        }
+      }
+
       if (claimed.projectId && claimed.taskId) {
         const latestTask = this.db.getTask(claimed.taskId);
         if (latestTask) {
           events.push({ topic: `project:${claimed.projectId}:board`, eventType: "task.updated", payload: latestTask });
         }
       }
+
+      events.push({ topic: "global:status", eventType: "status.updated", payload: this.buildQuietStatusPayload() });
 
       if (this.channels) {
         void this.channels.notifyResolvedAll({
@@ -805,8 +853,45 @@ export class EscalationService extends Service {
       commandId: cmd.commandId,
       escalationId: cmd.escalationId,
       decision: cmd.decision,
+      customReply: cmd.customReply,
       decidedBy: cmd.decidedBy,
       channel: cmd.channel,
+    });
+  }
+
+  public handleEscalationDecide(cmd: Extract<RpcCommand, { type: "escalation.decide" }>): RespondToEscalationResult {
+    return this.respondToEscalation({
+      commandId: cmd.commandId,
+      escalationId: cmd.escalationId,
+      decision: cmd.decision,
+      customReply: cmd.customReply,
+      decidedBy: cmd.decidedBy,
+      channel: cmd.channel ?? "escalation.decide",
+    });
+  }
+
+  public handleEscalationSnooze(cmd: Extract<RpcCommand, { type: "escalation.snooze" }>): {
+    escalation: EscalationRecord;
+    snoozeUntil: number;
+  } {
+    const snoozeUntil = cmd.snoozeUntil ?? Date.now() + (cmd.snoozeMs ?? 15 * 60 * 1000);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => {
+      const updated = this.db.snoozeEscalation(cmd.escalationId, snoozeUntil);
+      if (!updated) {
+        const existing = this.db.getEscalation(cmd.escalationId);
+        if (existing) throw new Error("escalation_not_pending");
+        throw new Error(`escalation_not_found:${cmd.escalationId}`);
+      }
+      const redacted = this.redactEscalation(updated);
+      return {
+        result: { escalation: redacted, snoozeUntil },
+        applyProjections: () => {},
+        events: [
+          { topic: "global:status", eventType: "escalation.snoozed", payload: redacted },
+          { topic: "global:status", eventType: "status.updated", payload: this.buildQuietStatusPayload() },
+        ],
+        effects: [],
+      };
     });
   }
 
@@ -870,7 +955,23 @@ export class EscalationService extends Service {
       }
       this.core.emitDirectEvent("global:status", "escalation.expired", this.redactEscalation(esc));
     }
+    if (expired.length > 0) {
+      this.core.emitDirectEvent("global:status", "status.updated", this.buildQuietStatusPayload());
+    }
     return expired;
+  }
+
+  private buildQuietStatusPayload(): Partial<QuietStatusProjection> {
+    if (this.getQuietStatusProjection) {
+      return this.getQuietStatusProjection();
+    }
+    const pendingEscalations = this.db
+      .listPendingEscalations()
+      .map((esc) => this.redactEscalation(esc));
+    return {
+      ...this.db.getQuietStatusCounts(),
+      pendingEscalations,
+    };
   }
 
   private redactEscalation(esc: EscalationRecord): EscalationRecord {
@@ -883,6 +984,7 @@ export class EscalationService extends Service {
   private emitEscalationCreated(esc: EscalationRecord): void {
     const redacted = this.redactEscalation(esc);
     this.core.emitDirectEvent("global:status", "escalation.created", redacted);
+    this.core.emitDirectEvent("global:status", "status.updated", this.buildQuietStatusPayload());
     if (this.channels) {
       void this.channels.notifyAll(toChannelPayload(redacted));
     }

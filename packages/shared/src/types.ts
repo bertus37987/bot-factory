@@ -4,7 +4,70 @@ export type RuntimeKind = "native_http" | "acp_stdio" | "cli_stream";
 
 export type ProviderProtocol = "openai_compatible" | "google_gemini" | "anthropic";
 
-export type CliStreamAdapter = "claude" | "codex";
+export type CliStreamAdapter = "claude" | "codex" | "gemini" | "opencode" | "antigravity";
+
+export type ProviderInstanceDriver =
+  | "claude_cli"
+  | "codex_cli"
+  | "gemini_cli"
+  | "opencode_cli"
+  | "acp_stdio"
+  | "native_http";
+
+export type ProviderInstanceAuthMode = "cli_login" | "api_key";
+
+export type ProviderInstanceAuthStatus = "unknown" | "ready" | "login_required" | "missing_binary" | "error";
+
+export interface ProviderInstanceConfig {
+  id: string;
+  label: string;
+  driver: ProviderInstanceDriver;
+  command?: string | null;
+  args?: string[];
+  configDir?: string | null;
+  defaultModel?: string | null;
+  providerKey?: string | null;
+  authMode: ProviderInstanceAuthMode;
+  authStatus: ProviderInstanceAuthStatus;
+  envOverrides?: Record<string, string>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExplicitRouteOverride {
+  providerInstanceId?: string;
+  harness?: ProviderInstanceDriver | CliStreamAdapter;
+  provider?: string;
+  model?: string;
+}
+
+export type McpServerTransport = "stdio" | "http" | "sse";
+
+export interface McpToolSchemaEntry {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpServerConfigRecord {
+  id: string;
+  name: string;
+  transport: McpServerTransport;
+  command?: string | null;
+  args?: string[];
+  url?: string | null;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  /** Maps env/header key -> secret key name stored in Bot Factory secrets store (never plaintext in SQLite). */
+  secretRefs?: Record<string, string>;
+  enabled: boolean;
+  cachedTools?: McpToolSchemaEntry[];
+  lastTestedAt?: number | null;
+  lastStatus?: "ok" | "error" | "unknown";
+  lastError?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export type AutonomyLevel = "spec" | "low" | "medium" | "high";
 
@@ -362,10 +425,14 @@ export interface AgentRecord {
   autonomyLevel?: AutonomyLevel;
   reasoningEffort?: ReasoningEffort;
   profileId?: string | null;
+  providerInstanceId?: string | null;
+  harness?: ProviderInstanceDriver | null;
   missionId?: string | null;
   engagementId?: string | null;
   sealSvgPath?: string | null;
   sealOrder?: SealOrder;
+  /** Epoch milliseconds when the agent's currently claimed task was claimed; null when no task-backed turn is active. */
+  turnStartedAt?: number | null;
   updatedAt: number;
 }
 
@@ -379,6 +446,7 @@ export interface TaskRecord {
   priority: number;
   assignedAgentId: string | null;
   sourceAnnotationId: string | null;
+  worktreePath?: string | null;
   worktreeBranch: string | null;
   handoffPath: string | null;
   retryCount: number;
@@ -398,6 +466,8 @@ export interface TaskRecord {
   ownedPaths?: string[];
   doneConditions?: string[];
   failurePolicy?: FailurePolicy;
+  /** Epoch milliseconds when this task entered the claimed state; null for pre-migration rows. */
+  claimedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -434,7 +504,62 @@ export interface TimelineItem {
   filePath?: string;
   diffPreview?: string;
   checkpointRef?: string | null;
+  /** Epoch milliseconds when the tool call or assistant turn started; null for pre-migration rows. */
+  startedAt?: number | null;
+  /** Epoch milliseconds when the terminal tool state or assistant turn completed; null while running. */
+  finishedAt?: number | null;
+  /** Wall-clock runtime in milliseconds for tool calls and completed assistant turns; null until finished. */
+  durationMs?: number | null;
   createdAt: number;
+}
+
+/** Filtered main-chat tool-state payload emitted as eventType "chat.tool_call" on topic "chat:meta". */
+export interface ChatToolCallEvent {
+  id: string;
+  agentId: string;
+  sessionId: string;
+  kind: "tool_call";
+  role: "tool";
+  title?: string;
+  toolCallId: string;
+  toolStatus: NonNullable<TimelineItem["toolStatus"]>;
+  exitCode: number | null;
+  filePath?: string;
+  startedAt: number | null;
+  finishedAt: number | null;
+  durationMs: number | null;
+  createdAt: number;
+}
+
+/** Filtered tool-call row exposed on the main-chat snapshot for reload hydration. */
+export interface MetaChatToolCall {
+  id: string;
+  toolCallId: string;
+  toolStatus: NonNullable<TimelineItem["toolStatus"]>;
+  title?: string;
+  filePath?: string;
+  startedAt: number | null;
+  finishedAt: number | null;
+  durationMs: number | null;
+}
+
+/** Durable main-chat event emitted as "chat.turn_completed" after a successful assistant turn. */
+export interface ChatTurnCompletionEvent {
+  agentId: string;
+  sessionId: string;
+  messageId: string;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+}
+
+/** Hydrated snapshot payload returned for the "chat:meta" topic. */
+export interface MetaChatSnapshot {
+  agent: AgentRecord | null;
+  messages: TimelineItem[];
+  toolCalls: MetaChatToolCall[];
+  turnCompletions: ChatTurnCompletionEvent[];
+  cards: unknown[];
 }
 
 export interface ArtifactEntry {
@@ -644,12 +769,21 @@ export interface BudgetSummaryProjection {
 }
 
 export type EscalationKind =
+  | "decision"
+  | "pr_merge"
   | "permission"
+  | "report_fyi"
   | "merge_approval"
   | "verifier_needs_human"
   | "unknown_admission"
   | "budget_breach"
   | "mission_blocked";
+
+export interface TypedEscalationOption {
+  id: string;
+  label: string;
+  description?: string;
+}
 
 export type RiskTier = "low" | "medium" | "high" | "critical";
 
@@ -718,6 +852,11 @@ export interface EscalationRecord {
   channel?: string | null;
   nonceHash?: string | null;
   resumePolicy: EscalationResumePolicy;
+  recommendedOption?: string | null;
+  options?: TypedEscalationOption[];
+  snoozeUntil?: number | null;
+  engagementId?: string | null;
+  customReply?: string | null;
   createdAt: number;
   expiresAt?: number | null;
   decidedAt?: number | null;
@@ -796,11 +935,15 @@ export interface BotProfileRecord {
   scope: AgentScope;
   defaultProvider?: string | null;
   defaultModel?: string | null;
+  providerInstanceId?: string | null;
+  harness?: ProviderInstanceDriver | null;
   autonomyLevel?: AutonomyLevel;
   reasoningEffort?: ReasoningEffort;
   systemPromptSuffix?: string | null;
   allowedTools?: string[];
   boundSkillIds?: string[];
+  disabledSkills?: string[];
+  boundMcpServerIds?: string[];
   tasksCompleted?: number;
   evolutionCount?: number;
   memoryFilePath?: string | null;
@@ -959,6 +1102,43 @@ export interface CrossTeamAuditRecord {
   updatedAt: number;
 }
 
+export interface TeamChatMessageRecord {
+  id: string;
+  projectId: string;
+  engagementId: string;
+  senderType: "user" | "agent" | "system";
+  senderAgentId: string | null;
+  senderName: string;
+  content: string;
+  mentionedAgentIds: string[];
+  routedAgentIds: string[];
+  pmAgentId: string | null;
+  createdAt: number;
+}
+
+export type MergeQueueEntryStatus = "queued" | "rebasing" | "merging" | "merged" | "conflict" | "failed";
+
+export interface MergeQueueEntry {
+  id: string;
+  projectId: string;
+  taskId: string;
+  agentId: string | null;
+  branch: string;
+  worktreePath: string;
+  strategy: "squash" | "merge_commit";
+  commitMessage: string;
+  status: MergeQueueEntryStatus;
+  attempts: number;
+  rebased: boolean;
+  mergeCommitSha: string | null;
+  preMergeRef: string | null;
+  conflicts: string[];
+  escalationId: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface HtirSpanRecord {
   id: string;
   traceId: string;
@@ -1034,6 +1214,7 @@ export type SubscriptionTopic =
   | `project:${string}:board`
   | `project:${string}:previews`
   | `project:${string}:debates`
+  | `team:${string}:chat`
   | `bot:${string}:timeline`;
 
 export type RpcCommand =
@@ -1116,6 +1297,7 @@ export type RpcCommand =
       commandId: string;
       type: "steer.submit";
       projectId: string;
+      engagementId?: string;
       message: string;
       reasoningEffort?: ReasoningEffort;
       autonomyLevel?: AutonomyLevel;
@@ -1137,6 +1319,7 @@ export type RpcCommand =
       taskId: string;
       agentId?: string;
       autonomous?: boolean;
+      explicitOverride?: ExplicitRouteOverride;
     }
   | {
       commandId: string;
@@ -1179,6 +1362,7 @@ export type RpcCommand =
       commandId: string;
       type: "debate.open";
       projectId: string;
+      engagementId?: string;
       taskId?: string;
       topic: string;
       reason: string;
@@ -1299,8 +1483,26 @@ export type RpcCommand =
       type: "escalation.respond";
       escalationId: string;
       decision: string;
+      customReply?: string;
       decidedBy?: string;
       channel?: string;
+    }
+  | {
+      commandId: string;
+      type: "escalation.decide";
+      escalationId: string;
+      decision: string;
+      customReply?: string;
+      decidedBy?: string;
+      channel?: string;
+    }
+  | {
+      commandId: string;
+      type: "escalation.snooze";
+      escalationId: string;
+      snoozeMs?: number;
+      snoozeUntil?: number;
+      reason?: string;
     }
   | {
       commandId: string;
@@ -1369,11 +1571,15 @@ export type RpcCommand =
       scope?: AgentScope;
       defaultProvider?: string;
       defaultModel?: string;
+      providerInstanceId?: string;
+      harness?: ProviderInstanceDriver;
       autonomyLevel?: AutonomyLevel;
       reasoningEffort?: ReasoningEffort;
       systemPromptSuffix?: string;
       allowedTools?: string[];
       boundSkillIds?: string[];
+      disabledSkills?: string[];
+      boundMcpServerIds?: string[];
       sealOrder?: SealOrder;
       sealSvgPath?: string;
     }
@@ -1392,11 +1598,15 @@ export type RpcCommand =
       scope?: AgentScope;
       defaultProvider?: string | null;
       defaultModel?: string | null;
+      providerInstanceId?: string | null;
+      harness?: ProviderInstanceDriver | null;
       autonomyLevel?: AutonomyLevel;
       reasoningEffort?: ReasoningEffort;
       systemPromptSuffix?: string | null;
       allowedTools?: string[] | null;
       boundSkillIds?: string[];
+      disabledSkills?: string[] | null;
+      boundMcpServerIds?: string[];
       sealOrder?: SealOrder;
       sealSvgPath?: string | null;
     }
@@ -1681,6 +1891,120 @@ export type RpcCommand =
       type: "skill.scan";
       contentMd: string;
       slug?: string;
+    }
+  | {
+      commandId: string;
+      type: "team_chat.send";
+      projectId: string;
+      engagementId: string;
+      text: string;
+      senderAgentId?: string;
+      senderName?: string;
+      reasoningEffort?: ReasoningEffort;
+      autonomyLevel?: AutonomyLevel;
+    }
+  | {
+      commandId: string;
+      type: "team_chat.history";
+      projectId: string;
+      engagementId: string;
+      limit?: number;
+    }
+  | {
+      commandId: string;
+      type: "team.pm_message";
+      projectId: string;
+      fromAgentId: string;
+      toEngagementId?: string;
+      toAgentId?: string;
+      subject?: string;
+      message: string;
+      triggerTurn?: boolean;
+      hopCount?: number;
+    }
+  | {
+      commandId: string;
+      type: "merge_queue.enqueue";
+      projectId: string;
+      taskId: string;
+      strategy?: "squash" | "merge_commit";
+      commitMessage?: string;
+      overrideReason?: string;
+    }
+  | {
+      commandId: string;
+      type: "merge_queue.status";
+      projectId: string;
+    }
+  | {
+      commandId: string;
+      type: "task.cancel";
+      projectId: string;
+      taskId: string;
+      reason?: string;
+    }
+  | {
+      commandId: string;
+      type: "provider_instance.list";
+    }
+  | {
+      commandId: string;
+      type: "provider_instance.upsert";
+      id?: string;
+      label: string;
+      driver: ProviderInstanceDriver;
+      command?: string | null;
+      args?: string[];
+      configDir?: string | null;
+      defaultModel?: string | null;
+      providerKey?: string | null;
+      authMode?: ProviderInstanceAuthMode;
+      envOverrides?: Record<string, string>;
+    }
+  | {
+      commandId: string;
+      type: "provider_instance.delete";
+      id: string;
+    }
+  | {
+      commandId: string;
+      type: "provider_instance.test";
+      id: string;
+    }
+  | {
+      commandId: string;
+      type: "mcp.list";
+    }
+  | {
+      commandId: string;
+      type: "mcp.upsert";
+      id?: string;
+      name: string;
+      transport: McpServerTransport;
+      command?: string | null;
+      args?: string[];
+      url?: string | null;
+      env?: Record<string, string>;
+      headers?: Record<string, string>;
+      secretRefs?: Record<string, string>;
+      enabled?: boolean;
+    }
+  | {
+      commandId: string;
+      type: "mcp.delete";
+      id: string;
+    }
+  | {
+      commandId: string;
+      type: "mcp.test";
+      id: string;
+    }
+  | {
+      commandId: string;
+      type: "mcp.bind_bot";
+      profileId: string;
+      serverId: string;
+      bound: boolean;
     };
 
 export type WsClientMessage =

@@ -1,4 +1,13 @@
-import type { AgentRecord, ProjectRecord, TaskRecord, TaskStatus, VerificationReportRecord } from "@bot-factory/shared";
+import type {
+  AgentRecord,
+  ExplicitRouteOverride,
+  ProjectRecord,
+  ProviderInstanceConfig,
+  ProviderInstanceDriver,
+  TaskRecord,
+  TaskStatus,
+  VerificationReportRecord,
+} from "@bot-factory/shared";
 import {
   Check,
   ChevronRight,
@@ -9,12 +18,13 @@ import {
   MessageSquare,
   Play,
   ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-react";
-import type { JSX } from "react";
+import { useState, type JSX } from "react";
 import { BotAvatar, resolveBotRole } from "../components/BotAvatars";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import type { PendingTaskOp, TodoBoardViewProps } from "./todoBoardTypes";
-import { isDoneStatus, isDispatchablePeer, STATUS_META, toneClass } from "./todoBoardUtils";
+import { formatAgentStatusDe, isDoneStatus, isDispatchablePeer, STATUS_META, toneClass } from "./todoBoardUtils";
 
 export function StatusDot({ status }: { status: TaskStatus }): JSX.Element {
   const tone = STATUS_META[status].tone;
@@ -35,7 +45,7 @@ export function StatusDot({ status }: { status: TaskStatus }): JSX.Element {
       style={{
         width: 8,
         height: 8,
-        borderRadius: "9999px",
+        borderRadius: "var(--radius-pill)",
         background: color,
         display: "inline-block",
         flexShrink: 0,
@@ -61,9 +71,9 @@ function TaskStatusIndicator({
       type="button"
       className="todo-board-status-indicator"
       onClick={onClick}
-      aria-label={`Status: ${meta.label}. Toggle details`}
+      aria-label={`Status: ${meta.label}. Details umschalten`}
       aria-expanded={expanded}
-      title={`${meta.label} — click to ${expanded ? "collapse" : "inspect"}`}
+      title={`${meta.label} — klicken zum ${expanded ? "Zuklappen" : "Öffnen"}`}
     >
       {(status === "ready" || status === "backlog") && (
         <span className={`todo-board-ring-idle ${status === "backlog" ? "is-backlog" : ""}`.trim()} />
@@ -137,13 +147,14 @@ interface TodoRowProps {
   latestVerification: VerificationReportRecord | null;
   dispatchCandidates: AgentRecord[];
   allProjectBots: AgentRecord[];
+  providerInstances?: ProviderInstanceConfig[];
   selectedDispatchBotId: string;
   pendingOp: PendingTaskOp | null;
   disabled: boolean;
   onToggleExpand: (taskId: string) => void;
   onJumpToTask: (taskId: string) => void;
   onChangeDispatchBot: (taskId: string, agentId: string) => void;
-  onDispatch: (taskId: string, agentId?: string) => void;
+  onDispatch: (taskId: string, agentId?: string, explicitOverride?: ExplicitRouteOverride) => void;
   onVerify: (taskId: string) => void;
   onMerge: (taskId: string) => void;
   onSelectBot?: (agentId: string) => void;
@@ -162,6 +173,7 @@ export function TodoRow({
   latestVerification,
   dispatchCandidates,
   allProjectBots,
+  providerInstances = [],
   selectedDispatchBotId,
   pendingOp,
   disabled,
@@ -174,6 +186,18 @@ export function TodoRow({
   onSelectBot,
   onOpenBrowserItem,
 }: TodoRowProps): JSX.Element {
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideInstanceId, setOverrideInstanceId] = useState("");
+  const [overrideHarness, setOverrideHarness] = useState("");
+  const [overrideModel, setOverrideModel] = useState("");
+
+  const buildExplicitOverride = (): ExplicitRouteOverride | undefined => {
+    const out: ExplicitRouteOverride = {};
+    if (overrideInstanceId) out.providerInstanceId = overrideInstanceId;
+    if (overrideHarness) out.harness = overrideHarness as ProviderInstanceDriver;
+    if (overrideModel.trim()) out.model = overrideModel.trim();
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
   const statusMeta = STATUS_META[task.status];
   const assignedMeta = assignedBot ? resolveBotRole(assignedBot) : null;
   const deps = (task.dependsOn ?? []).map((id) => ({ id, depTask: taskById.get(id) ?? null }));
@@ -216,10 +240,10 @@ export function TodoRow({
 
   const verChipLabel =
     latestVerification?.verdict === "pass"
-      ? "PASS"
+      ? "BESTANDEN"
       : latestVerification?.verdict === "fail"
-        ? "FAIL"
-        : "NEEDS HUMAN";
+        ? "FEHLGESCHLAGEN"
+        : "PRÜFUNG NÖTIG";
 
   return (
     <div
@@ -233,7 +257,7 @@ export function TodoRow({
             type="button"
             className="todo-board-chevron-btn"
             onClick={() => onToggleExpand(task.id)}
-            aria-label={expanded ? `Collapse ${task.title}` : `Expand ${task.title}`}
+            aria-label={expanded ? `${task.title} zuklappen` : `${task.title} aufklappen`}
             aria-expanded={expanded}
           >
             <ChevronRight
@@ -259,7 +283,7 @@ export function TodoRow({
           </button>
 
           {task.sourceAnnotationId && (
-            <span className="todo-board-pill is-accent" title={`Created from annotation ${task.sourceAnnotationId}`}>
+            <span className="todo-board-pill is-accent" title={`Aus Annotation ${task.sourceAnnotationId} erstellt`}>
               Annotation
             </span>
           )}
@@ -269,24 +293,24 @@ export function TodoRow({
           {unmetDeps.length > 0 ? (
             <span
               className="todo-board-pill is-warning"
-              title={`Waiting on ${unmetDeps.length} prerequisite task${unmetDeps.length === 1 ? "" : "s"}`}
+              title={`Wartet auf ${unmetDeps.length} Voraussetzung${unmetDeps.length === 1 ? "" : "en"}`}
             >
               <Lock size={10} strokeWidth={1.8} />
               <span>
-                Blocked by {unmetDeps.length} dep{unmetDeps.length === 1 ? "" : "s"}
+                Blockiert ({unmetDeps.length} Abh.)
               </span>
             </span>
           ) : deps.length > 0 ? (
-            <span className="todo-board-pill is-success" title="All prerequisite dependencies satisfied">
+            <span className="todo-board-pill is-success" title="Alle Voraussetzungen erfüllt">
               <Check size={10} strokeWidth={2} />
-              <span>{deps.length} dep{deps.length === 1 ? "" : "s"}</span>
+              <span>{deps.length} Abh.</span>
             </span>
           ) : null}
 
           {latestVerification && (
             <span
               className={`todo-board-pill ${toneClass(verChipTone)}`.trim()}
-              title={`Latest verification (${latestVerification.verifierProvider}/${latestVerification.verifierModel}): ${latestVerification.verdict}`}
+              title={`Letzte Prüfung (${latestVerification.verifierProvider}/${latestVerification.verifierModel}): ${verChipLabel}`}
             >
               <ShieldCheck size={10} strokeWidth={1.8} />
               <span>{verChipLabel}</span>
@@ -301,7 +325,7 @@ export function TodoRow({
               onClick={() => onSelectBot?.(assignedBot.id)}
               title={
                 onSelectBot
-                  ? `Open chat with ${assignedBot.name} (${assignedMeta.jobTitle})`
+                  ? `Chat mit ${assignedBot.name} öffnen (${assignedMeta.jobTitle})`
                   : `${assignedBot.name} · ${assignedMeta.jobTitle}`
               }
             >
@@ -314,7 +338,7 @@ export function TodoRow({
             </button>
           ) : (
             <span className="todo-board-pill" style={{ color: "var(--ink-faint)" }}>
-              Unassigned
+              Offen
             </span>
           )}
 
@@ -325,32 +349,32 @@ export function TodoRow({
           {canDispatch && (
             <button
               type="button"
-              className="todo-board-btn is-xs is-primary"
+              className="todo-board-btn is-xs"
               disabled={disabled}
               onClick={() => onDispatch(task.id, selectedDispatchBotId || undefined)}
               title={
                 selectedDispatchBotId
-                  ? "Dispatch to selected bot"
+                  ? "An gewählten Bot zuweisen"
                   : suggestedIdleBot
-                    ? `Dispatch to ${suggestedIdleBot.name} (auto)`
-                    : "Auto-assign / spawn peer bot"
+                    ? `An ${suggestedIdleBot.name} zuweisen (Auto)`
+                    : "Automatisch zuweisen / Bot starten"
               }
             >
               <Play size={10} strokeWidth={1.9} />
-              <span>{pendingOp === "dispatch" ? "Dispatching…" : "Dispatch"}</span>
+              <span>{pendingOp === "dispatch" ? "Startet…" : "Starten"}</span>
             </button>
           )}
 
           {(task.status === "in_review" || task.status === "completed" || task.status === "blocked") && (
             <button
               type="button"
-              className="todo-board-btn is-xs is-accent"
+              className="todo-board-btn is-xs"
               disabled={disabled}
               onClick={() => onVerify(task.id)}
-              title="Run independent cross-family verification"
+              title="Unabhängige Prüfung starten"
             >
               <ShieldCheck size={10} strokeWidth={1.9} />
-              <span>{pendingOp === "verify" ? "Verifying…" : "Verify"}</span>
+              <span>{pendingOp === "verify" ? "Prüft…" : "Prüfen"}</span>
             </button>
           )}
 
@@ -360,10 +384,10 @@ export function TodoRow({
               className="todo-board-btn is-xs is-success"
               disabled={disabled}
               onClick={() => onMerge(task.id)}
-              title="Merge verified branch into main"
+              title="Geprüften Branch in Main mergen"
             >
               <GitMerge size={10} strokeWidth={1.9} />
-              <span>{pendingOp === "merge" ? "Merging…" : "Merge"}</span>
+              <span>{pendingOp === "merge" ? "Merged…" : "Mergen"}</span>
             </button>
           )}
         </div>
@@ -378,7 +402,7 @@ export function TodoRow({
                 {task.specMd.trim() ? (
                   <MarkdownRenderer content={task.specMd} />
                 ) : (
-                  <span className="todo-board-spec-empty">No markdown specification provided.</span>
+                  <span className="todo-board-spec-empty">Keine Markdown-Spezifikation hinterlegt.</span>
                 )}
               </div>
 
@@ -386,7 +410,7 @@ export function TodoRow({
                 <div className="todo-board-deps-row">
                   {deps.length > 0 && (
                     <>
-                      <span className="todo-board-deps-label">Prerequisites:</span>
+                      <span className="todo-board-deps-label">Voraussetzungen:</span>
                       {deps.map((d) => {
                         const met = Boolean(d.depTask && isDoneStatus(d.depTask.status));
                         return (
@@ -398,13 +422,13 @@ export function TodoRow({
                             disabled={!d.depTask}
                             title={
                               d.depTask
-                                ? `Jump to ${d.depTask.title} (${d.depTask.status})`
-                                : `Missing prerequisite ${d.id}`
+                                ? `Zu ${d.depTask.title} springen (${STATUS_META[d.depTask.status].label})`
+                                : `Fehlende Voraussetzung ${d.id}`
                             }
                           >
                             {met ? <Check size={10} strokeWidth={2} /> : <Lock size={10} strokeWidth={1.8} />}
                             <span>{d.depTask?.title ?? d.id}</span>
-                            <span style={{ opacity: 0.72 }}>[{d.depTask?.status ?? "missing"}]</span>
+                            <span style={{ opacity: 0.72 }}>[{d.depTask ? STATUS_META[d.depTask.status].label : "fehlt"}]</span>
                           </button>
                         );
                       })}
@@ -412,7 +436,7 @@ export function TodoRow({
                   )}
                   {dependentCount > 0 && (
                     <span className="todo-board-pill">
-                      Blocks {dependentCount} downstream todo{dependentCount === 1 ? "" : "s"}
+                      Blockiert {dependentCount} nachgelagerte Aufgabe{dependentCount === 1 ? "" : "n"}
                     </span>
                   )}
                 </div>
@@ -423,17 +447,17 @@ export function TodoRow({
                   <div className="todo-board-verify-head">
                     <span className={`todo-board-pill ${toneClass(verChipTone)}`.trim()}>
                       <ShieldCheck size={11} strokeWidth={1.8} />
-                      <span>Verification: {verChipLabel}</span>
+                      <span>Prüfung: {verChipLabel}</span>
                     </span>
                     <div className="todo-board-verify-meta">
                       <span>
                         {latestVerification.verifierProvider}/{latestVerification.verifierModel}
                       </span>
-                      {latestVerification.crossFamily && <span>· cross-family</span>}
+                      {latestVerification.crossFamily && <span>· Cross-Family</span>}
                       {latestVerification.checks.length > 0 && (
                         <span>
                           · {latestVerification.checks.filter((c) => c.passed).length}/
-                          {latestVerification.checks.length} checks passed
+                          {latestVerification.checks.length} Checks bestanden
                         </span>
                       )}
                     </div>
@@ -456,15 +480,15 @@ export function TodoRow({
                       <>
                         <select
                           className="todo-board-select"
-                          aria-label={`Select bot for ${task.title}`}
+                          aria-label={`Bot für ${task.title} wählen`}
                           value={selectedDispatchBotId}
                           disabled={disabled}
                           onChange={(e) => onChangeDispatchBot(task.id, e.target.value)}
                         >
                           <option value="">
                             {suggestedIdleBot
-                              ? `Auto (suggest: ${suggestedIdleBot.name})`
-                              : "Auto / Spawn Peer Bot"}
+                              ? `Auto (Vorschlag: ${suggestedIdleBot.name})`
+                              : "Auto / Bot starten"}
                           </option>
                           {allProjectBots
                             .filter((b) => b.scope === "peer" || b.scope === "sidekick")
@@ -472,26 +496,87 @@ export function TodoRow({
                               const avail = isDispatchablePeer(bot);
                               return (
                                 <option key={bot.id} value={bot.id} disabled={!avail}>
-                                  {bot.name} ({bot.status} · {bot.model})
+                                  {bot.name} ({formatAgentStatusDe(bot.status)} · {bot.model})
                                 </option>
                               );
                             })}
                         </select>
                         <button
                           type="button"
-                          className="todo-board-btn is-primary"
+                          className={`todo-board-btn is-xs is-ghost todo-override-toggle ${overrideOpen ? "is-active" : ""}`.trim()}
                           disabled={disabled}
-                          onClick={() => onDispatch(task.id, selectedDispatchBotId || undefined)}
+                          aria-expanded={overrideOpen}
+                          data-testid={`task-override-toggle-${task.id}`}
+                          onClick={() => setOverrideOpen((v) => !v)}
+                          title="Modell- oder Harness-Override nur für diesen Start festlegen"
+                        >
+                          <SlidersHorizontal size={11} strokeWidth={1.7} />
+                          <span>Override</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="todo-board-btn"
+                          disabled={disabled}
+                          onClick={() =>
+                            onDispatch(
+                              task.id,
+                              selectedDispatchBotId || undefined,
+                              overrideOpen ? buildExplicitOverride() : undefined,
+                            )
+                          }
                         >
                           <Play size={12} strokeWidth={1.8} />
-                          <span>{pendingOp === "dispatch" ? "Dispatching…" : "Dispatch"}</span>
+                          <span>{pendingOp === "dispatch" ? "Startet…" : "Starten"}</span>
                         </button>
+                        {overrideOpen && (
+                          <div className="todo-override-row" data-testid={`task-override-row-${task.id}`}>
+                            <span className="todo-override-label">Nur für diesen Start:</span>
+                            <select
+                              className="todo-board-select"
+                              aria-label="Override Provider-Instanz"
+                              value={overrideInstanceId}
+                              disabled={disabled}
+                              onChange={(e) => setOverrideInstanceId(e.target.value)}
+                            >
+                              <option value="">Instanz: Bot-Standard</option>
+                              {providerInstances.map((inst) => (
+                                <option key={inst.id} value={inst.id}>
+                                  {inst.label} ({inst.driver})
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              className="todo-board-select"
+                              aria-label="Override Harness"
+                              value={overrideHarness}
+                              disabled={disabled}
+                              onChange={(e) => setOverrideHarness(e.target.value)}
+                            >
+                              <option value="">Harness: Auto</option>
+                              <option value="claude_cli">Claude Code CLI</option>
+                              <option value="codex_cli">Codex CLI</option>
+                              <option value="gemini_cli">Gemini CLI</option>
+                              <option value="opencode_cli">OpenCode</option>
+                              <option value="acp_stdio">Antigravity / ACP</option>
+                              <option value="native_http">Native HTTP</option>
+                            </select>
+                            <input
+                              type="text"
+                              className="field-input todo-override-model"
+                              aria-label="Override Modell"
+                              placeholder="Modell-Override…"
+                              value={overrideModel}
+                              disabled={disabled}
+                              onChange={(e) => setOverrideModel(e.target.value)}
+                            />
+                          </div>
+                        )}
                       </>
                     ) : (
                       <button type="button" className="todo-board-btn" disabled>
                         <Lock size={12} strokeWidth={1.8} />
                         <span>
-                          Waiting on {unmetDeps.length} dep{unmetDeps.length === 1 ? "" : "s"}
+                          Wartet auf {unmetDeps.length} Abh.
                         </span>
                       </button>
                     ))}
@@ -501,27 +586,27 @@ export function TodoRow({
                       type="button"
                       className="todo-board-btn"
                       disabled
-                      title="Verification unlocks once the bot submits work for review"
+                      title="Prüfung wird freigeschaltet, sobald der Bot Arbeit zur Review einreicht"
                     >
                       <ShieldCheck size={12} strokeWidth={1.8} />
-                      <span>Verify (Awaiting Review)</span>
+                      <span>Prüfen (Wartet auf Review)</span>
                     </button>
                   )}
 
                   {canVerify && (
                     <button
                       type="button"
-                      className={`todo-board-btn ${task.status === "verified" ? "" : "is-accent"}`.trim()}
+                      className="todo-board-btn"
                       disabled={disabled}
                       onClick={() => onVerify(task.id)}
                     >
                       <ShieldCheck size={12} strokeWidth={1.8} />
                       <span>
                         {pendingOp === "verify"
-                          ? "Verifying…"
+                          ? "Prüft…"
                           : task.status === "verified"
-                            ? "Re-Verify"
-                            : "Verify"}
+                            ? "Erneut prüfen"
+                            : "Prüfen"}
                       </span>
                     </button>
                   )}
@@ -534,7 +619,7 @@ export function TodoRow({
                       onClick={() => onMerge(task.id)}
                     >
                       <GitMerge size={12} strokeWidth={1.8} />
-                      <span>{pendingOp === "merge" ? "Merging…" : "Merge to Main"}</span>
+                      <span>{pendingOp === "merge" ? "Merged…" : "In Main mergen"}</span>
                     </button>
                   )}
 
@@ -552,7 +637,7 @@ export function TodoRow({
                       }
                     >
                       <FileText size={12} strokeWidth={1.8} />
-                      <span>View Handoff</span>
+                      <span>Handoff öffnen</span>
                     </button>
                   )}
 
@@ -563,13 +648,13 @@ export function TodoRow({
                       onClick={() => onSelectBot(assignedBot.id)}
                     >
                       <MessageSquare size={12} strokeWidth={1.8} />
-                      <span>Open {assignedBot.name}</span>
+                      <span>{assignedBot.name} öffnen</span>
                     </button>
                   )}
                 </div>
 
                 {task.worktreeBranch && (
-                  <span className="todo-board-branch-tag" title={`Worktree branch: ${task.worktreeBranch}`}>
+                  <span className="todo-board-branch-tag" title={`Worktree-Branch: ${task.worktreeBranch}`}>
                     <GitBranch size={10} strokeWidth={1.7} style={{ marginRight: 4, verticalAlign: "middle" }} />
                     {task.worktreeBranch}
                   </span>

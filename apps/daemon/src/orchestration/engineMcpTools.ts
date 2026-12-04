@@ -11,6 +11,7 @@ import {
   type TaskRecord,
 } from "@bot-factory/shared";
 import { writeTaskHandoff } from "../git/worktrees";
+import { isSkillVisibleForProfile, loadProfileSkillVisibility } from "../skills/skillRegistry";
 import { ensureBfSkillFrontmatter, scanSkillContent } from "../skills/skillScanner";
 import { executeCodeModeQuery } from "../tools/codeModeGateway";
 import {
@@ -19,6 +20,7 @@ import {
   MAIN_MANAGER_TOOL_DEFS,
   TEAM_LEAD_TOOL_DEFS,
 } from "./agentTools";
+import { executeCodingTool, MUTATING_CODING_TOOL_NAMES } from "./codingTools";
 import type { EngineOperations } from "./engineContext";
 
 /** Structural view of the skills DAOs (landed by the skills slice); keeps this file compiling regardless. */
@@ -111,6 +113,8 @@ async function runRoleTool(
         memory: ctx.memory,
         scrubber: ctx.scrubber,
         autonomyLoop: ctx.autonomyLoop,
+        escalationService: ctx.escalationService,
+        mcpServerRegistry: ctx.mcpServerRegistry,
         metaAgentId: ctx.metaAgentId,
         executeCommand: (cmd) => ctx.executeCommand(cmd),
         getQuietStatusProjection: () => ctx.getQuietStatusProjection(),
@@ -129,6 +133,7 @@ async function runRoleTool(
         memory: ctx.memory,
         scrubber: ctx.scrubber,
         autonomyLoop: ctx.autonomyLoop,
+        escalationService: ctx.escalationService,
         pmAgent: agent,
         project,
         metaAgentId: ctx.metaAgentId,
@@ -196,8 +201,14 @@ export async function handleMcpToolCall(
     return { error: `tool_not_allowed_for_bot_profile:${toolName}` };
   }
 
+  // Low #5: bf_mcp_bind modifies per-bot MCP bindings across profiles — restrict strictly to global Main Agent.
+  if (toolName === "bf_mcp_bind" && agent.scope !== "global") {
+    return { error: "mcp_bind_forbidden_global_only" };
+  }
+
   const isReadonlySidekick = agent.scope === "sidekick" && agent.subagentMode === "readonly";
-  if ((isReadonlySidekick || agent.scope === "verifier") && MUTATING_PEER_TOOLS.has(toolName)) {
+  const isReadonlyRole = isReadonlySidekick || agent.scope === "verifier";
+  if (isReadonlyRole && (MUTATING_PEER_TOOLS.has(toolName) || MUTATING_CODING_TOOL_NAMES.has(toolName))) {
     return { error: "mcp_tool_forbidden_for_role" };
   }
 
@@ -205,6 +216,22 @@ export async function handleMcpToolCall(
     const roleDelegated = await runRoleTool(ctx, agent, project, toolName, args);
     if (roleDelegated.handled) {
       return roleDelegated.result;
+    }
+    const codingRes = await executeCodingTool(
+      {
+        db: ctx.db,
+        scrubber: ctx.scrubber,
+        escalationService: ctx.escalationService,
+        actorAgent: agent,
+        defaultProject: project,
+        defaultRootPath: agent.worktreePath ?? project?.repoPath ?? null,
+        readonlyOnly: isReadonlyRole,
+      },
+      toolName,
+      args,
+    );
+    if (codingRes.handled) {
+      return codingRes.result;
     }
 
     const ns = project ? `project:${project.slug}` : "global";
@@ -327,7 +354,13 @@ export async function handleMcpToolCall(
         return { handoffPath };
       }
       case "bf_memory_search": {
-        const scope = args.scope === "global" ? "global" : ns;
+        const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
+        let scope = ns;
+        if (rawScope === "global") scope = "global";
+        else if (rawScope === "team" && agent.engagementId) scope = `team:${agent.engagementId}`;
+        else if (rawScope.startsWith("team:") || rawScope.startsWith("bot:") || rawScope.startsWith("project:")) {
+          scope = rawScope;
+        }
         const rawLimit = Number(args.limit ?? 8);
         const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 8;
         return ctx.memory.search(scope, String(args.query ?? ""), limit);
@@ -481,7 +514,14 @@ export async function handleMcpToolCall(
         if (typeof skillDb.listSkills !== "function") return { error: "skills_unavailable" };
         const category = typeof args.category === "string" && args.category.trim() ? args.category.trim() : undefined;
         const enabledOnly = args.enabledOnly === undefined ? true : args.enabledOnly !== false;
-        const skills = skillDb.listSkills({ category, enabledOnly });
+        let skills = skillDb.listSkills({ category, enabledOnly });
+        if (agent.profileId) {
+          const profileVis = loadProfileSkillVisibility(ctx.db, agent.profileId);
+          skills = skills.filter((s) => {
+            const full = ctx.db.getSkillBySlug(s.slug);
+            return full ? isSkillVisibleForProfile(full, profileVis) : false;
+          });
+        }
         return {
           skills: skills.map((s) => ({
             slug: s.slug,

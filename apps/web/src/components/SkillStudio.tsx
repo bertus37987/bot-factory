@@ -349,12 +349,12 @@ export function SkillStudio({
           alignItems: "center",
           justifyContent: "space-between",
           padding: "12px 16px",
-          borderBottom: "var(--nous-hairline, 1px solid rgba(169,198,220,0.12))",
-          background: "var(--nous-obsidian, #080b0f)",
+          borderBottom: "var(--nous-hairline)",
+          background: "var(--nous-obsidian)",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <BookOpen size={17} strokeWidth={1.6} color="var(--nous-cobalt-ice, #6eddff)" />
+          <BookOpen size={17} strokeWidth={1.6} color="var(--nous-cobalt-ice)" />
           <div>
             <h2
               id="skill-studio-title"
@@ -362,14 +362,14 @@ export function SkillStudio({
                 margin: 0,
                 fontSize: "var(--text-base)",
                 fontWeight: 600,
-                color: "var(--nous-alabaster, #f7fafd)",
+                color: "var(--nous-alabaster)",
               }}
             >
-              Skill Studio — Native bf-skill v1 Registry &amp; Forge
+              Skill-Studio — Native bf-skill v1-Registry
             </h2>
-            <div style={{ fontSize: "var(--text-2xs)", color: "var(--nous-ink-muted, #8b9db0)" }}>
-              Static security scanning, frozen-prefix index caps ({caps.maxEntries} entries / {caps.maxDescChars} chars /{" "}
-              {caps.maxTotalBytes}B), and Hermes delta notes
+            <div style={{ fontSize: "var(--text-2xs)", color: "var(--nous-ink-muted)" }}>
+              Statische Sicherheitsprüfung, Index-Limits ({caps.maxEntries} Einträge / {caps.maxDescChars} Zeichen /{" "}
+              {caps.maxTotalBytes}B) und Hermes-Notizen
             </div>
           </div>
         </div>
@@ -377,18 +377,18 @@ export function SkillStudio({
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button type="button" className="btn xs" onClick={handleStartCreate} disabled={busy}>
             <Plus size={12} strokeWidth={1.7} />
-            <span>New Skill</span>
+            <span>Neuer Skill</span>
           </button>
           <button type="button" className="btn xs" onClick={() => void loadSkills()} disabled={busy}>
             <RefreshCw size={12} strokeWidth={1.6} />
-            <span>Refresh</span>
+            <span>Aktualisieren</span>
           </button>
           <button
             type="button"
             className="btn xs ghost"
             onClick={onClose}
             disabled={busy || forgeBusy}
-            aria-label="Close Skill Studio"
+            aria-label="Skill-Studio schließen"
           >
             <X size={14} strokeWidth={1.6} />
           </button>
@@ -404,8 +404,8 @@ export function SkillStudio({
           flexDirection: "column",
           gap: 12,
           padding: 16,
-          background: "var(--nous-vanta, #000000)",
-          color: "var(--nous-alabaster, #f7fafd)",
+          background: "var(--nous-vanta)",
+          color: "var(--nous-alabaster)",
           overflowY: "auto",
         }}
       >
@@ -419,12 +419,12 @@ export function SkillStudio({
             gap: 10,
             padding: "10px 12px",
             borderRadius: "var(--radius-sm)",
-            border: "var(--nous-hairline, 1px solid rgba(169,198,220,0.14))",
-            background: "var(--nous-obsidian, #080b0f)",
+            border: "var(--nous-hairline)",
+            background: "var(--nous-obsidian)",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Hammer size={14} strokeWidth={1.6} color="var(--nous-amber, #ffcd42)" />
+            <Hammer size={14} strokeWidth={1.6} color="var(--nous-amber)" />
             <span style={{ fontSize: "var(--text-xs)", fontWeight: 600 }}>Forge from Verified Task</span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "1 1 320px", justifyContent: "flex-end" }}>
@@ -475,9 +475,9 @@ export function SkillStudio({
               gap: 10,
               padding: "8px 12px",
               borderRadius: "var(--radius-sm)",
-              border: "1px solid var(--nous-vermilion-border, rgba(255,132,66,0.45))",
-              background: "var(--nous-vermilion-soft, rgba(255,132,66,0.14))",
-              color: "var(--nous-vermilion, #ff8442)",
+              border: "1px solid var(--nous-vermilion-border)",
+              background: "var(--nous-vermilion-soft)",
+              color: "var(--nous-vermilion)",
               fontSize: "var(--text-xs)",
             }}
           >
@@ -499,9 +499,9 @@ export function SkillStudio({
               gap: 6,
               padding: "7px 11px",
               borderRadius: "var(--radius-sm)",
-              border: "1px solid var(--nous-mint-border, rgba(110,255,214,0.32))",
-              background: "var(--nous-mint-soft, rgba(110,255,214,0.1))",
-              color: "var(--nous-mint, #6effd6)",
+              border: "1px solid var(--nous-mint-border)",
+              background: "var(--nous-mint-soft)",
+              color: "var(--nous-mint)",
               fontSize: "var(--text-xs)",
             }}
           >
@@ -527,8 +527,8 @@ export function SkillStudio({
               gap: 8,
               padding: 10,
               borderRadius: "var(--radius-sm)",
-              border: "var(--nous-hairline, 1px solid rgba(169,198,220,0.14))",
-              background: "var(--nous-obsidian, #080b0f)",
+              border: "var(--nous-hairline)",
+              background: "var(--nous-obsidian)",
               minHeight: 0,
             }}
           >
@@ -536,7 +536,7 @@ export function SkillStudio({
               <Search
                 size={13}
                 strokeWidth={1.6}
-                style={{ position: "absolute", left: 9, color: "var(--nous-ink-muted, #8b9db0)" }}
+                style={{ position: "absolute", left: 9, color: "var(--nous-ink-muted)" }}
               />
               <input
                 type="text"
@@ -569,7 +569,7 @@ export function SkillStudio({
                   alignItems: "center",
                   gap: 5,
                   fontSize: "var(--text-2xs)",
-                  color: "var(--nous-mist, #a9c6dc)",
+                  color: "var(--nous-mist)",
                   cursor: "pointer",
                   whiteSpace: "nowrap",
                 }}
@@ -589,7 +589,7 @@ export function SkillStudio({
                   style={{
                     padding: 14,
                     fontSize: "var(--text-xs)",
-                    color: "var(--nous-ink-muted, #8b9db0)",
+                    color: "var(--nous-ink-muted)",
                     textAlign: "center",
                   }}
                 >
@@ -612,12 +612,12 @@ export function SkillStudio({
                         padding: "9px 10px",
                         borderRadius: "var(--radius-sm)",
                         border: isActive
-                          ? "1px solid var(--nous-cobalt-border, rgba(110,221,255,0.42))"
-                          : "var(--nous-hairline, 1px solid rgba(169,198,220,0.1))",
+                          ? "1px solid var(--nous-cobalt-border)"
+                          : "var(--nous-hairline)",
                         background: isActive
-                          ? "var(--nous-cobalt-soft, rgba(8,71,196,0.22))"
-                          : "rgba(255,255,255,0.02)",
-                        color: "var(--nous-alabaster, #f7fafd)",
+                          ? "var(--nous-cobalt-soft)"
+                          : "var(--bg-hover)",
+                        color: "var(--nous-alabaster)",
                         cursor: "pointer",
                         display: "flex",
                         flexDirection: "column",
@@ -632,11 +632,11 @@ export function SkillStudio({
                             padding: "1px 6px",
                             borderRadius: 999,
                             border: skill.enabled
-                              ? "1px solid var(--nous-mint-border, rgba(110,255,214,0.35))"
-                              : "1px solid rgba(169,198,220,0.2)",
+                              ? "1px solid var(--nous-mint-border)"
+                              : "var(--nous-hairline)",
                             color: skill.enabled
-                              ? "var(--nous-mint, #6effd6)"
-                              : "var(--nous-ink-muted, #8b9db0)",
+                              ? "var(--nous-mint)"
+                              : "var(--nous-ink-muted)",
                           }}
                         >
                           {skill.enabled ? "active" : "off"}
@@ -646,7 +646,7 @@ export function SkillStudio({
                         style={{
                           fontFamily: "var(--font-mono)",
                           fontSize: "11px",
-                          color: "var(--nous-cobalt-ice, #6eddff)",
+                          color: "var(--nous-cobalt-ice)",
                         }}
                       >
                         {skill.slug} · {skill.category} · {skill.source}
@@ -654,7 +654,7 @@ export function SkillStudio({
                       <div
                         style={{
                           fontSize: "11px",
-                          color: "var(--nous-ink-muted, #8b9db0)",
+                          color: "var(--nous-ink-muted)",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
@@ -677,8 +677,8 @@ export function SkillStudio({
               gap: 10,
               padding: 12,
               borderRadius: "var(--radius-sm)",
-              border: "var(--nous-hairline, 1px solid rgba(169,198,220,0.14))",
-              background: "var(--nous-obsidian, #080b0f)",
+              border: "var(--nous-hairline)",
+              background: "var(--nous-obsidian)",
               minWidth: 0,
             }}
           >
@@ -691,7 +691,7 @@ export function SkillStudio({
                   alignItems: "center",
                   justifyContent: "center",
                   gap: 10,
-                  color: "var(--nous-ink-muted, #8b9db0)",
+                  color: "var(--nous-ink-muted)",
                   fontSize: "var(--text-xs)",
                 }}
               >
@@ -713,7 +713,7 @@ export function SkillStudio({
                         style={{
                           fontFamily: "var(--font-mono)",
                           fontSize: "11px",
-                          color: "var(--nous-cobalt-ice, #6eddff)",
+                          color: "var(--nous-cobalt-ice)",
                         }}
                       >
                         skills/{selectedSkill.slug}/SKILL.md
@@ -757,7 +757,7 @@ export function SkillStudio({
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "11px" }}>
-                    <span style={{ color: "var(--nous-ink-muted, #8b9db0)" }}>Slug</span>
+                    <span style={{ color: "var(--nous-ink-muted)" }}>Slug</span>
                     <input
                       type="text"
                       className="field-input"
@@ -767,7 +767,7 @@ export function SkillStudio({
                     />
                   </label>
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "11px" }}>
-                    <span style={{ color: "var(--nous-ink-muted, #8b9db0)" }}>Name</span>
+                    <span style={{ color: "var(--nous-ink-muted)" }}>Name</span>
                     <input
                       type="text"
                       className="field-input"
@@ -776,7 +776,7 @@ export function SkillStudio({
                     />
                   </label>
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "11px" }}>
-                    <span style={{ color: "var(--nous-ink-muted, #8b9db0)" }}>Category</span>
+                    <span style={{ color: "var(--nous-ink-muted)" }}>Category</span>
                     <input
                       type="text"
                       className="field-input"
@@ -787,7 +787,7 @@ export function SkillStudio({
                 </div>
 
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "11px" }}>
-                  <span style={{ color: "var(--nous-ink-muted, #8b9db0)" }}>
+                  <span style={{ color: "var(--nous-ink-muted)" }}>
                     Description (frozen-index capped at {caps.maxDescChars} chars)
                   </span>
                   <input
@@ -799,7 +799,7 @@ export function SkillStudio({
                 </label>
 
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "11px", flex: 1 }}>
-                  <span style={{ color: "var(--nous-ink-muted, #8b9db0)" }}>SKILL.md (bf-skill v1 frontmatter + body)</span>
+                  <span style={{ color: "var(--nous-ink-muted)" }}>SKILL.md (bf-skill v1 frontmatter + body)</span>
                   <textarea
                     className="field-input"
                     aria-label="SKILL.md editor"
@@ -812,7 +812,7 @@ export function SkillStudio({
                       lineHeight: 1.5,
                       resize: "vertical",
                       minHeight: 200,
-                      background: "var(--nous-vanta, #000000)",
+                      background: "var(--nous-vanta)",
                     }}
                   />
                 </label>
@@ -824,11 +824,11 @@ export function SkillStudio({
                     padding: "9px 11px",
                     borderRadius: "var(--radius-sm)",
                     border: scanResult?.safe === false
-                      ? "1px solid var(--nous-vermilion-border, rgba(255,132,66,0.45))"
-                      : "1px solid var(--nous-mint-border, rgba(110,255,214,0.32))",
+                      ? "1px solid var(--nous-vermilion-border)"
+                      : "1px solid var(--nous-mint-border)",
                     background: scanResult?.safe === false
-                      ? "var(--nous-vermilion-soft, rgba(255,132,66,0.12))"
-                      : "var(--nous-mint-soft, rgba(110,255,214,0.08))",
+                      ? "var(--nous-vermilion-soft)"
+                      : "var(--nous-mint-soft)",
                     display: "flex",
                     flexDirection: "column",
                     gap: 6,
@@ -843,8 +843,8 @@ export function SkillStudio({
                         fontSize: "var(--text-xs)",
                         fontWeight: 600,
                         color: scanResult?.safe === false
-                          ? "var(--nous-vermilion, #ff8442)"
-                          : "var(--nous-mint, #6effd6)",
+                          ? "var(--nous-vermilion)"
+                          : "var(--nous-mint)",
                       }}
                     >
                       {scanResult?.safe === false ? (
@@ -872,7 +872,7 @@ export function SkillStudio({
                     </button>
                   </div>
                   {scanResult && scanResult.findings.length > 0 && (
-                    <ul style={{ margin: 0, paddingLeft: 18, fontSize: "11px", color: "var(--nous-alabaster, #f7fafd)" }}>
+                    <ul style={{ margin: 0, paddingLeft: 18, fontSize: "11px", color: "var(--nous-alabaster)" }}>
                       {scanResult.findings.map((f, idx) => (
                         <li key={`${f.code}-${f.line ?? idx}`}>
                           <code>{f.code}</code>
@@ -889,18 +889,18 @@ export function SkillStudio({
                     style={{
                       padding: "9px 11px",
                       borderRadius: "var(--radius-sm)",
-                      border: "var(--nous-hairline, 1px solid rgba(169,198,220,0.14))",
-                      background: "var(--nous-vanta, #000000)",
+                      border: "var(--nous-hairline)",
+                      background: "var(--nous-vanta)",
                       display: "flex",
                       flexDirection: "column",
                       gap: 6,
                     }}
                   >
-                    <div style={{ fontSize: "11px", fontWeight: 600, color: "var(--nous-mist, #a9c6dc)" }}>
+                    <div style={{ fontSize: "11px", fontWeight: 600, color: "var(--nous-mist)" }}>
                       Hermes Delta Notes &amp; Lifecycle Events ({selectedEvents.length})
                     </div>
                     {selectedEvents.length === 0 ? (
-                      <div style={{ fontSize: "11px", color: "var(--nous-ink-muted, #8b9db0)" }}>
+                      <div style={{ fontSize: "11px", color: "var(--nous-ink-muted)" }}>
                         No Hermes usage delta notes recorded yet.
                       </div>
                     ) : (
@@ -914,16 +914,16 @@ export function SkillStudio({
                               alignItems: "baseline",
                               justifyContent: "space-between",
                               gap: 8,
-                              borderBottom: "1px solid rgba(169,198,220,0.06)",
+                              borderBottom: "1px solid var(--border-subtle)",
                               paddingBottom: 3,
                             }}
                           >
                             <span>
-                              <strong style={{ color: "var(--nous-cobalt-ice, #6eddff)" }}>{ev.eventType}</strong>
+                              <strong style={{ color: "var(--nous-cobalt-ice)" }}>{ev.eventType}</strong>
                               {typeof ev.detail.note === "string" ? `: ${ev.detail.note}` : ""}
                               {ev.taskId ? ` (${ev.taskId})` : ""}
                             </span>
-                            <span style={{ color: "var(--nous-ink-faint, #667788)", fontSize: "10px", whiteSpace: "nowrap" }}>
+                            <span style={{ color: "var(--nous-ink-faint)", fontSize: "10px", whiteSpace: "nowrap" }}>
                               {new Date(ev.createdAt).toLocaleString()}
                             </span>
                           </div>

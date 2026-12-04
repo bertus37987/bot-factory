@@ -48,6 +48,7 @@ export interface BridgeConfig {
   agentId: string;
   scope?: BridgeScope;
   engagementId?: string;
+  allowedTools?: string[];
 }
 
 export interface McpToolPropertySchema {
@@ -1217,8 +1218,137 @@ function dedupeTools(...lists: McpToolDef[][]): McpToolDef[] {
   return out;
 }
 
+export const CODING_MCP_TOOLS: McpToolDef[] = [
+  {
+    name: "bf_file_read",
+    description: "Read a code/text file inside project/worktree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        path: { type: "string" },
+        startLine: { type: "number" },
+        endLine: { type: "number" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "bf_file_write",
+    description: "Write or create a code/text file inside project/worktree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        path: { type: "string" },
+        content: { type: "string" },
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "bf_file_edit",
+    description: "Replace exact text in a code/text file.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        path: { type: "string" },
+        oldText: { type: "string" },
+        newText: { type: "string" },
+        replaceAll: { type: "boolean" },
+      },
+      required: ["path", "oldText", "newText"],
+    },
+  },
+  {
+    name: "bf_file_search",
+    description: "Search text or regex across project/worktree files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        query: { type: "string" },
+        isRegex: { type: "boolean" },
+        pathPrefix: { type: "string" },
+        maxResults: { type: "number" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "bf_git_status",
+    description: "Show git branch and working tree status.",
+    inputSchema: {
+      type: "object",
+      properties: { projectId: { type: "string" }, agentId: { type: "string" } },
+    },
+  },
+  {
+    name: "bf_git_diff",
+    description: "Show git diff for project or worktree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        staged: { type: "boolean" },
+        path: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "bf_git_commit",
+    description: "Stage safe paths and commit in project/worktree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        message: { type: "string" },
+        paths: { type: "array", items: { type: "string" } },
+      },
+      required: ["message"],
+    },
+  },
+  {
+    name: "bf_shell_exec",
+    description: "Run safe build/test shell command; risky ops escalate.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        command: { type: "string" },
+        timeoutMs: { type: "number" },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "bf_pm_message",
+    description: "Send direct PM-to-PM handover to another team PM on this project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetEngagementId: { type: "string" },
+        targetPmAgentId: { type: "string" },
+        subject: { type: "string" },
+        message: { type: "string" },
+        triggerTurn: { type: "boolean" },
+      },
+      required: ["message"],
+    },
+  },
+];
+
 export const ALL_MCP_TOOLS: McpToolDef[] = dedupeTools(
   MCP_TOOLS,
+  CODING_MCP_TOOLS,
   PEER_EXTRA_MCP_TOOLS,
   MAIN_MANAGER_MCP_TOOLS,
   TEAM_LEAD_MCP_TOOLS,
@@ -1246,24 +1376,44 @@ const GLOBAL_SHARED_TOOL_NAMES = new Set([
   "bf_bot_memory_write",
 ]);
 
-export function getToolsForScope(scope: string): McpToolDef[] {
+const READONLY_CODING_MCP_NAMES = new Set(["bf_file_read", "bf_file_search", "bf_git_status", "bf_git_diff"]);
+
+export function getToolsForScope(scope: string, allowedTools?: string[]): McpToolDef[] {
+  let scoped: McpToolDef[];
   switch (scope) {
     case "global":
-      return dedupeTools(
+      scoped = dedupeTools(
         MAIN_MANAGER_MCP_TOOLS,
+        CODING_MCP_TOOLS.filter((t) => t.name !== "bf_pm_message"),
         MCP_TOOLS.filter((t) => GLOBAL_SHARED_TOOL_NAMES.has(t.name)),
         PEER_EXTRA_MCP_TOOLS.filter((t) => GLOBAL_SHARED_TOOL_NAMES.has(t.name)),
       );
+      break;
     case "project":
-      return dedupeTools(TEAM_LEAD_MCP_TOOLS, MCP_TOOLS, PEER_EXTRA_MCP_TOOLS);
+      scoped = dedupeTools(TEAM_LEAD_MCP_TOOLS, CODING_MCP_TOOLS, MCP_TOOLS, PEER_EXTRA_MCP_TOOLS);
+      break;
     case "peer":
     case "sidekick":
-      return dedupeTools(MCP_TOOLS, PEER_EXTRA_MCP_TOOLS);
+      scoped = dedupeTools(
+        CODING_MCP_TOOLS.filter((t) => t.name !== "bf_pm_message"),
+        MCP_TOOLS,
+        PEER_EXTRA_MCP_TOOLS,
+      );
+      break;
     case "verifier":
-      return dedupeTools(MCP_TOOLS, PEER_EXTRA_MCP_TOOLS).filter((t) => VERIFIER_MCP_TOOL_NAMES.has(t.name));
+      scoped = dedupeTools(CODING_MCP_TOOLS, MCP_TOOLS, PEER_EXTRA_MCP_TOOLS).filter(
+        (t) => VERIFIER_MCP_TOOL_NAMES.has(t.name) || READONLY_CODING_MCP_NAMES.has(t.name),
+      );
+      break;
     default:
-      return MCP_TOOLS;
+      scoped = dedupeTools(CODING_MCP_TOOLS.filter((t) => t.name !== "bf_pm_message"), MCP_TOOLS);
+      break;
   }
+  if (allowedTools && allowedTools.length > 0) {
+    const allowSet = new Set(allowedTools);
+    return scoped.filter((t) => allowSet.has(t.name));
+  }
+  return scoped;
 }
 
 const ALL_TOOL_NAMES = new Set(ALL_MCP_TOOLS.map((t) => t.name));
@@ -1299,6 +1449,10 @@ export function resolveConfig(argv: string[], env: Record<string, string | undef
   const rawScope = (flags.scope || env.BOT_FACTORY_SCOPE || "").trim();
   const scope = VALID_SCOPES.has(rawScope as BridgeScope) ? (rawScope as BridgeScope) : undefined;
   const engagementId = (flags.engagement || env.BOT_FACTORY_ENGAGEMENT_ID || "").trim() || undefined;
+  const rawAllowed = (flags["allowed-tools"] || env.BOT_FACTORY_ALLOWED_TOOLS || "").trim();
+  const allowedTools = rawAllowed
+    ? rawAllowed.split(",").map((s) => s.trim()).filter(Boolean)
+    : undefined;
   return {
     daemonUrl: flags["daemon-url"] || env.BOT_FACTORY_DAEMON_URL || DEFAULT_DAEMON_URL,
     token: flags.token || env.BOT_FACTORY_TOKEN || "",
@@ -1306,6 +1460,7 @@ export function resolveConfig(argv: string[], env: Record<string, string | undef
     agentId: flags.agent || env.BOT_FACTORY_AGENT_ID || "",
     ...(scope ? { scope } : {}),
     ...(engagementId ? { engagementId } : {}),
+    ...(allowedTools && allowedTools.length > 0 ? { allowedTools } : {}),
   };
 }
 
@@ -1321,7 +1476,7 @@ function textResult(text: string, isError: boolean): {
 export async function handleMcpJsonRpcRequest(
   req: unknown,
   callTool: CallToolFn,
-  opts?: { scope?: string },
+  opts?: { scope?: string; allowedTools?: string[] },
 ): Promise<JsonRpcResponse | null> {
   if (req === null || typeof req !== "object" || Array.isArray(req)) {
     return {
@@ -1343,8 +1498,15 @@ export async function handleMcpJsonRpcRequest(
     return null;
   }
 
-  const activeTools = opts?.scope ? getToolsForScope(opts.scope) : MCP_TOOLS;
-  const allowedCallNames = opts?.scope ? new Set(activeTools.map((t) => t.name)) : ALL_TOOL_NAMES;
+  const baseTools = opts?.scope ? getToolsForScope(opts.scope, opts.allowedTools) : MCP_TOOLS;
+  const activeTools =
+    !opts?.scope && opts?.allowedTools && opts.allowedTools.length > 0
+      ? baseTools.filter((t) => opts.allowedTools?.includes(t.name))
+      : baseTools;
+  const allowedCallNames =
+    opts?.scope || (opts?.allowedTools && opts.allowedTools.length > 0)
+      ? new Set(activeTools.map((t) => t.name))
+      : ALL_TOOL_NAMES;
 
   switch (r.method) {
     case "initialize":
@@ -1425,7 +1587,7 @@ export async function handleMcpJsonRpcRequest(
 
 export function createJsonRpcHandler(
   callTool: CallToolFn,
-  opts?: { scope?: string },
+  opts?: { scope?: string; allowedTools?: string[] },
 ): (req: unknown) => Promise<JsonRpcResponse | null> {
   return (req: unknown) => handleMcpJsonRpcRequest(req, callTool, opts);
 }
@@ -1484,11 +1646,14 @@ export function makeDaemonCallTool(config: BridgeConfig): CallToolFn {
 
 export function startStdioLoop(
   callTool: CallToolFn,
-  opts?: { exitOnEnd?: boolean; scope?: string },
+  opts?: { exitOnEnd?: boolean; scope?: string; allowedTools?: string[] },
 ): void {
   let buffer = "";
   const inFlight = new Set<Promise<void>>();
-  const handleReq = createJsonRpcHandler(callTool, opts?.scope ? { scope: opts.scope } : undefined);
+  const handleReq = createJsonRpcHandler(
+    callTool,
+    opts?.scope || opts?.allowedTools ? { scope: opts.scope, allowedTools: opts.allowedTools } : undefined,
+  );
 
   const lineHandler = (line: string): void => {
     const trimmed = line.trim();
@@ -1582,5 +1747,5 @@ if (import.meta.main) {
   process.stderr.write(
     `mcpBridge: starting — daemon=${config.daemonUrl} scope=${config.scope ?? "default"} project=${config.projectId || "(unset)"} agent=${config.agentId || "(unset)"}${config.engagementId ? ` engagement=${config.engagementId}` : ""}\n`,
   );
-  startStdioLoop(makeDaemonCallTool(config), { exitOnEnd: true, scope: config.scope });
+  startStdioLoop(makeDaemonCallTool(config), { exitOnEnd: true, scope: config.scope, allowedTools: config.allowedTools });
 }

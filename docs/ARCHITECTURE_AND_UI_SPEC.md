@@ -1,5 +1,7 @@
 # Bot-Factory — Architecture & UI Specification
 
+> **SUPERSEDED — legacy UI spec.** Section 3 ("UI Specification") describes the pre-Wave-1 interface (strictly light `#FAFAFA`/`#FFFFFF`, English copy, 44px icon rail, 16px-radius composer card with `#E2E2E2` border, burnt-orange `#D95D22`, right-aligned operator bubbles, Low-Poly Beaver avatars). Do not implement from it. The single source of truth for the implemented design system is [STYLE_CONTRACT.md](./STYLE_CONTRACT.md), matching `apps/web/src/styles/tokens.css` on `feat/vanta-omarchy-unified`, enforced by `npm run check:style` in `apps/web`. Sections 1–2 (architecture & security) are unaffected.
+
 > **Status:** Authoritative design & engineering reference for Bot-Factory (`127.0.0.1` Local-First Control Plane & Light-Mode Studio).
 
 ---

@@ -29,6 +29,7 @@ import type { OrchestrationEngine } from "../orchestration/engine";
 import { DESKTOP_VIEWPORT, MOBILE_VIEWPORT, type StreamInputEvent, validateLoopbackUrl } from "../preview";
 import { TelegramNotifier } from "../remote";
 import { isDisallowedOutboundUrl, isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { sanitizeProviderInstanceForExposure } from "../runtimes/secretGuard";
 import { attachManagedProcess, killProcessTreeSync, processGroupSpawnOptions } from "../runtimes/processTree";
 import { buildSafeSpawnCommand } from "../runtimes/winSpawn";
 import { expectDefined } from "../utils/assertions";
@@ -372,6 +373,7 @@ function isValidSubscriptionTopic(topic: unknown): topic is SubscriptionTopic {
     topic === "global:selfmod" ||
     topic === "chat:meta" ||
     /^project:[A-Za-z0-9_-]{1,80}:(board|previews|debates)$/.test(topic) ||
+    /^team:[A-Za-z0-9_-]{1,80}:chat$/.test(topic) ||
     /^bot:[A-Za-z0-9_-]{1,80}:timeline$/.test(topic)
   );
 }
@@ -388,6 +390,11 @@ export class DaemonServer {
   private readonly topicSubscribers = new Map<SubscriptionTopic, Set<ServerWebSocket<WsClientData>>>();
   private readonly previewWsSubscriptions = new Map<ServerWebSocket<WsClientData>, () => void>();
   private unsubscribeCore: (() => void) | null = null;
+  private statusCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastStatusBroadcastAt = 0;
+  private lastGlobalStatusSeq = 0;
+  private pendingStatusPayload: Record<string, unknown> | null = null;
+  private pendingStatusSeq = 0;
   private readonly webDistDir: string;
   private readonly webPublicDir: string;
   private readonly scrubber: SecretScrubber;
@@ -443,8 +450,57 @@ export class DaemonServer {
     return `${SESSION_COOKIE_NAME}=${signSessionCookie(this.runtimeCfg.sessionToken)}; HttpOnly; SameSite=Strict; Path=/`;
   }
 
+  private flushCoalescedStatusUpdate(): void {
+    if (this.statusCoalesceTimer) {
+      clearTimeout(this.statusCoalesceTimer);
+      this.statusCoalesceTimer = null;
+    }
+    const payload = this.pendingStatusPayload;
+    if (!payload) return;
+    this.pendingStatusPayload = null;
+    const seq =
+      this.pendingStatusSeq > this.lastGlobalStatusSeq
+        ? this.pendingStatusSeq
+        : this.core.nextBroadcastSeqNumber();
+    this.lastGlobalStatusSeq = Math.max(this.lastGlobalStatusSeq, seq);
+    this.lastStatusBroadcastAt = Date.now();
+    this.broadcast("global:status", {
+      kind: "event",
+      topic: "global:status",
+      eventType: "status.updated",
+      data: payload,
+      seq,
+    });
+  }
+
   public start(): { port: number; url: string } {
     this.unsubscribeCore = this.core.onPostCommit((topic, eventType, payload, seq) => {
+      if (topic === "global:status" && eventType === "status.updated") {
+        const now = Date.now();
+        const elapsed = now - this.lastStatusBroadcastAt;
+        const nextObj =
+          payload && typeof payload === "object" ? (payload as Record<string, unknown>) : { value: payload };
+        if (elapsed >= 250 && !this.statusCoalesceTimer) {
+          this.lastStatusBroadcastAt = now;
+          this.lastGlobalStatusSeq = Math.max(this.lastGlobalStatusSeq, seq);
+          this.broadcast(topic, { kind: "event", topic, eventType, data: payload, seq });
+        } else {
+          this.pendingStatusPayload = this.pendingStatusPayload
+            ? { ...this.pendingStatusPayload, ...nextObj }
+            : nextObj;
+          this.pendingStatusSeq = Math.max(this.pendingStatusSeq, seq);
+          if (!this.statusCoalesceTimer) {
+            this.statusCoalesceTimer = setTimeout(() => {
+              this.statusCoalesceTimer = null;
+              this.flushCoalescedStatusUpdate();
+            }, Math.max(10, 250 - elapsed));
+          }
+        }
+        return;
+      }
+      if (topic === "global:status") {
+        this.lastGlobalStatusSeq = Math.max(this.lastGlobalStatusSeq, seq);
+      }
       this.broadcast(topic, { kind: "event", topic, eventType, data: payload, seq });
       if (eventType === "escalation.created" && payload && typeof payload === "object" && this.telegramNotifier.isEnabled()) {
         void this.telegramNotifier.notifyEscalation(payload as EscalationRecord).catch(() => {});
@@ -769,7 +825,7 @@ export class DaemonServer {
           try {
             const raw = await req.json();
             const cmd = RpcCommandSchema.parse(raw);
-            const result = this.engine.executeCommand(cmd);
+            const result = await this.engine.executeCommand(cmd);
             return Response.json({ ok: true, result });
           } catch (err) {
             return Response.json(
@@ -777,6 +833,18 @@ export class DaemonServer {
               { status: 400 },
             );
           }
+        }
+
+        if (url.pathname === "/api/provider-instances" && req.method === "GET") {
+          return Response.json({
+            instances: this.db
+              .listProviderInstances()
+              .map((inst) => sanitizeProviderInstanceForExposure(inst, this.scrubber)),
+          });
+        }
+
+        if (url.pathname === "/api/mcp-servers" && req.method === "GET") {
+          return Response.json({ servers: this.engine.getMcpServerRegistry().listServers() });
         }
 
         if (url.pathname === "/api/config" && req.method === "GET") {
@@ -1063,6 +1131,30 @@ export class DaemonServer {
           }
           const engagements = this.db.listProjectEngagements(projectId);
           return Response.json({ ok: true, projectId, engagements });
+        }
+
+        const teamChatMatch = /^\/api\/projects\/([^/]+)\/engagements\/([^/]+)\/chat$/.exec(url.pathname);
+        if (teamChatMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(expectDefined(teamChatMatch[1]));
+          const engagementId = safeDecodeParam(expectDefined(teamChatMatch[2]));
+          if (!projectId || !engagementId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          const engagement = this.db.getProjectEngagement(engagementId);
+          if (!engagement || engagement.projectId !== projectId) {
+            return Response.json({ ok: false, error: "engagement_not_found" }, { status: 404 });
+          }
+          const rawLimit = Number(url.searchParams.get("limit") ?? 100);
+          const messages = this.db.listTeamChatMessages(projectId, engagementId, Number.isFinite(rawLimit) ? rawLimit : 100);
+          return Response.json({ ok: true, projectId, engagementId, messages });
+        }
+
+        const mergeQueueMatch = /^\/api\/projects\/([^/]+)\/merge-queue$/.exec(url.pathname);
+        if (mergeQueueMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(expectDefined(mergeQueueMatch[1]));
+          if (!projectId) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          if (!this.db.getProject(projectId)) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          return Response.json({ ok: true, projectId, entries: this.engine.getMergeQueue(projectId) });
         }
 
         const projectAuditsMatch = /^\/api\/projects\/([^/]+)\/audits$/.exec(url.pathname);
@@ -1986,6 +2078,7 @@ export class DaemonServer {
     }
 
     if (msg.kind === "ping") {
+      this.flushCoalescedStatusUpdate();
       if (typeof msg.ts === "number" && Number.isFinite(msg.ts)) {
         this.send(ws, { kind: "pong", ts: msg.ts });
       }
@@ -2035,8 +2128,28 @@ export class DaemonServer {
         return;
       }
       try {
-        const result = this.engine.executeCommand(parsed.data);
-        this.send(ws, { kind: "ack", commandId: parsed.data.commandId, ok: true, result });
+        const maybePromise = this.engine.executeCommand(parsed.data);
+        if (
+          maybePromise &&
+          typeof maybePromise === "object" &&
+          "then" in maybePromise &&
+          typeof (maybePromise as Promise<unknown>).then === "function"
+        ) {
+          void (maybePromise as Promise<unknown>)
+            .then((result) => {
+              this.send(ws, { kind: "ack", commandId: parsed.data.commandId, ok: true, result });
+            })
+            .catch((err) => {
+              this.send(ws, {
+                kind: "ack",
+                commandId: parsed.data.commandId,
+                ok: false,
+                error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+              });
+            });
+        } else {
+          this.send(ws, { kind: "ack", commandId: parsed.data.commandId, ok: true, result: maybePromise });
+        }
       } catch (err) {
         this.send(ws, {
           kind: "ack",
@@ -2058,6 +2171,8 @@ export class DaemonServer {
     if (previewMatch) return this.engine.getProjectPreviewsSnapshot(expectDefined(previewMatch[1]));
     const debatesMatch = /^project:([^:]+):debates$/.exec(topic);
     if (debatesMatch) return this.engine.getProjectDebatesSnapshot(expectDefined(debatesMatch[1]));
+    const teamChatMatch = /^team:([^:]+):chat$/.exec(topic);
+    if (teamChatMatch) return this.engine.getTeamChatSnapshot(expectDefined(teamChatMatch[1]));
     const botMatch = /^bot:([^:]+):timeline$/.exec(topic);
     if (botMatch) return this.engine.getBotTimelineSnapshot(expectDefined(botMatch[1]));
     return null;
@@ -2089,6 +2204,11 @@ export class DaemonServer {
   }
 
   public stop(): void {
+    if (this.statusCoalesceTimer) {
+      clearTimeout(this.statusCoalesceTimer);
+      this.statusCoalesceTimer = null;
+    }
+    this.pendingStatusPayload = null;
     this.unsubscribeCore?.();
     for (const unsub of this.previewWsSubscriptions.values()) {
       unsub();

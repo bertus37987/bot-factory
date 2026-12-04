@@ -10,32 +10,21 @@
 
 /* Crisp SaaS Radii Mapping */
 :is(
-  .rail-mode-btn,
-  .rail-util-btn,
-  .rail-needs-you-pin,
-  .rail-collapse-btn,
-  .drawer-close-btn,
-  .drawer-new-btn,
-  .drawer-proj-title,
+  .rail-icon-btn,
+  .rail-bf-badge,
+  .rail-tools-item,
+  .header-icon-btn,
+  .conv-filter-btn,
   .drawer-item,
-  .drawer-thread-item,
-  .subagent-tree-toggle,
-  .subagent-node,
-  .bot-roster-row,
   .btn,
   .field-input,
   .field-textarea,
   .field-select,
   .pc-btn,
-  .pc-autonomy,
-  .pc-model-btn,
-  .pc-model-static,
-  .pc-context-ring,
   .pc-pop-item,
   .pc-pop-slash .pc-pop-item,
   .pc-model-search,
   .pc-model-option,
-  .pc-chip,
   .pc-att-chip,
   .pc-diff-btn,
   .pc-diff-close,
@@ -61,7 +50,7 @@
   .agent-profile-trigger,
   .chat-jump-latest.btn
 ) {
-  border-radius: var(--studio-row-radius, 6px);
+  border-radius: var(--radius-xs);
 }
 
 :is(
@@ -109,7 +98,6 @@
 }
 
 :is(
-  .chat-bubble-human,
   .chat-prose-assistant,
   .bcs-bubble,
   .bcs-bubble.bot,
@@ -119,21 +107,19 @@
 }
 
 :is(.pc-card, .chat-root .pc-card, .bots-center-shell .pc-card) {
-  border-radius: var(--studio-composer-radius, 12px);
+  border-radius: var(--radius-pill);
 }
 
 :is(.rail-badge, .pill, .bf-job-pill, .todo-board-pill, .todo-board-filter-pill) {
-  border-radius: var(--radius-pill, 9999px);
+  border-radius: var(--radius-pill);
 }
 
-:is(.mono-tag, .kbd-chip, .pc-att-thumb, .pc-att-icon, .pc-command-token, .pc-model-runtime, .pc-model-type, .bcs-verify-chip, .bcs-verify-tag, .bcs-task-status) {
+:is(.mono-tag, .kbd-chip, .pc-att-thumb, .pc-att-icon, .pc-command-token, .pc-model-runtime, .bcs-verify-chip, .bcs-verify-tag, .bcs-task-status) {
   border-radius: var(--radius-xs, 4px);
 }
 
 /* Normal-Case Clean Inter Typography (No Uppercase Display Banners / No Serif) */
-.rail-label,
 .drawer-title,
-.drawer-proj-title,
 .section-eyebrow,
 .bots-team-trigger-copy > span,
 .subview-tab,
@@ -174,8 +160,7 @@
 }
 
 /* Active Navigation & Selection — Monochrome Zinc Fill */
-.rail-mode-btn.active,
-.rail-util-btn.active {
+.rail-icon-btn.active {
   background: var(--bg-active);
   color: var(--ink-primary);
   border-color: transparent;
@@ -183,12 +168,9 @@
 }
 
 .drawer-item.active,
-.drawer-thread-item.active,
-.bot-roster-row.active,
-.subagent-node.active,
-.bots-inbox-drawer :is(.bot-roster-row, .subagent-node)[aria-current="true"] {
-  background: var(--bg-active);
-  border-color: transparent;
+.conv-row.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
   box-shadow: none;
   color: var(--ink-primary);
 }
@@ -217,7 +199,7 @@
 
 /* PrecisionComposer Solid Inverted B&W Overrides (supersedes PrecisionComposer.css) */
 :is(:root, [data-theme]) .pc-root .pc-card {
-  border-radius: var(--studio-composer-radius, 12px);
+  border-radius: var(--radius-pill);
   background: var(--bg-elevated);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -232,22 +214,6 @@
 :is(:root, [data-theme]) .pc-root .pc-card:focus-within {
   border-color: var(--border-strong);
   box-shadow: var(--focus-ring), var(--glass-3-shadow);
-}
-
-:is(:root, [data-theme]) .pc-root .pc-card.has-escalations {
-  border-top-color: var(--status-warning-ink);
-  box-shadow:
-    inset 0 2px 0 var(--status-warning-ink),
-    var(--glass-3-shadow);
-}
-
-.pc-root .pc-needs-you-tab {
-  border-color: var(--status-warning-border);
-  background: var(--status-warning-bg);
-  color: var(--status-warning-ink);
-  font-family: var(--font-sans);
-  letter-spacing: 0.01em;
-  text-transform: none;
 }
 
 .pc-root .pc-resize-grip:hover .pc-resize-grip-bar,
@@ -271,27 +237,6 @@
 
 .pc-root .pc-pop-slash .pc-pi-cmd {
   color: var(--ink-primary);
-}
-
-:is(:root, [data-theme]) .pc-root .pc-card .pc-send.pc-send-capsule {
-  border-radius: var(--studio-row-radius, 6px);
-  background: var(--action-primary-bg);
-  border: 1px solid var(--action-primary-bg);
-  color: var(--action-primary-fg);
-  box-shadow: none;
-}
-
-:is(:root, [data-theme]) .pc-root .pc-card .pc-send.pc-send-capsule:hover:not(:disabled) {
-  background: var(--action-primary-hover);
-  border-color: var(--action-primary-hover);
-  box-shadow: none;
-}
-
-:is(:root, [data-theme]) .pc-root .pc-card .pc-send.pc-send-capsule:disabled {
-  background: var(--bg-surface-subtle);
-  border-color: var(--border-hairline);
-  color: var(--ink-faint);
-  box-shadow: none;
 }
 
 .pc-root .pc-model-option.on {
@@ -387,7 +332,7 @@
 
 [data-theme="vanta"] .icon-rail,
 [data-theme="light"] .icon-rail {
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-right-color: var(--border-subtle);
 }
 
@@ -404,12 +349,16 @@
 }
 
 [data-theme="vanta"] .center-header,
+[data-theme="light"] .center-header {
+  background: var(--bg-thread);
+}
+
+/* The thread sits on bg-thread above the sunken rail and conversation list. */
 [data-theme="vanta"] .chat-root,
 [data-theme="vanta"] .bots-center-shell,
-[data-theme="light"] .center-header,
 [data-theme="light"] .chat-root,
 [data-theme="light"] .bots-center-shell {
-  background: var(--bg-canvas);
+  background: var(--bg-thread);
 }
 
 [data-theme="vanta"] .center-header,
@@ -504,33 +453,35 @@
   -webkit-backdrop-filter: none;
 }
 
-/* Chat Turn Polish */
+/* Chat Turn Polish — flat prose, raised human block, no vertical rules */
 [data-theme="vanta"] .chat-root .chat-prose-assistant.role-orchestrator,
 [data-theme="light"] .chat-root .chat-prose-assistant.role-orchestrator {
   background: transparent;
   border: none;
-  border-left: 2px solid var(--border-strong);
+  padding: 0;
   border-radius: 0;
   box-shadow: none;
+  font-size: var(--text-base);
+  line-height: var(--leading-message);
 }
 
-[data-theme="vanta"] .chat-root .chat-bubble-human,
 [data-theme="vanta"] .bots-center-shell .bcs-root .bcs-bubble.human,
-[data-theme="light"] .chat-root .chat-bubble-human,
 [data-theme="light"] .bots-center-shell .bcs-root .bcs-bubble.human {
-  background: var(--studio-outgoing);
+  background: var(--bg-elevated);
   color: var(--ink-primary);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--studio-message-radius, 8px);
-  padding: 8px 14px;
+  border: none;
+  border-radius: var(--radius-lg);
+  padding: 10px 14px;
   box-shadow: none;
+  text-align: left;
 }
 
 [data-theme="vanta"] .bots-center-shell .bcs-root .bcs-bubble.bot,
 [data-theme="light"] .bots-center-shell .bcs-root .bcs-bubble.bot {
   background: transparent;
   border: none;
-  border-left: 2px solid var(--border-strong);
+  padding: 0;
   border-radius: 0;
   box-shadow: none;
+  line-height: var(--leading-message);
 }

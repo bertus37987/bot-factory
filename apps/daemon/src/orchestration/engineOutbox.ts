@@ -1,4 +1,10 @@
-import { newId, type AutonomyLevel, type ElementGroundedEdit, type ReasoningEffort } from "@bot-factory/shared";
+import {
+  newId,
+  type AutonomyLevel,
+  type ElementGroundedEdit,
+  type ExplicitRouteOverride,
+  type ReasoningEffort,
+} from "@bot-factory/shared";
 import type { EngineOperations } from "./engineContext";
 
 export function registerOutboxHandlers(ctx: EngineOperations): void {
@@ -99,8 +105,14 @@ export function registerOutboxHandlers(ctx: EngineOperations): void {
       if (agentId) {
         ctx.activeAgentEffectIds.set(agentId, eff.id);
       }
+      const explicitOverride =
+        eff.payload.explicitOverride &&
+        typeof eff.payload.explicitOverride === "object" &&
+        !Array.isArray(eff.payload.explicitOverride)
+          ? (eff.payload.explicitOverride as ExplicitRouteOverride)
+          : undefined;
       try {
-        await ctx.executePeerTask(projectId, taskId, agentId);
+        await ctx.executePeerTask(projectId, taskId, agentId, explicitOverride ? { explicitOverride } : undefined);
       } finally {
         if (agentId && ctx.activeAgentEffectIds.get(agentId) === eff.id) {
           ctx.activeAgentEffectIds.delete(agentId);
@@ -217,11 +229,18 @@ export function registerOutboxHandlers(ctx: EngineOperations): void {
         "Use your Team Lead tools (`bf_repo_tree`, `bf_repo_read`, `bf_task_create_batch`, `bf_bot_spawn`, `bf_task_dispatch`) to inspect the codebase, create a crisp task DAG, and dispatch ready root tasks with autonomous=true. The autonomous loop will verify completed tasks and wake you when all tasks pass verification or if any task blocks so you can report via `bf_report_to_manager`.",
       ].join("\n");
 
+      const explicitOverride =
+        eff.payload.explicitOverride &&
+        typeof eff.payload.explicitOverride === "object" &&
+        !Array.isArray(eff.payload.explicitOverride)
+          ? (eff.payload.explicitOverride as ExplicitRouteOverride)
+          : undefined;
       const turn = await ctx.runAgentTurn(pmAgentId, goalPrompt, {
         emitTopic: `bot:${pmAgentId}:timeline`,
         namespace: `project:${project.slug}`,
         reasoningEffort,
         autonomyLevel,
+        ...(explicitOverride ? { explicitOverride } : {}),
       });
       if (!turn.ok) {
         ctx.recordTurnFailure({
@@ -363,7 +382,15 @@ export function registerOutboxHandlers(ctx: EngineOperations): void {
       const agent = ctx.db.getAgent(agentId);
       if (!project || !agent || agent.status === "stopped" || agent.status === "paused") return;
 
+      const handoverHopCount =
+        typeof eff.payload.handoverHopCount === "number" && Number.isFinite(eff.payload.handoverHopCount)
+          ? Math.max(0, Math.trunc(eff.payload.handoverHopCount))
+          : null;
       ctx.activeAgentEffectIds.set(agent.id, eff.id);
+      const handoverHopEntry = handoverHopCount !== null ? { hop: handoverHopCount, setAt: Date.now() } : null;
+      if (handoverHopEntry !== null) {
+        ctx.activePmHandoverHops.set(agent.id, handoverHopEntry);
+      }
       try {
         const turn = await ctx.runAgentTurn(agent.id, message, {
           emitTopic: `bot:${agent.id}:timeline`,
@@ -385,6 +412,9 @@ export function registerOutboxHandlers(ctx: EngineOperations): void {
       } finally {
         if (ctx.activeAgentEffectIds.get(agent.id) === eff.id) {
           ctx.activeAgentEffectIds.delete(agent.id);
+        }
+        if (handoverHopEntry !== null && ctx.activePmHandoverHops.get(agent.id) === handoverHopEntry) {
+          ctx.activePmHandoverHops.delete(agent.id);
         }
       }
 
@@ -610,5 +640,22 @@ export function registerOutboxHandlers(ctx: EngineOperations): void {
       await ctx.executeBotEvolution(eff.payload);
     },
     { lane: "work", concurrencyKey: (eff) => `evo:${String(eff.payload.profileId ?? eff.id)}` },
+  );
+
+  ctx.core.registerEffectHandler(
+    "team_chat.turn",
+    async (eff) => {
+      await ctx.executeTeamChatTurn({
+        projectId: String(eff.payload.projectId ?? ""),
+        engagementId: String(eff.payload.engagementId ?? ""),
+        agentId: String(eff.payload.agentId ?? ""),
+        pmAgentId: typeof eff.payload.pmAgentId === "string" ? eff.payload.pmAgentId : null,
+        message: String(eff.payload.message ?? ""),
+        isDirectMention: Boolean(eff.payload.isDirectMention),
+        reasoningEffort: eff.payload.reasoningEffort as ReasoningEffort | undefined,
+        autonomyLevel: eff.payload.autonomyLevel as AutonomyLevel | undefined,
+      });
+    },
+    { lane: "interactive", concurrencyKey: (eff) => `agent:${String(eff.payload.agentId ?? eff.id)}` },
   );
 }

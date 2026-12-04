@@ -2,26 +2,26 @@ import type { AgentRecord, TaskRecord, TaskStatus } from "@bot-factory/shared";
 import type { TodoFilterMode } from "./todoBoardTypes";
 
 export const PRIORITY_LABELS: Record<number, string> = {
-  1: "P1 Critical",
-  2: "P2 High",
+  1: "P1 Kritisch",
+  2: "P2 Hoch",
   3: "P3 Normal",
-  4: "P4 Low",
-  5: "P5 Backlog",
+  4: "P4 Niedrig",
+  5: "P5 Warteschlange",
 };
 
 export const STATUS_META: Record<
   TaskStatus,
   { label: string; tone: "neutral" | "active" | "warning" | "danger" | "success" }
 > = {
-  backlog: { label: "Backlog", tone: "neutral" },
-  ready: { label: "Ready", tone: "neutral" },
-  claimed: { label: "In Progress", tone: "active" },
-  in_review: { label: "In Review", tone: "warning" },
-  awaiting_human: { label: "Awaiting Human", tone: "warning" },
-  blocked: { label: "Blocked", tone: "danger" },
-  completed: { label: "Completed", tone: "success" },
-  verified: { label: "Verified", tone: "success" },
-  merged: { label: "Merged", tone: "success" },
+  backlog: { label: "Warteschlange", tone: "neutral" },
+  ready: { label: "Bereit", tone: "neutral" },
+  claimed: { label: "In Arbeit", tone: "active" },
+  in_review: { label: "In Prüfung", tone: "warning" },
+  awaiting_human: { label: "Wartet auf dich", tone: "warning" },
+  blocked: { label: "Blockiert", tone: "danger" },
+  completed: { label: "Erledigt", tone: "success" },
+  verified: { label: "Geprüft", tone: "success" },
+  merged: { label: "Übernommen", tone: "success" },
 };
 
 export const STATUS_GROUPS: ReadonlyArray<{
@@ -30,34 +30,34 @@ export const STATUS_GROUPS: ReadonlyArray<{
   statuses: ReadonlyArray<TaskStatus>;
   sampleStatus: TaskStatus;
 }> = [
-  { id: "in_progress", label: "In Progress", statuses: ["claimed"], sampleStatus: "claimed" },
+  { id: "in_progress", label: "In Arbeit", statuses: ["claimed"], sampleStatus: "claimed" },
   {
     id: "review",
-    label: "Needs Attention / Review",
+    label: "Prüfung / Blockiert",
     statuses: ["awaiting_human", "in_review", "blocked"],
     sampleStatus: "in_review",
   },
-  { id: "ready", label: "Ready / Backlog", statuses: ["ready", "backlog"], sampleStatus: "ready" },
+  { id: "ready", label: "Bereit / Backlog", statuses: ["ready", "backlog"], sampleStatus: "ready" },
   {
     id: "completed",
-    label: "Completed (Peer Done)",
+    label: "Erledigt (Bot fertig)",
     statuses: ["completed"],
     sampleStatus: "completed",
   },
   {
     id: "verified",
-    label: "Verified (Ready to Merge)",
+    label: "Geprüft (Merge bereit)",
     statuses: ["verified"],
     sampleStatus: "verified",
   },
-  { id: "merged", label: "Merged to Main", statuses: ["merged"], sampleStatus: "merged" },
+  { id: "merged", label: "In Main gemerged", statuses: ["merged"], sampleStatus: "merged" },
 ];
 
 export const FILTER_OPTIONS: ReadonlyArray<{ id: TodoFilterMode; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "active", label: "Active" },
-  { id: "review", label: "Review" },
-  { id: "done", label: "Done" },
+  { id: "all", label: "Alle" },
+  { id: "active", label: "Aktiv" },
+  { id: "review", label: "Prüfung" },
+  { id: "done", label: "Fertig" },
 ];
 
 export function isDoneStatus(status: TaskStatus): boolean {
@@ -94,6 +94,32 @@ export function isDispatchablePeer(agent: AgentRecord): boolean {
     agent.status !== "error" &&
     agent.status !== "working"
   );
+}
+
+export function formatAgentStatusDe(status: string): string {
+  switch (status) {
+    case "working":
+    case "debating":
+    case "active":
+      return "aktiv";
+    case "waiting":
+    case "awaiting_human":
+      return "wartet";
+    case "idle":
+      return "bereit";
+    case "paused":
+      return "pausiert";
+    case "stopped":
+      return "gestoppt";
+    case "error":
+      return "Fehler";
+    case "completed":
+      return "abgeschlossen";
+    case "blocked":
+      return "blockiert";
+    default:
+      return status;
+  }
 }
 
 export function toneClass(tone: "neutral" | "active" | "warning" | "danger" | "success" | "accent"): string {

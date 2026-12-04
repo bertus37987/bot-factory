@@ -1,7 +1,13 @@
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { HubConfig, ImageAttachment } from "@bot-factory/shared";
-import type { SecretScrubber } from "../config";
+import {
+  redactSensitiveToolArgValue,
+  SENSITIVE_TOOL_ARG_KEY_RE,
+  scrubToolCallTitle,
+  type SecretScrubber,
+} from "../config";
 import {
   type AgentRuntime,
   type NormalizedAgentEvent,
@@ -23,6 +29,65 @@ interface ActiveNativeSession {
 
 const MAX_SSE_BUFFER_CHARS = 16 * 1024 * 1024;
 const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+export type OpenAiPromptCacheStrategy =
+  | "openrouter_cache_control"
+  | "openai_prompt_cache_key"
+  | "prefix_only";
+
+export function resolveOpenAiPromptCacheStrategy(
+  baseUrl: string,
+  modelId: string,
+): OpenAiPromptCacheStrategy {
+  let host = "";
+  try {
+    host = new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    host = "";
+  }
+  if ((host === "openrouter.ai" || host.endsWith(".openrouter.ai")) && /claude|anthropic|gemini/i.test(modelId)) {
+    return "openrouter_cache_control";
+  }
+  if (
+    host === "api.openai.com" ||
+    host.endsWith(".openai.com") ||
+    host.endsWith(".openai.azure.com")
+  ) {
+    return "openai_prompt_cache_key";
+  }
+  return "prefix_only";
+}
+
+export function buildPromptCacheKey(
+  modelId: string,
+  frozenSystemPrompt: string,
+  tools?: ToolDefinition[],
+): string {
+  const hash = createHash("sha256");
+  hash.update(modelId);
+  hash.update("\0");
+  hash.update(frozenSystemPrompt);
+  if (tools && tools.length > 0) {
+    hash.update("\0");
+    hash.update(tools.map((t) => t.name).join(","));
+  }
+  return `bf_${hash.digest("hex").slice(0, 24)}`;
+}
+
+export function estimateSerializedPromptTokens(input: {
+  systemPrompt: string;
+  tools?: ToolDefinition[];
+}): { systemChars: number; toolsChars: number; totalChars: number; estimatedTokens: number } {
+  const systemChars = input.systemPrompt.length;
+  const toolsChars = input.tools && input.tools.length > 0 ? JSON.stringify(input.tools).length : 0;
+  const totalChars = systemChars + toolsChars;
+  return {
+    systemChars,
+    toolsChars,
+    totalChars,
+    estimatedTokens: Math.ceil(totalChars / 4),
+  };
+}
 
 function parseRetryAfterMs(res: Response, errText?: string): number | undefined {
   const retryAfterMsHeader = res.headers.get("retry-after-ms");
@@ -721,18 +786,23 @@ export function buildAnthropicMessages(
   return messages;
 }
 
-function formatToolTitle(name: string, args: Record<string, unknown>): string {
+export function formatToolTitle(name: string, args: Record<string, unknown>, scrubber?: SecretScrubber): string {
+  const safeName = scrubToolCallTitle(name, scrubber);
   const keys = Object.keys(args);
-  if (keys.length === 0) return `${name}()`;
+  if (keys.length === 0) return `${safeName}()`;
   const preview = keys
     .slice(0, 2)
     .map((k) => {
-      const v = args[k];
+      if (SENSITIVE_TOOL_ARG_KEY_RE.test(k)) {
+        return `${k}=[REDACTED]`;
+      }
+      const v = redactSensitiveToolArgValue(args[k]);
       const raw = typeof v === "string" ? v : JSON.stringify(v);
-      return `${k}=${raw && raw.length > 32 ? `${raw.slice(0, 32)}…` : raw}`;
+      const scrubbed = typeof raw === "string" ? scrubToolCallTitle(raw, scrubber) : String(raw);
+      return `${k}=${scrubbed.length > 32 ? `${scrubbed.slice(0, 32)}…` : scrubbed}`;
     })
     .join(", ");
-  return `${name}(${preview})`;
+  return scrubToolCallTitle(`${safeName}(${preview})`, scrubber);
 }
 
 async function* parseSseStream(
@@ -878,7 +948,10 @@ export class NativeHttpRuntime implements AgentRuntime {
     private config: HubConfig,
     private secrets: Record<string, string>,
     private readonly scrubber: SecretScrubber,
-    private readonly opts?: { requestTimeoutMs?: number },
+    private readonly opts?: {
+      requestTimeoutMs?: number;
+      forceOpenAiPromptCacheStrategy?: OpenAiPromptCacheStrategy;
+    },
   ) {}
 
   public setConfig(newConfig: HubConfig): void {
@@ -1112,7 +1185,7 @@ export class NativeHttpRuntime implements AgentRuntime {
       yield {
         type: "tool_call",
         toolCallId: call.id,
-        title: formatToolTitle(call.name, call.args),
+        title: formatToolTitle(call.name, call.args, this.scrubber),
         status: "in_progress",
       };
 
@@ -1138,7 +1211,7 @@ export class NativeHttpRuntime implements AgentRuntime {
       yield {
         type: "tool_call",
         toolCallId: call.id,
-        title: call.name,
+        title: scrubToolCallTitle(call.name, this.scrubber),
         status: isError ? "failed" : "completed",
         output,
         exitCode: isError ? 1 : 0,
@@ -1184,6 +1257,13 @@ export class NativeHttpRuntime implements AgentRuntime {
           }))
         : undefined;
 
+    const cacheStrategy =
+      this.opts?.forceOpenAiPromptCacheStrategy ?? resolveOpenAiPromptCacheStrategy(baseUrl, modelId);
+    const promptCacheKey =
+      cacheStrategy === "openai_prompt_cache_key"
+        ? buildPromptCacheKey(modelId, frozenSystemPrompt, tools)
+        : null;
+
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     const url = `${baseUrl.replace(/\/$/, "")}/chat/completions`;
@@ -1193,6 +1273,8 @@ export class NativeHttpRuntime implements AgentRuntime {
     let includeStreamOptions = true;
     let includeReasoningEffort = Boolean(reasoningEffort);
     let includeToolChoiceNone = true;
+    let includePromptCacheControl = cacheStrategy === "openrouter_cache_control";
+    let includePromptCacheKey = cacheStrategy === "openai_prompt_cache_key";
     let accumulatedAllText = "";
     let forceFinalNoTools = false;
     let loopBreakerSummary: string | null = null;
@@ -1210,12 +1292,31 @@ export class NativeHttpRuntime implements AgentRuntime {
         let res: Response | null = null;
 
         for (let attempt = 0; attempt < 4; attempt++) {
+          const requestMessages =
+            includePromptCacheControl && messages.length > 0 && messages[0]?.role === "system"
+              ? [
+                  {
+                    role: "system",
+                    content: [
+                      {
+                        type: "text",
+                        text: frozenSystemPrompt,
+                        cache_control: { type: "ephemeral" },
+                      },
+                    ],
+                  },
+                  ...messages.slice(1),
+                ]
+              : messages;
           const body: Record<string, unknown> = {
             model: modelId,
-            messages,
+            messages: requestMessages,
             temperature: 0.3,
             stream: true,
           };
+          if (includePromptCacheKey && promptCacheKey) {
+            body.prompt_cache_key = promptCacheKey;
+          }
           if (includeStreamOptions) {
             body.stream_options = { include_usage: true };
           }
@@ -1262,6 +1363,14 @@ export class NativeHttpRuntime implements AgentRuntime {
           }
           if ((res.status === 400 || res.status === 422) && attempt < 3) {
             let retried = false;
+            if (includePromptCacheKey && /prompt_cache_key|extra_forbidden|unrecognized|unknown/i.test(errText)) {
+              includePromptCacheKey = false;
+              retried = true;
+            }
+            if (includePromptCacheControl && /cache_control|ephemeral|content|system/i.test(errText)) {
+              includePromptCacheControl = false;
+              retried = true;
+            }
             if (includeReasoningEffort && /reasoning_effort|extra_forbidden|unrecognized|unknown/i.test(errText)) {
               includeReasoningEffort = false;
               retried = true;
@@ -2260,12 +2369,13 @@ export class NativeHttpRuntime implements AgentRuntime {
     };
 
     const callId = `tc_${crypto.randomUUID().slice(0, 8)}`;
+    const safeOfflineTitle = scrubToolCallTitle(`list_files(${spec.cwd})`, this.scrubber);
     yield {
       type: "tool_call",
       toolCallId: callId,
-      title: `list_files(${spec.cwd})`,
+      title: safeOfflineTitle,
       status: "in_progress",
-      filePath: spec.cwd,
+      filePath: this.scrubber.scrub(spec.cwd),
     };
 
     if (signal.aborted) return;
@@ -2273,10 +2383,10 @@ export class NativeHttpRuntime implements AgentRuntime {
     yield {
       type: "tool_call",
       toolCallId: callId,
-      title: `list_files(${spec.cwd})`,
+      title: safeOfflineTitle,
       status: "completed",
-      filePath: spec.cwd,
-      output: files.join(", ") || "(empty)",
+      filePath: this.scrubber.scrub(spec.cwd),
+      output: this.scrubber.scrub(files.join(", ") || "(empty)"),
       exitCode: 0,
     };
 

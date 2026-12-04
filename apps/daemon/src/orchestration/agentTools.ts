@@ -29,12 +29,16 @@ import {
 import type { SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
+import type { EscalationService } from "../escalations/escalationService";
 import { computeWorkspaceGitDiff, readSafeRepoFile } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { resolveSafeProjectFile } from "../rpc/server";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { ToolCallExecutor, ToolDefinition } from "../runtimes/types";
 import type { AutonomyLoop } from "./autonomyLoop";
+import { ensureBfSkillFrontmatter, scanSkillContent } from "../skills/skillScanner";
+import type { McpServerRegistry } from "../mcp/mcpServerRegistry";
+import { CODING_TOOL_DEFS, executeCodingTool } from "./codingTools";
 import { expectDefined } from "../utils/assertions";
 
 const SAFE_TREE_SKIP_DIRS = new Set([
@@ -160,12 +164,62 @@ export function listRepoTreeSafe(
   return { root: absRoot, entries, truncated };
 }
 
+/**
+ * Resolves the Project Manager (Team Lead) for a project, honoring an explicit
+ * engagementId when supplied. Never falls back to another team's PM when an
+ * explicit engagementId was requested.
+ */
+export function resolveProjectPm(
+  db: StateDatabase,
+  projectId: string,
+  engagementId?: string | null,
+): AgentRecord | null {
+  const cleanEngId = typeof engagementId === "string" && engagementId.trim() ? engagementId.trim() : null;
+  const projectAgents = db.listAgents(projectId);
+  if (cleanEngId) {
+    const engagement = db.getProjectEngagement(cleanEngId);
+    if (!engagement) {
+      throw new Error(`engagement_not_found:${cleanEngId}`);
+    }
+    if (engagement.projectId !== projectId) {
+      throw new Error("engagement_project_mismatch");
+    }
+    if (engagement.leadAgentId) {
+      const lead = db.getAgent(engagement.leadAgentId);
+      if (lead && lead.projectId === projectId && lead.status !== "stopped") {
+        return lead;
+      }
+    }
+    const exactActive = projectAgents.find(
+      (a) => a.scope === "project" && a.engagementId === cleanEngId && a.status !== "stopped",
+    );
+    if (exactActive) return exactActive;
+    const exactAny = projectAgents.find((a) => a.scope === "project" && a.engagementId === cleanEngId);
+    return exactAny ?? null;
+  }
+
+  const primaryEng = db.listProjectEngagements(projectId).find((e) => e.role === "primary" && e.status === "active");
+  if (primaryEng?.leadAgentId) {
+    const lead = db.getAgent(primaryEng.leadAgentId);
+    if (lead && lead.projectId === projectId && lead.status !== "stopped") {
+      return lead;
+    }
+  }
+  return (
+    projectAgents.find((a) => a.scope === "project" && a.status !== "stopped") ??
+    projectAgents.find((a) => a.scope === "project") ??
+    null
+  );
+}
+
 export interface MainManagerToolContext {
   db: StateDatabase;
   core: CommandCore;
   memory: LocalSuperHermesMemory;
   scrubber: SecretScrubber;
   autonomyLoop: AutonomyLoop;
+  escalationService?: EscalationService;
+  mcpServerRegistry?: McpServerRegistry;
   metaAgentId: string;
   executeCommand: (cmd: RpcCommand) => unknown;
   getQuietStatusProjection: () => QuietStatusProjection;
@@ -179,6 +233,7 @@ export interface TeamLeadToolContext {
   memory: LocalSuperHermesMemory;
   scrubber: SecretScrubber;
   autonomyLoop: AutonomyLoop;
+  escalationService?: EscalationService;
   pmAgent: AgentRecord;
   project: ProjectRecord;
   metaAgentId: string;
@@ -190,72 +245,69 @@ export interface TeamLeadToolContext {
 export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   {
     name: "bf_projects_list",
-    description: "List all managed Bot-Factory projects with status, paths, and verification checks.",
+    description: "List managed projects.",
     parametersJsonSchema: { type: "object", properties: {} },
   },
   {
     name: "bf_project_create",
-    description: "Provision a new Bot-Factory project workspace, git repository, and Engineering Team Lead.",
+    description: "Create project.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        name: { type: "string", description: "Project display name." },
-        slug: { type: "string", description: "Optional short slug." },
-        externalRepoPath: { type: "string", description: "Optional existing local Git repo path to manage." },
-        seedDemoArtifacts: { type: "boolean", description: "Whether to seed starter preview artifacts (default true)." },
+        name: { type: "string" },
+        slug: { type: "string" },
+        externalRepoPath: { type: "string" },
+        seedDemoArtifacts: { type: "boolean" },
       },
       required: ["name"],
     },
   },
   {
     name: "bf_team_delegate",
-    description: "Delegate a high-level engineering goal to a project's Engineering Team Lead with autonomous tracking.",
+    description: "Delegate goal to team PM.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
-        goal: { type: "string", description: "Clear goal description and acceptance criteria." },
+        projectId: { type: "string" },
+        engagementId: { type: "string" },
+        goal: { type: "string" },
         autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
         reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
+        explicitOverride: { type: "object" },
       },
       required: ["projectId", "goal"],
     },
   },
   {
     name: "bf_team_status",
-    description: "Get live status of Team Lead, peer bots, subagents, tasks/DAG, goals, verifications, debates, and inbox notices.",
+    description: "Get live teams/tasks status.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Optional project ID or slug filter." },
+        projectId: { type: "string" },
+        engagementId: { type: "string" },
       },
     },
   },
   {
     name: "bf_config_get",
-    description:
-      "Read scrubbed Bot-Factory runtime configuration (providers, models, routing defaults, hub host/port, memory and autonomy guardrails).",
+    description: "Read hub config.",
     parametersJsonSchema: { type: "object", properties: {} },
   },
   {
     name: "bf_config_update",
-    description:
-      "Hot-reload hub configuration (providers, routing defaults, memory, guardrails) and/or set a per-project routing override.",
+    description: "Update hub config or routing.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        patch: {
-          type: "object",
-          description: "Optional partial HubConfig JSON patch object to merge and hot-reload.",
-        },
+        patch: { type: "object" },
         projectRoutingOverride: {
           type: "object",
-          description: "Optional per-project intent routing override.",
           properties: {
-            projectId: { type: "string", description: "Project ID or slug." },
-            intent: { type: "string", description: "Routing intent name (e.g. coding_parallel, project_manager)." },
-            provider: { type: "string", description: "Configured provider ID." },
-            model: { type: "string", description: "Configured model key or ID." },
+            projectId: { type: "string" },
+            intent: { type: "string" },
+            provider: { type: "string" },
+            model: { type: "string" },
           },
           required: ["projectId", "intent", "provider", "model"],
         },
@@ -264,65 +316,61 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_spawn",
-    description: "Spawn a new project, peer, sidekick, or verifier bot inside a project.",
+    description: "Spawn project bot.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
-        name: { type: "string", description: "Bot display name." },
-        scope: {
-          type: "string",
-          enum: ["project", "peer", "sidekick", "verifier"],
-          description: "Agent scope (default 'peer').",
-        },
-        provider: { type: "string", description: "Optional provider ID." },
-        model: { type: "string", description: "Optional model key or ID." },
+        projectId: { type: "string" },
+        name: { type: "string" },
+        scope: { type: "string", enum: ["project", "peer", "sidekick", "verifier"] },
+        provider: { type: "string" },
+        model: { type: "string" },
         autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
         reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
-        taskId: { type: "string", description: "Optional initial task ID hint for worktree naming." },
-        parentAgentId: { type: "string", description: "Optional parent bot ID or name (for sidekicks)." },
+        taskId: { type: "string" },
+        parentAgentId: { type: "string" },
+        engagementId: { type: "string" },
       },
       required: ["projectId", "name"],
     },
   },
   {
     name: "bf_bot_update_model",
-    description: "Switch an existing bot (or the Meta-Orchestrator) to a configured provider and model.",
+    description: "Switch bot provider/model.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        agentId: { type: "string", description: "Target agent ID or name." },
-        projectId: { type: "string", description: "Optional project ID or slug when identifying a bot by name." },
-        provider: { type: "string", description: "Configured provider ID." },
-        model: { type: "string", description: "Configured model key or ID." },
+        agentId: { type: "string" },
+        projectId: { type: "string" },
+        provider: { type: "string" },
+        model: { type: "string" },
       },
       required: ["agentId", "provider", "model"],
     },
   },
   {
     name: "bf_bot_message",
-    description: "Send a direct orchestrator message into a target project bot's timeline and trigger its turn.",
+    description: "Message a bot.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
-        agentId: { type: "string", description: "Target bot ID or name." },
-        message: { type: "string", description: "Message content to deliver to the bot." },
+        projectId: { type: "string" },
+        agentId: { type: "string" },
+        message: { type: "string" },
       },
       required: ["projectId", "agentId", "message"],
     },
   },
   {
     name: "bf_task_list",
-    description: "List all tasks in a project (by ID or slug) with assigned bot names and DAG dependencies.",
+    description: "List tasks.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
+        projectId: { type: "string" },
         status: {
           type: "string",
           enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"],
-          description: "Optional status filter.",
         },
       },
       required: ["projectId"],
@@ -330,184 +378,175 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_task_create",
-    description: "Create a task on a project's board with optional priority and DAG dependencies.",
+    description: "Create task.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
-        title: { type: "string", description: "Short task title." },
-        specMd: { type: "string", description: "Detailed markdown specification." },
-        priority: { type: "number", description: "Priority 1 (highest) to 5 (default 3)." },
-        dependsOn: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional existing task IDs that must verify/merge before dispatch.",
-        },
+        projectId: { type: "string" },
+        title: { type: "string" },
+        specMd: { type: "string" },
+        priority: { type: "number" },
+        dependsOn: { type: "array", items: { type: "string" } },
+        engagementId: { type: "string" },
       },
       required: ["projectId", "title"],
     },
   },
   {
     name: "bf_task_update",
-    description: "Update a task's status, specification, priority, or assigned bot on the project board.",
+    description: "Update task.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        taskId: { type: "string", description: "Target task ID." },
-        projectId: { type: "string", description: "Optional project ID or slug guard." },
+        taskId: { type: "string" },
+        projectId: { type: "string" },
         status: {
           type: "string",
           enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"],
         },
         specMd: { type: "string" },
         priority: { type: "number" },
-        assignedAgentId: {
-          type: ["string", "null"],
-          description: "Optional bot ID/name to assign, or null/empty to unassign.",
-        },
+        assignedAgentId: { type: ["string", "null"] },
       },
       required: ["taskId"],
     },
   },
   {
     name: "bf_task_dispatch",
-    description: "Dispatch a ready task (with met dependencies) to an idle or auto-spawned bot.",
+    description: "Dispatch ready task.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
-        taskId: { type: "string", description: "Task ID to dispatch." },
-        agentId: { type: "string", description: "Optional target bot ID or name." },
-        autonomous: { type: "boolean", description: "Whether to enroll task in autonomous verification/retry." },
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+        agentId: { type: "string" },
+        autonomous: { type: "boolean" },
       },
       required: ["projectId", "taskId"],
     },
   },
   {
     name: "bf_memory_search",
-    description: "Search global or project hybrid memory (vector + FTS5 + graph).",
+    description: "Search memory.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Search query text." },
-        scope: { type: "string", description: "'global' (default), 'project', or 'project:<slug>'." },
-        projectId: { type: "string", description: "Project ID/slug when scope is 'project'." },
-        limit: { type: "number", description: "Max facts to return (default 8)." },
+        query: { type: "string" },
+        scope: { type: "string" },
+        projectId: { type: "string" },
+        limit: { type: "number" },
       },
       required: ["query"],
     },
   },
   {
     name: "bf_memory_remember",
-    description: "Persist a durable fact, preference, decision, or episode into live memory.",
+    description: "Store memory fact.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        factText: { type: "string", description: "Fact text to store." },
+        factText: { type: "string" },
         kind: { type: "string", enum: ["fact", "preference", "decision", "episode"] },
-        entity: { type: "string", description: "Optional entity tag (default 'general')." },
-        isStatic: { type: "boolean", description: "Whether to include in Always-On static profile." },
-        scope: { type: "string", description: "'global' (default), 'project', or 'project:<slug>'." },
-        projectId: { type: "string", description: "Project ID/slug when scope is 'project'." },
+        entity: { type: "string" },
+        isStatic: { type: "boolean" },
+        scope: { type: "string" },
+        projectId: { type: "string" },
       },
       required: ["factText", "kind"],
     },
   },
   {
     name: "bf_memory_update_l1",
-    description: "Update an L1 curated memory markdown file ('user', 'global', or 'project').",
+    description: "Update L1 memory file.",
     parametersJsonSchema: {
       type: "object",
       properties: {
         target: { type: "string", enum: ["user", "global", "project"] },
-        projectId: { type: "string", description: "Required when target is 'project'." },
-        content: { type: "string", description: "Full replacement markdown within L1 char budget." },
+        projectId: { type: "string" },
+        content: { type: "string" },
       },
       required: ["target", "content"],
     },
   },
   {
     name: "bf_memory_forget",
-    description: "Mark a memory fact as forgotten with an audit reason.",
+    description: "Forget memory fact.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        factId: { type: "string", description: "Memory fact ID." },
-        reason: { type: "string", description: "Reason for forgetting." },
+        factId: { type: "string" },
+        reason: { type: "string" },
       },
       required: ["factId", "reason"],
     },
   },
   {
     name: "bf_repo_tree",
-    description:
-      "List a project repository file tree (strictly read-only, sensitive files redacted/excluded). Omit projectId only if there is a single project.",
+    description: "List repo tree.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
-        maxDepth: { type: "number", description: "Maximum directory depth (1-10, default 4)." },
+        projectId: { type: "string" },
+        maxDepth: { type: "number" },
       },
     },
   },
   {
     name: "bf_repo_read",
-    description:
-      "Read a file inside a project repository (strictly read-only with optional 1-based line range). Sensitive files are blocked.",
+    description: "Read repo file.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
-        path: { type: "string", description: "Relative POSIX path inside the repository." },
-        startLine: { type: "number", description: "Optional 1-indexed start line." },
-        endLine: { type: "number", description: "Optional 1-indexed end line (inclusive)." },
+        projectId: { type: "string" },
+        path: { type: "string" },
+        startLine: { type: "number" },
+        endLine: { type: "number" },
       },
       required: ["path"],
     },
   },
   {
     name: "bf_repo_diff",
-    description: "Inspect git diff for a project repository or a specific bot worktree (strictly read-only).",
+    description: "Inspect git diff.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
-        agentId: { type: "string", description: "Optional peer bot ID to inspect its isolated worktree diff." },
+        projectId: { type: "string" },
+        agentId: { type: "string" },
       },
     },
   },
   {
     name: "bf_artifact_write",
-    description:
-      "Write a UTF-8 artifact (.md, .txt, .json, .svg) strictly inside plans/, artifacts/, or handoffs/ of a project.",
+    description: "Write project artifact.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Target project ID (optional when only one project exists)." },
-        path: { type: "string", description: "Relative path under plans/, artifacts/, or handoffs/ (e.g. plans/spec.md)." },
-        content: { type: "string", description: "UTF-8 file content (max 2 MiB)." },
+        projectId: { type: "string" },
+        path: { type: "string" },
+        content: { type: "string" },
       },
       required: ["path", "content"],
     },
   },
   {
     name: "bf_schedule_create",
-    description: "Create a scheduled recurring cron or one-shot mission trigger for a project.",
+    description: "Create schedule.",
     parametersJsonSchema: {
       type: "object",
       properties: {
         projectId: { type: "string" },
         name: { type: "string" },
         kind: { type: "string", enum: ["cron", "once"] },
-        cronExpr: { type: "string", description: "5-field cron expression (required when kind is cron)." },
-        runAt: { type: "number", description: "Epoch milliseconds for once schedules." },
-        timezone: { type: "string", description: "IANA timezone, e.g. UTC." },
+        cronExpr: { type: "string" },
+        runAt: { type: "number" },
+        timezone: { type: "string" },
         misfirePolicy: { type: "string", enum: ["skip", "run_once_latest", "catch_up_bounded"] },
         overlapPolicy: { type: "string", enum: ["skip_if_running", "queue", "cancel_prev"] },
         maxCatchUpRuns: { type: "number" },
         crewId: { type: "string" },
         blueprintId: { type: "string" },
-        promptTemplate: { type: "string", description: "Prompt template dispatched on schedule fire." },
+        promptTemplate: { type: "string" },
         budgetUsd: { type: "number" },
       },
       required: ["projectId", "name", "kind", "promptTemplate"],
@@ -515,7 +554,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_schedule_list",
-    description: "List scheduled missions (optionally filtered by projectId).",
+    description: "List schedules.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -525,12 +564,12 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_schedule_pause",
-    description: "Pause or resume a schedule.",
+    description: "Pause/resume schedule.",
     parametersJsonSchema: {
       type: "object",
       properties: {
         scheduleId: { type: "string" },
-        paused: { type: "boolean", description: "True to pause (default), false to resume." },
+        paused: { type: "boolean" },
       },
       required: ["scheduleId"],
     },
@@ -548,8 +587,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_quick_run",
-    description:
-      "Dispatch a single-bot Quick Lane mission in an isolated worktree with budget cap, blast-radius guard, and blind verification.",
+    description: "Run Quick Lane mission.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -567,8 +605,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_blueprint_spawn",
-    description:
-      "Spawn a 4-tier Crew/Blueprint mission with DAG validation, Team PM authority, worktree isolation, budget cap, and failure policy.",
+    description: "Spawn Crew DAG mission.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -605,21 +642,21 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_profile_create",
-    description: "Create a persistent BotProfile with role, purpose, optional tool allowlist, and bound skills.",
+    description: "Create BotProfile.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        name: { type: "string", description: "Profile display name." },
-        role: { type: "string", description: "Bot specialty role." },
+        name: { type: "string" },
+        role: { type: "string" },
         description: { type: "string" },
-        purpose: { type: "string", description: "Long-term mission/purpose for this bot profile." },
+        purpose: { type: "string" },
         scope: { type: "string", enum: ["global", "project", "peer", "sidekick", "verifier"] },
         defaultProvider: { type: "string" },
         defaultModel: { type: "string" },
         autonomyLevel: { type: "string", enum: ["spec", "low", "medium", "high"] },
         reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max"] },
         systemPromptSuffix: { type: "string" },
-        allowedTools: { type: "array", items: { type: "string" }, description: "Optional opt-in MCP tool allowlist (omit for unrestricted)." },
+        allowedTools: { type: "array", items: { type: "string" } },
         boundSkillIds: { type: "array", items: { type: "string" } },
         sealOrder: { type: "string", enum: ["nous", "octal", "round", "draft"] },
         sealSvgPath: { type: "string" },
@@ -629,12 +666,12 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_profile_list",
-    description: "List all reusable BotProfiles with performance stats and bound skills. Read-only.",
+    description: "List reusable BotProfiles.",
     parametersJsonSchema: { type: "object", properties: {} },
   },
   {
     name: "bf_profile_update",
-    description: "Update an existing BotProfile's role, purpose, prompt suffix, model defaults, allowedTools, or bound skills.",
+    description: "Update BotProfile.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -659,7 +696,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_crew_create",
-    description: "Create a reusable Crew template composed of BotProfile members and an optional lead profile.",
+    description: "Create Crew template.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -687,7 +724,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_crew_list",
-    description: "List reusable Crew templates (optionally filtered by projectId). Read-only.",
+    description: "List Crew templates.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -697,7 +734,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_crew_update",
-    description: "Update an existing Crew template's members, lead profile, or policies.",
+    description: "Update a Crew template.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -726,11 +763,11 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_team_assign",
-    description: "Assign a Crew (or ad-hoc team) as a fresh-context Engagement on a project (primary, reviewer, or parallel).",
+    description: "Assign team engagement.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
+        projectId: { type: "string" },
         engagementId: { type: "string" },
         crewId: { type: ["string", "null"] },
         name: { type: "string" },
@@ -744,7 +781,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_team_list",
-    description: "List project team engagements (optionally filtered by projectId). Read-only.",
+    description: "List project team engagements.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -754,11 +791,11 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_team_cross_check",
-    description: "Trigger a blind cross-team audit comparing a builder engagement's artifacts/diff via an independent reviewer team.",
+    description: "Run blind cross-team audit.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string", description: "Project ID or slug." },
+        projectId: { type: "string" },
         builderEngagementId: { type: "string" },
         reviewerEngagementId: { type: "string" },
         scopeSummary: { type: "string" },
@@ -768,11 +805,11 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_feedback",
-    description: "Record structured feedback on a BotProfile (and optionally trigger safe BotEvolution).",
+    description: "Record bot feedback.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        profileId: { type: "string", description: "Target BotProfile ID (optional if agentId resolves to one)." },
+        profileId: { type: "string" },
         agentId: { type: "string" },
         projectId: { type: "string" },
         engagementId: { type: "string" },
@@ -786,15 +823,73 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_new_context",
-    description: "Reset a bot's live context window (fresh session generation) while preserving its BOT_MEMORY.md and skills.",
+    description: "Reset bot context.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        agentId: { type: "string", description: "Target bot ID or name." },
+        agentId: { type: "string" },
         preserveSummary: { type: "boolean" },
         reason: { type: "string" },
       },
       required: ["agentId"],
+    },
+  },
+  ...CODING_TOOL_DEFS,
+  {
+    name: "bf_skill_draft",
+    description: "Stage skill draft.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        slug: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        contentMd: { type: "string" },
+        profileId: { type: "string" },
+      },
+      required: ["slug", "contentMd"],
+    },
+  },
+  {
+    name: "bf_skill_scan",
+    description: "Scan skill safety.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: { contentMd: { type: "string" }, slug: { type: "string" } },
+      required: ["contentMd"],
+    },
+  },
+  {
+    name: "bf_selfmod_propose",
+    description: "Stage self-mod proposal.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["config", "prompt", "plugin", "skill"] },
+        targetId: { type: "string" },
+        title: { type: "string" },
+        rationale: { type: "string" },
+        content: { type: "string" },
+      },
+      required: ["kind", "targetId", "title", "content"],
+    },
+  },
+  {
+    name: "bf_mcp_list",
+    description: "List MCP servers.",
+    parametersJsonSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "bf_mcp_bind",
+    description: "Bind MCP server to bot.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        profileId: { type: "string" },
+        serverId: { type: "string" },
+        bound: { type: "boolean" },
+      },
+      required: ["profileId", "serverId", "bound"],
     },
   },
 ];
@@ -802,40 +897,40 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
 export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   {
     name: "bf_repo_tree",
-    description: "List the project repository file tree (strictly read-only, sensitive files redacted/excluded).",
+    description: "List project repo file tree (read-only).",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        maxDepth: { type: "number", description: "Maximum directory depth (1-10, default 4)." },
+        maxDepth: { type: "number" },
       },
     },
   },
   {
     name: "bf_repo_read",
-    description: "Read a file inside the project repository (strictly read-only with optional 1-based line range).",
+    description: "Read a repo file with optional 1-based startLine/endLine (read-only).",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Relative POSIX path inside the repository." },
-        startLine: { type: "number", description: "Optional 1-indexed start line." },
-        endLine: { type: "number", description: "Optional 1-indexed end line (inclusive)." },
+        path: { type: "string" },
+        startLine: { type: "number" },
+        endLine: { type: "number" },
       },
       required: ["path"],
     },
   },
   {
     name: "bf_repo_diff",
-    description: "Inspect git diff for the project repository or a specific bot worktree.",
+    description: "Inspect git diff for project or bot worktree.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        agentId: { type: "string", description: "Optional peer bot ID to inspect its isolated worktree diff." },
+        agentId: { type: "string" },
       },
     },
   },
   {
     name: "bf_task_create_batch",
-    description: "Create a DAG batch of tasks with mapped dependency keys in one atomic operation.",
+    description: "Create a DAG batch of tasks atomically.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -844,15 +939,11 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
           items: {
             type: "object",
             properties: {
-              key: { type: "string", description: "Batch-local unique task key for dependency mapping." },
-              title: { type: "string", description: "Short task title." },
-              specMd: { type: "string", description: "Detailed markdown specification." },
-              priority: { type: "number", description: "Priority 1 (highest) to 5 (default 3)." },
-              dependsOnKeys: {
-                type: "array",
-                items: { type: "string" },
-                description: "Keys from this batch (or existing task IDs) that must verify before dispatch.",
-              },
+              key: { type: "string" },
+              title: { type: "string" },
+              specMd: { type: "string" },
+              priority: { type: "number" },
+              dependsOnKeys: { type: "array", items: { type: "string" } },
             },
             required: ["key", "title", "specMd"],
           },
@@ -863,7 +954,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_task_update",
-    description: "Update a task's status, specification, or priority in this project.",
+    description: "Update a task's status, spec, or priority.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -877,7 +968,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_spawn",
-    description: "Spawn a new peer coding bot with its own isolated Git worktree in this project.",
+    description: "Spawn a peer bot with an isolated Git worktree.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -892,7 +983,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_task_dispatch",
-    description: "Dispatch a ready task (with all dependencies verified/merged) to an idle peer bot.",
+    description: "Dispatch a ready task to an idle peer bot.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -905,7 +996,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_message",
-    description: "Send guidance or follow-up instructions to a peer bot in this project.",
+    description: "Send guidance to a peer bot in this project.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -917,7 +1008,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_task_verify_trigger",
-    description: "Trigger independent cross-family verification for a task.",
+    description: "Trigger cross-family verification for a task.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -929,7 +1020,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_debate_resolve",
-    description: "Resolve an open or escalated peer debate with a binding decision.",
+    description: "Resolve an open peer debate with a binding decision.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -941,7 +1032,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_report_to_manager",
-    description: "Report milestone, completion, or blocker status back to the Main Managing Agent.",
+    description: "Report milestone, completion, or blocker to Main Agent.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -955,7 +1046,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_task_triage_request",
-    description: "Approve or reject a peer-requested backlog task (optionally assigning it to a bot).",
+    description: "Approve or reject a peer-requested backlog task.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -969,7 +1060,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_spawn_from_profile",
-    description: "Spawn a bot in this project bound to a reusable BotProfile (inheriting BOT_MEMORY.md, skills, and tool policy).",
+    description: "Spawn a bot bound to a BotProfile.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -988,11 +1079,11 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_feedback",
-    description: "Record Project Manager feedback on a BotProfile (and optionally trigger safe BotEvolution).",
+    description: "Record PM feedback on a BotProfile.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        profileId: { type: "string", description: "Target BotProfile ID (optional if agentId resolves to one)." },
+        profileId: { type: "string" },
         agentId: { type: "string" },
         taskId: { type: "string" },
         rating: { type: "string", enum: ["positive", "constructive", "corrective"] },
@@ -1004,11 +1095,11 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_new_context",
-    description: "Reset a project bot's live context window (fresh session) while preserving its BOT_MEMORY.md and bound skills.",
+    description: "Reset a project bot's context window while keeping BOT_MEMORY.md and skills.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        agentId: { type: "string", description: "Target bot ID or name in this project." },
+        agentId: { type: "string" },
         preserveSummary: { type: "boolean" },
         reason: { type: "string" },
       },
@@ -1017,7 +1108,7 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_ask_main_agent",
-    description: "Send a question or escalation from the Project Manager to the Main Managing Agent and trigger its live turn.",
+    description: "Ask or escalate to the Main Managing Agent.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -1028,6 +1119,21 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
       required: ["question"],
     },
   },
+  {
+    name: "bf_pm_message",
+    description: "Send direct PM-to-PM handover to another team PM on this project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        targetEngagementId: { type: "string" },
+        targetPmAgentId: { type: "string" },
+        subject: { type: "string" },
+        message: { type: "string" },
+        triggerTurn: { type: "boolean" },
+      },
+      required: ["message"],
+    },
+  },
 ];
 
 function resolveMemoryNamespace(
@@ -1035,11 +1141,17 @@ function resolveMemoryNamespace(
   scopeArg: unknown,
   projectIdArg: unknown,
   defaultNs: string,
+  engagementIdArg?: unknown,
 ): string {
   const scope = typeof scopeArg === "string" ? scopeArg.trim() : "";
   if (!scope) return defaultNs;
   if (scope === "global") return "global";
-  if (scope.startsWith("project:")) return scope;
+  if (scope.startsWith("project:") || scope.startsWith("team:") || scope.startsWith("bot:")) return scope;
+  if (scope === "team") {
+    const engId = typeof engagementIdArg === "string" ? engagementIdArg.trim() : "";
+    if (!engId) throw new Error("engagementId_required_for_team_memory");
+    return `team:${engId}`;
+  }
   if (scope === "project") {
     const pid = typeof projectIdArg === "string" ? projectIdArg.trim() : "";
     if (!pid) return defaultNs.startsWith("project:") ? defaultNs : "global";
@@ -1362,18 +1474,32 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
 
         const project = ctx.db.getProject(rawProjectId);
         if (!project) throw new Error(`Project not found: ${rawProjectId}`);
-        const pm = ctx.db.listAgents(project.id).find((a) => a.scope === "project" && a.status !== "stopped");
-        if (!pm) throw new Error(`Project Manager missing for project: ${project.id}`);
+        const requestedEngagementId =
+          typeof args.engagementId === "string" && args.engagementId.trim() ? args.engagementId.trim() : undefined;
+        const pm = resolveProjectPm(ctx.db, project.id, requestedEngagementId);
+        if (!pm) {
+          throw new Error(
+            requestedEngagementId
+              ? `Project Manager missing for engagement: ${requestedEngagementId}`
+              : `Project Manager missing for project: ${project.id}`,
+          );
+        }
+        const effectiveEngagementId = requestedEngagementId ?? pm.engagementId ?? undefined;
 
         const autonomyLevel =
           args.autonomyLevel !== undefined ? AutonomyLevelSchema.parse(args.autonomyLevel) : undefined;
         const reasoningEffort =
           args.reasoningEffort !== undefined ? ReasoningEffortSchema.parse(args.reasoningEffort) : undefined;
+        const explicitOverride =
+          args.explicitOverride && typeof args.explicitOverride === "object" && !Array.isArray(args.explicitOverride)
+            ? (args.explicitOverride as Record<string, unknown>)
+            : undefined;
         const cleanGoal = ctx.scrubber.scrub(rawGoal);
 
         const goalCtx = ctx.autonomyLoop.startGoal({
           projectId: project.id,
           goal: cleanGoal,
+          engagementId: effectiveEngagementId,
           autonomyLevel,
           reasoningEffort,
         });
@@ -1446,10 +1572,12 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
               payload: {
                 projectId: project.id,
                 pmAgentId: pm.id,
+                ...(effectiveEngagementId ? { engagementId: effectiveEngagementId } : {}),
                 goalId: goalCtx.goalId,
                 goal: cleanGoal,
                 ...(autonomyLevel ? { autonomyLevel } : {}),
                 ...(reasoningEffort ? { reasoningEffort } : {}),
+                ...(explicitOverride ? { explicitOverride } : {}),
               },
             },
           ],
@@ -1459,12 +1587,15 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           ok: true,
           goalId: goalCtx.goalId,
           projectId: project.id,
+          engagementId: effectiveEngagementId ?? null,
           pmAgentId: pm.id,
           status: goalCtx.status,
         };
       }
       case "bf_team_status": {
         const filterPid = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        const filterEngId =
+          typeof args.engagementId === "string" && args.engagementId.trim() ? args.engagementId.trim() : null;
         const projects = filterPid
           ? (() => {
               const p = ctx.db.getProject(filterPid);
@@ -1473,17 +1604,45 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           : ctx.db.listProjects();
 
         const teams = projects.map((project) => {
-          const agents = ctx.db.listAgents(project.id);
-          const tasks = ctx.db.listTasks(project.id);
+          const allAgents = ctx.db.listAgents(project.id);
+          const allTasks = ctx.db.listTasks(project.id);
           const debates = ctx.db.listDebates(project.id).filter((d) => d.status !== "resolved");
           const verifications = ctx.db.listVerifications({ projectId: project.id, limit: 10 });
-          const goals = ctx.autonomyLoop.listGoals(project.id);
+          const allGoals = ctx.autonomyLoop.listGoals(project.id);
+          const allEngagements = ctx.db.listProjectEngagements(project.id);
+          const scopedEngagements = filterEngId
+            ? allEngagements.filter((e) => e.id === filterEngId)
+            : allEngagements;
+
+          const agents = filterEngId ? allAgents.filter((a) => a.engagementId === filterEngId) : allAgents;
+          const tasks = filterEngId ? allTasks.filter((t) => t.engagementId === filterEngId) : allTasks;
+          const goals = filterEngId ? allGoals.filter((g) => g.engagementId === filterEngId) : allGoals;
+          const resolvedPm = filterEngId
+            ? resolveProjectPm(ctx.db, project.id, filterEngId)
+            : (resolveProjectPm(ctx.db, project.id) ?? agents.find((a) => a.scope === "project") ?? null);
+
           return {
             project: { id: project.id, slug: project.slug, name: project.name, status: project.status },
-            pm: agents.find((a) => a.scope === "project") ?? null,
+            engagementId: filterEngId,
+            pm: resolvedPm,
             peers: agents.filter((a) => a.scope === "peer"),
             subagents: agents.filter((a) => a.scope === "sidekick"),
             verifiers: agents.filter((a) => a.scope === "verifier"),
+            engagements: scopedEngagements.map((eng) => {
+              const engAgents = allAgents.filter((a) => a.engagementId === eng.id);
+              return {
+                engagement: eng,
+                pm:
+                  (eng.leadAgentId ? allAgents.find((a) => a.id === eng.leadAgentId) : undefined) ??
+                  engAgents.find((a) => a.scope === "project") ??
+                  null,
+                peers: engAgents.filter((a) => a.scope === "peer"),
+                subagents: engAgents.filter((a) => a.scope === "sidekick"),
+                verifiers: engAgents.filter((a) => a.scope === "verifier"),
+                tasks: allTasks.filter((t) => t.engagementId === eng.id),
+                goals: allGoals.filter((g) => g.engagementId === eng.id),
+              };
+            }),
             tasks,
             goals,
             verifications,
@@ -1607,6 +1766,8 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           model: typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined,
           taskId: typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined,
           parentAgentId,
+          engagementId:
+            typeof args.engagementId === "string" && args.engagementId.trim() ? args.engagementId.trim() : undefined,
           autonomyLevel,
           reasoningEffort,
         });
@@ -1680,6 +1841,9 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           specMd,
           priority,
           dependsOn,
+          ...(typeof args.engagementId === "string" && args.engagementId.trim()
+            ? { engagementId: args.engagementId.trim() }
+            : {}),
         });
       }
       case "bf_task_update": {
@@ -1721,7 +1885,7 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         const query = typeof args.query === "string" ? args.query : "";
         const rawLimit = Number(args.limit ?? 8);
         const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 8;
-        const ns = resolveMemoryNamespace(ctx.db, args.scope, args.projectId, "global");
+        const ns = resolveMemoryNamespace(ctx.db, args.scope, args.projectId, "global", args.engagementId);
         return await ctx.memory.hybridSearch(ns, query, limit);
       }
       case "bf_memory_remember": {
@@ -1729,7 +1893,7 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         const kind = MemoryKindSchema.parse(args.kind ?? "fact") as MemoryKind;
         const entity = typeof args.entity === "string" ? args.entity : undefined;
         const isStatic = typeof args.isStatic === "boolean" ? args.isStatic : undefined;
-        const ns = resolveMemoryNamespace(ctx.db, args.scope, args.projectId, "global");
+        const ns = resolveMemoryNamespace(ctx.db, args.scope, args.projectId, "global", args.engagementId);
         return ctx.memory.rememberFact({ namespace: ns, factText, kind, entity, isStatic });
       }
       case "bf_memory_update_l1": {
@@ -2109,8 +2273,240 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
       case "bf_bot_new_context": {
         return ctx.executeCommand(buildBotNewContextCommand(ctx, args));
       }
-      default:
+      case "bf_skill_scan": {
+        const contentMd = typeof args.contentMd === "string" ? args.contentMd : "";
+        if (!contentMd.trim()) throw new Error("skill_content_required");
+        const slug = typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined;
+        const hydrated = ensureBfSkillFrontmatter(contentMd, {
+          name: slug ?? "draft-skill",
+          description: "Scanned skill draft",
+        });
+        return scanSkillContent(hydrated, slug ? { slug } : undefined);
+      }
+      case "bf_skill_draft": {
+        const rawSlug = typeof args.slug === "string" ? args.slug.trim().toLowerCase() : "";
+        const rawContent = typeof args.contentMd === "string" ? args.contentMd : "";
+        if (!rawSlug || !rawContent.trim()) throw new Error("slug_and_contentMd_required");
+        const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : rawSlug;
+        const description = typeof args.description === "string" ? args.description.trim() : "";
+        const hydratedMd = ensureBfSkillFrontmatter(rawContent, { name, description, category: "general" });
+        const scan = scanSkillContent(hydratedMd, { slug: rawSlug });
+        const targetId = rawSlug.startsWith("skill-") ? rawSlug : `skill-${rawSlug}`;
+        const stagedRes = ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "selfmod.propose",
+          kind: "plugin",
+          targetId,
+          title: ctx.scrubber.scrub(`Skill Draft: ${name}`),
+          rationale: ctx.scrubber.scrub(
+            `Staged skill draft '${rawSlug}' (scan safe=${scan.safe}, findings=${scan.findings.length})${typeof args.profileId === "string" && args.profileId.trim() ? ` for profile ${args.profileId.trim()}` : ""}.`,
+          ),
+          content: hydratedMd,
+          authorAgentId: ctx.metaAgentId,
+          autoVerify: false,
+        }) as { proposal?: { id: string; stagingPath: string; status: string } };
+
+        const escalation = ctx.escalationService
+          ? ctx.escalationService.createEscalation({
+              agentId: ctx.metaAgentId,
+              kind: "permission",
+              riskTier: scan.safe ? "medium" : "high",
+              title: `Approve staged skill draft '${rawSlug}'`,
+              summary: ctx.scrubber.scrub(
+                `Skill draft '${name}' (proposal ${stagedRes?.proposal?.id ?? "n/a"}) staged for operator review (safe=${scan.safe}, findings=${scan.findings.length}). Never auto-promoted.`,
+              ),
+              recommendedOption: scan.safe ? "approve" : "deny",
+              options: [
+                { id: "approve", label: "Approve & promote skill", description: "Operator approves staged skill draft" },
+                { id: "deny", label: "Reject draft", description: "Keep skill disabled/unstaged" },
+              ],
+              report: ctx.escalationService.buildDecisionReport({
+                evidence: [
+                  `skill_scanner: slug=${rawSlug}, safe=${scan.safe}, findings=${scan.findings.length}, proposalId=${stagedRes?.proposal?.id ?? "n/a"}`,
+                ],
+                options: [
+                  {
+                    id: "approve",
+                    label: "Approve & promote skill",
+                    summary: "Promote staged skill draft after operator review",
+                    riskTier: scan.safe ? "medium" : "high",
+                    pros: ["Adds drafted capability"],
+                    cons: ["Modifies active bot skill instructions"],
+                    reversibility: "reversible",
+                  },
+                  {
+                    id: "deny",
+                    label: "Reject draft",
+                    summary: "Keep staged skill draft inactive",
+                    riskTier: "low",
+                    pros: ["Zero runtime risk"],
+                    cons: ["Skill remains unavailable"],
+                    reversibility: "reversible",
+                  },
+                ],
+                steelman: {
+                  approve: "Drafted skill was statically scanned and staged cleanly.",
+                  deny: "Rejecting avoids activating unreviewed prompt instructions.",
+                },
+                assumptions: [
+                  {
+                    id: "a_skill_review",
+                    statement: "Operator verifies skill markdown before promoting",
+                    confidence: "high",
+                    verified: false,
+                  },
+                ],
+                recommendation: {
+                  optionId: scan.safe ? "approve" : "deny",
+                  rationale: scan.safe
+                    ? "Static security scan passed; ready for operator approval."
+                    : "Static security scan reported findings; deny recommended.",
+                  confidence: scan.safe ? 0.75 : 0.9,
+                },
+              }),
+            })
+          : null;
+
+        return {
+          staged: true,
+          requiresApproval: true,
+          proposal: stagedRes?.proposal ?? null,
+          scan,
+          escalation,
+        };
+      }
+      case "bf_selfmod_propose": {
+        const rawKind = typeof args.kind === "string" ? args.kind.trim() : "";
+        const targetId = typeof args.targetId === "string" ? args.targetId.trim() : "";
+        const title = typeof args.title === "string" ? ctx.scrubber.scrub(args.title.trim()) : "";
+        const rationale =
+          typeof args.rationale === "string" && args.rationale.trim()
+            ? ctx.scrubber.scrub(args.rationale.trim())
+            : "Proposed by Main Managing Agent; requires explicit operator promotion.";
+        const content = typeof args.content === "string" ? args.content : "";
+        if (!targetId || !title || !content.trim()) {
+          throw new Error("selfmod_targetId_title_content_required");
+        }
+        const mappedKind: "plugin" | "config_patch" = rawKind === "config" ? "config_patch" : "plugin";
+        const stagedRes = ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "selfmod.propose",
+          kind: mappedKind,
+          targetId,
+          title,
+          rationale,
+          content,
+          authorAgentId: ctx.metaAgentId,
+          autoVerify: false,
+        }) as { proposal?: { id: string; stagingPath: string; status: string } };
+
+        const escalation = ctx.escalationService
+          ? ctx.escalationService.createEscalation({
+              agentId: ctx.metaAgentId,
+              kind: "permission",
+              riskTier: "high",
+              title: `Approve self-modification: ${title}`,
+              summary: ctx.scrubber.scrub(
+                `Staged ${rawKind || mappedKind} change for '${targetId}' (proposal ${stagedRes?.proposal?.id ?? "n/a"}). ${rationale}`,
+              ),
+              recommendedOption: "approve",
+              options: [
+                { id: "approve", label: "Approve staged proposal", description: "Allow operator verification & promotion" },
+                { id: "deny", label: "Reject proposal", description: "Discard staged change" },
+              ],
+              report: ctx.escalationService.buildDecisionReport({
+                evidence: [
+                  `selfmod_staging: proposal=${stagedRes?.proposal?.id ?? "n/a"}, kind=${rawKind || mappedKind}, target=${targetId}`,
+                ],
+                options: [
+                  {
+                    id: "approve",
+                    label: "Approve staged proposal",
+                    summary: "Proceed to operator verification and promotion",
+                    riskTier: "high",
+                    pros: ["Applies requested system improvement"],
+                    cons: ["Changes live daemon config/prompt/plugin behavior"],
+                    reversibility: "reversible",
+                  },
+                  {
+                    id: "deny",
+                    label: "Reject proposal",
+                    summary: "Discard staged self-modification",
+                    riskTier: "low",
+                    pros: ["Preserves current known-good state"],
+                    cons: ["Requested change is not applied"],
+                    reversibility: "reversible",
+                  },
+                ],
+                steelman: {
+                  approve: "Change is isolated in staging with backup and rollback support.",
+                  deny: "Self-modifications require explicit human review before taking effect.",
+                },
+                assumptions: [
+                  {
+                    id: "a_selfmod_review",
+                    statement: "Operator inspects staged diff before promotion",
+                    confidence: "high",
+                    verified: false,
+                  },
+                ],
+                recommendation: {
+                  optionId: "approve",
+                  rationale: "Proposal is staged cleanly; operator approval gates promotion.",
+                  confidence: 0.7,
+                },
+              }),
+            })
+          : null;
+
+        return {
+          staged: true,
+          requiresApproval: true,
+          proposal: stagedRes?.proposal ?? null,
+          escalation,
+        };
+      }
+      case "bf_mcp_list": {
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "mcp.list",
+        });
+      }
+      case "bf_mcp_bind": {
+        const metaAgent = ctx.db.getAgent(ctx.metaAgentId);
+        if (metaAgent?.scope !== "global") {
+          throw new Error("mcp_bind_forbidden_global_only");
+        }
+        const profileId = typeof args.profileId === "string" ? args.profileId.trim() : "";
+        const serverId = typeof args.serverId === "string" ? args.serverId.trim() : "";
+        if (!profileId || !serverId || typeof args.bound !== "boolean") {
+          throw new Error("profileId_serverId_and_bound_required");
+        }
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "mcp.bind_bot",
+          profileId,
+          serverId,
+          bound: args.bound,
+        });
+      }
+      default: {
+        const metaAgent = ctx.db.getAgent(ctx.metaAgentId);
+        const codingRes = await executeCodingTool(
+          {
+            db: ctx.db,
+            scrubber: ctx.scrubber,
+            escalationService: ctx.escalationService,
+            actorAgent: metaAgent,
+          },
+          name,
+          args,
+        );
+        if (codingRes.handled) {
+          return codingRes.result;
+        }
         throw new Error(`unknown_main_manager_tool:${name}`);
+      }
     }
   };
 }
@@ -2258,6 +2654,7 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
           projectId: project.id,
           name: botName,
           scope: "peer",
+          ...(pmAgent.engagementId ? { engagementId: pmAgent.engagementId } : {}),
           provider: typeof args.provider === "string" && args.provider.trim() ? args.provider.trim() : undefined,
           model: typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined,
           autonomyLevel,
@@ -2301,12 +2698,28 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
         });
       }
       case "bf_bot_message": {
+        const targetEngagementId =
+          typeof args.targetEngagementId === "string" && args.targetEngagementId.trim()
+            ? args.targetEngagementId.trim()
+            : "";
         const agentId = typeof args.agentId === "string" ? args.agentId.trim() : "";
         const rawMsg = typeof args.message === "string" ? args.message.trim() : "";
-        if (!agentId || !rawMsg) throw new Error("agentId_and_message_required");
-        const bot = ctx.db.getAgent(agentId);
-        if (!bot) throw new Error(`Agent not found: ${agentId}`);
+        if ((!agentId && !targetEngagementId) || !rawMsg) throw new Error("agentId_and_message_required");
+        const bot = agentId ? ctx.db.getAgent(agentId) : resolveProjectPm(ctx.db, project.id, targetEngagementId);
+        if (!bot) throw new Error(`Agent not found: ${agentId || targetEngagementId}`);
         if (bot.projectId !== project.id) throw new Error("agent_project_mismatch");
+        if (bot.scope === "project" && bot.id !== pmAgent.id && bot.engagementId !== pmAgent.engagementId) {
+          return ctx.executeCommand({
+            commandId: newId("cmd"),
+            type: "team.pm_message",
+            projectId: project.id,
+            fromAgentId: pmAgent.id,
+            toAgentId: bot.id,
+            ...(targetEngagementId ? { toEngagementId: targetEngagementId } : {}),
+            ...(typeof args.subject === "string" && args.subject.trim() ? { subject: args.subject.trim() } : {}),
+            message: rawMsg,
+          });
+        }
         if (bot.scope !== "peer" && bot.scope !== "sidekick") {
           throw new Error(`agent_invalid_scope:${bot.scope}`);
         }
@@ -2553,8 +2966,48 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
           chatSend: res,
         };
       }
-      default:
+      case "bf_pm_message": {
+        const rawMsg = typeof args.message === "string" ? args.message.trim() : "";
+        if (!rawMsg) throw new Error("message_required");
+        const targetEngagementId =
+          typeof args.targetEngagementId === "string" && args.targetEngagementId.trim()
+            ? args.targetEngagementId.trim()
+            : undefined;
+        const targetPmAgentId =
+          typeof args.targetPmAgentId === "string" && args.targetPmAgentId.trim()
+            ? args.targetPmAgentId.trim()
+            : undefined;
+        const subject = typeof args.subject === "string" && args.subject.trim() ? args.subject.trim() : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "team.pm_message",
+          projectId: project.id,
+          fromAgentId: pmAgent.id,
+          ...(targetEngagementId ? { toEngagementId: targetEngagementId } : {}),
+          ...(targetPmAgentId ? { toAgentId: targetPmAgentId } : {}),
+          ...(subject ? { subject } : {}),
+          message: rawMsg,
+          ...(typeof args.triggerTurn === "boolean" ? { triggerTurn: args.triggerTurn } : {}),
+        });
+      }
+      default: {
+        const codingRes = await executeCodingTool(
+          {
+            db: ctx.db,
+            scrubber: ctx.scrubber,
+            escalationService: ctx.escalationService,
+            actorAgent: pmAgent,
+            defaultProject: project,
+            defaultRootPath: repoRoot,
+          },
+          name,
+          args,
+        );
+        if (codingRes.handled) {
+          return codingRes.result;
+        }
         throw new Error(`unknown_team_lead_tool:${name}`);
+      }
     }
   };
 }

@@ -47,6 +47,50 @@ export interface UpdateSkillInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface ProfileSkillVisibility {
+  boundRank: Map<string, number>;
+  disabledSet: Set<string>;
+  boundElsewhereSet: Set<string>;
+}
+
+export function loadProfileSkillVisibility(db: StateDatabase, profileId: string): ProfileSkillVisibility {
+  const pid = profileId.trim();
+  const boundRank = new Map<string, number>();
+  const boundIds = db.listProfileSkillIds(pid);
+  for (let i = 0; i < boundIds.length; i += 1) {
+    const id = boundIds[i];
+    if (id && !boundRank.has(id)) boundRank.set(id, i);
+  }
+  const disabledSet = new Set<string>();
+  const profile = db.getBotProfile(pid);
+  for (const dis of profile?.disabledSkills ?? []) {
+    const norm = dis.trim().toLowerCase();
+    if (norm) disabledSet.add(norm);
+  }
+  const boundElsewhereSet = new Set(db.listSkillIdsBoundToOtherProfiles(pid));
+  return { boundRank, disabledSet, boundElsewhereSet };
+}
+
+export function isSkillVisibleForProfile(
+  skill: Pick<SkillRecord, "id" | "slug" | "category" | "source" | "metadata">,
+  vis: ProfileSkillVisibility,
+): boolean {
+  if (vis.disabledSet.has(skill.id.toLowerCase()) || vis.disabledSet.has(skill.slug.toLowerCase())) {
+    return false;
+  }
+  if (vis.boundRank.has(skill.id) || vis.boundRank.has(skill.slug)) {
+    return true;
+  }
+  if (skill.metadata?.globalDefault === false) {
+    return false;
+  }
+  if (skill.metadata?.globalDefault === true || skill.source === "builtin") {
+    return true;
+  }
+  const boundElsewhere = vis.boundElsewhereSet.has(skill.id) || vis.boundElsewhereSet.has(skill.slug);
+  return skill.category === "general" && !boundElsewhere;
+}
+
 export class SkillRegistry {
   public readonly skillsDir: string;
 
@@ -456,20 +500,16 @@ export class SkillRegistry {
    */
   public renderSkillsIndex(opts?: { profileId?: string }): string {
     const caps = this.getCaps();
-    const boundRank = new Map<string, number>();
-    if (opts?.profileId?.trim()) {
-      const boundIds = this.db.listProfileSkillIds(opts.profileId.trim());
-      for (let i = 0; i < boundIds.length; i += 1) {
-        const id = boundIds[i];
-        if (id && !boundRank.has(id)) boundRank.set(id, i);
-      }
-    }
+    const profileVis = opts?.profileId?.trim()
+      ? loadProfileSkillVisibility(this.db, opts.profileId.trim())
+      : null;
     const enabledSkills = this.db
       .listSkills({ enabledOnly: true })
+      .filter((s) => (profileVis ? isSkillVisibleForProfile(s, profileVis) : true))
       .sort((a, b) => {
-        if (boundRank.size > 0) {
-          const rankA = boundRank.get(a.id) ?? boundRank.get(a.slug) ?? Number.MAX_SAFE_INTEGER;
-          const rankB = boundRank.get(b.id) ?? boundRank.get(b.slug) ?? Number.MAX_SAFE_INTEGER;
+        if (profileVis && profileVis.boundRank.size > 0) {
+          const rankA = profileVis.boundRank.get(a.id) ?? profileVis.boundRank.get(a.slug) ?? Number.MAX_SAFE_INTEGER;
+          const rankB = profileVis.boundRank.get(b.id) ?? profileVis.boundRank.get(b.slug) ?? Number.MAX_SAFE_INTEGER;
           if (rankA !== rankB) return rankA - rankB;
         }
         return a.slug.localeCompare(b.slug);

@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import type { CheckpointRecord, ProjectRecord, RpcCommand, SubscriptionTopic, TaskRecord } from "@bot-factory/shared";
 import {
+  cleanupTaskWorktreeFiles,
   listWorktreeChangedFiles,
   makeCheckpointScopeKey,
-  mergeBotWorktree,
   removeBotWorktree,
   restoreCheckpoint,
   runGit,
@@ -184,7 +184,11 @@ export function handleTaskMerge(ctx: EngineOperations, cmd: Extract<RpcCommand, 
 
     const agent = task.assignedAgentId ? ctx.db.getAgent(task.assignedAgentId) : null;
     const branch = task.worktreeBranch || agent?.worktreeBranch;
-    const worktreePath = agent?.worktreeBranch === branch ? (agent?.worktreePath ?? "") : "";
+    const worktreePath =
+      (task.worktreePath && existsSync(task.worktreePath) ? task.worktreePath : "") ||
+      (agent?.worktreeBranch === branch && agent?.worktreePath && existsSync(agent.worktreePath)
+        ? agent.worktreePath
+        : "");
     if (!branch || branch === "main" || !worktreePath || !existsSync(worktreePath)) {
       throw new Error("task_missing_worktree_for_merge");
     }
@@ -221,6 +225,109 @@ export function handleTaskMerge(ctx: EngineOperations, cmd: Extract<RpcCommand, 
     }));
   }
 
+export function handleMergeQueueEnqueue(
+    ctx: EngineOperations,
+    cmd: Extract<RpcCommand, { type: "merge_queue.enqueue" }>,
+  ) {
+    return handleTaskMerge(ctx, {
+      commandId: cmd.commandId,
+      type: "task.merge",
+      projectId: cmd.projectId,
+      taskId: cmd.taskId,
+      strategy: cmd.strategy ?? "squash",
+      commitMessage: cmd.commitMessage,
+      overrideReason: cmd.overrideReason,
+    });
+  }
+
+export function handleMergeQueueStatus(
+    ctx: EngineOperations,
+    cmd: Extract<RpcCommand, { type: "merge_queue.status" }>,
+  ) {
+    const project = ctx.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    return ctx.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: {
+        projectId: project.id,
+        busy: ctx.mergeQueue.isBusy(project.id),
+        entries: ctx.mergeQueue.getQueue(project.id),
+      },
+      applyProjections: () => {},
+      events: [],
+      effects: [],
+    }));
+  }
+
+export function handleTaskCancel(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "task.cancel" }>) {
+    const project = ctx.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const task = ctx.db.getTask(cmd.taskId);
+    if (!task) throw new Error(`Task not found: ${cmd.taskId}`);
+    if (task.projectId !== project.id) throw new Error("task_project_mismatch");
+    if (task.status === "merged") throw new Error("cannot_cancel_merged_task");
+
+    const now = Date.now();
+    const reason = ctx.scrubber.scrub(cmd.reason?.trim() || "Cancelled by operator");
+    const oldWorktreePath = task.worktreePath ?? null;
+    const oldWorktreeBranch = task.worktreeBranch ?? null;
+    const assignedAgent = task.assignedAgentId ? ctx.db.getAgent(task.assignedAgentId) : null;
+
+    const cancelledTask: TaskRecord = {
+      ...task,
+      status: "blocked",
+      worktreePath: null,
+      worktreeBranch: null,
+      triageNote: reason,
+      updatedAt: now,
+    };
+
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
+
+    const committed = ctx.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { task: cancelledTask, worktreeCleanupQueued: Boolean(oldWorktreePath || oldWorktreeBranch) },
+      applyProjections: () => {
+        ctx.db.upsertTask(cancelledTask);
+        if (assignedAgent && assignedAgent.worktreePath === oldWorktreePath) {
+          ctx.db.upsertAgent({
+            ...assignedAgent,
+            status: assignedAgent.status === "stopped" ? "stopped" : "idle",
+            worktreePath: null,
+            worktreeBranch: null,
+            lastSummary: `Task cancelled: ${reason.slice(0, 60)}`,
+            updatedAt: now,
+          });
+        }
+        ctx.db.addInboxNotice("info", `Task '${task.title}' cancelled: ${reason.slice(0, 80)}`, {
+          projectId: project.id,
+          agentId: assignedAgent?.id,
+        });
+        boardEvt.payload = ctx.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = ctx.getQuietStatusProjection();
+      },
+      events: [
+        { topic: `project:${project.id}:board`, eventType: "task.updated", payload: cancelledTask },
+        boardEvt,
+        statusEvt,
+      ],
+      effects: [],
+    }));
+
+    if (oldWorktreePath || oldWorktreeBranch) {
+      void cleanupTaskWorktreeFiles({
+        repoPath: project.repoPath,
+        worktreePath: oldWorktreePath,
+        branch: oldWorktreeBranch,
+      }).catch(() => {});
+    }
+
+    return committed;
+  }
+
 export async function executeTaskMerge(ctx: EngineOperations, params: {
     projectId: string;
     taskId: string;
@@ -235,89 +342,163 @@ export async function executeTaskMerge(ctx: EngineOperations, params: {
     if (!project || !task || task.status === "merged") return;
 
     const agent = params.agentId ? ctx.db.getAgent(params.agentId) : null;
-    if (agent) {
+    if (agent && (!agent.worktreePath || agent.worktreePath === params.worktreePath)) {
       await ctx.subagentManager.cleanupSubagentsForParent(agent.id);
       await ctx.abortAndCloseAgentSession(agent, "hard_stop");
     }
 
-    let res: Awaited<ReturnType<typeof mergeBotWorktree>>;
-    try {
-      res = await mergeBotWorktree({
+    const { done } = ctx.mergeQueue.enqueue(
+      {
+        projectId: project.id,
+        taskId: task.id,
+        agentId: agent?.id ?? null,
         repoPath: project.repoPath,
         worktreePath: params.worktreePath,
         branch: params.branch,
         strategy: params.strategy,
         commitMessage: params.commitMessage,
-      });
-    } catch (err) {
-      res = {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-        cleanedWorktree: false,
-      };
-    }
+      },
+      {
+        onEntryUpdated: (entry) => {
+          ctx.core.emitDirectEvent(`project:${project.id}:board`, "merge_queue.updated", entry);
+        },
+        onComplete: (entry, res) => {
+          if (res.ok) {
+            let mergedTask: TaskRecord | null = null;
+            ctx.db.runAtomicWrite(() => {
+              const freshTask = ctx.db.getTask(task.id);
+              if (!freshTask) return;
+              const now = Date.now();
+              mergedTask = {
+                ...freshTask,
+                status: "merged",
+                worktreePath: null,
+                worktreeBranch: null,
+                updatedAt: now,
+              };
+              ctx.db.upsertTask(mergedTask);
 
-    if (res.ok) {
-      let mergedTask: TaskRecord | null = null;
-      ctx.db.runAtomicWrite(() => {
-        const freshTask = ctx.db.getTask(task.id);
-        if (!freshTask) return;
-        const now = Date.now();
-        mergedTask = {
-          ...freshTask,
-          status: "merged",
-          worktreeBranch: null,
-          updatedAt: now,
-        };
-        ctx.db.upsertTask(mergedTask);
+              if (agent && res.cleanedWorktree) {
+                const freshAgent = ctx.db.getAgent(agent.id);
+                if (
+                  freshAgent &&
+                  (!freshAgent.worktreePath || freshAgent.worktreePath === params.worktreePath)
+                ) {
+                  ctx.db.upsertAgent({
+                    ...freshAgent,
+                    status: freshAgent.status === "stopped" ? "stopped" : "idle",
+                    pid: null,
+                    worktreePath: null,
+                    worktreeBranch: null,
+                    lastSummary: `Merged ${params.branch}${res.rebased ? " (rebased)" : ""}${res.mergeCommitSha ? ` (${res.mergeCommitSha.slice(0, 7)})` : ""}`,
+                    updatedAt: now,
+                  });
+                }
+              }
 
-        if (agent && res.cleanedWorktree) {
-          const freshAgent = ctx.db.getAgent(agent.id);
-          if (freshAgent) {
-            ctx.db.upsertAgent({
-              ...freshAgent,
-              status: freshAgent.status === "stopped" ? "stopped" : "idle",
-              pid: null,
-              worktreePath: null,
-              worktreeBranch: null,
-              lastSummary: `Merged ${params.branch}${res.mergeCommitSha ? ` (${res.mergeCommitSha.slice(0, 7)})` : ""}`,
-              updatedAt: now,
+              ctx.db.addInboxNotice(
+                "info",
+                `Merged '${freshTask.title}' into main (${params.strategy}${res.rebased ? " · rebased" : ""}${res.mergeCommitSha ? ` · ${res.mergeCommitSha.slice(0, 7)}` : ""})`,
+                { projectId: project.id, agentId: agent?.id },
+              );
             });
+
+            if (mergedTask) {
+              ctx.core.emitDirectEvent(`project:${project.id}:board`, "task.updated", mergedTask);
+            }
+            ctx.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", ctx.getProjectBoardSnapshot(project.id));
+            ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+            ctx.autonomyLoop.dispatchUnblockedTasks(project.id);
+            return;
           }
-        }
 
-        ctx.db.addInboxNotice(
-          "info",
-          `Merged '${freshTask.title}' into main (${params.strategy}${res.mergeCommitSha ? ` · ${res.mergeCommitSha.slice(0, 7)}` : ""})`,
-          { projectId: project.id, agentId: agent?.id },
-        );
-      });
+          const cleanErr = ctx.scrubber.scrub(res.error ?? "merge_failed");
+          const isConflict = cleanErr === "merge_conflict" || (res.conflicts?.length ?? 0) > 0;
+          let escalationId: string | null = null;
+          if (isConflict) {
+            const conflictList = res.conflicts?.length ? res.conflicts.join(", ") : "conflicting files";
+            const esc = ctx.escalationService.createEscalation({
+              kind: "pr_merge",
+              projectId: project.id,
+              taskId: task.id,
+              agentId: agent?.id ?? null,
+              sessionId: agent?.activeSessionId ?? null,
+              engagementId: task.engagementId ?? agent?.engagementId ?? null,
+              recommendedOption: "resolve_manually",
+              riskTier: "high",
+              title: `Merge conflict on '${task.title}'`,
+              summary: `Automatic rebase-retry aborted cleanly leaving base clean. Conflicts: ${conflictList}`,
+              report: ctx.escalationService.buildDecisionReport({
+                evidence: [
+                  `Branch '${params.branch}' conflicted while rebasing/merging onto base.`,
+                  `Conflicted files: ${conflictList}`,
+                  `Base repository was preserved clean (preMergeRef: ${res.preMergeRef ?? "n/a"}).`,
+                ],
+                options: [
+                  {
+                    id: "resolve_manually",
+                    label: "Resolve conflict manually",
+                    summary: "Inspect task worktree, resolve conflicts, and re-enqueue merge.",
+                    riskTier: "low",
+                    pros: ["Preserves all task changes while keeping base clean"],
+                    cons: ["Requires manual conflict resolution"],
+                    reversibility: "reversible",
+                  },
+                  {
+                    id: "abort_task",
+                    label: "Cancel task & clean worktree",
+                    summary: "Abort this task branch and keep base untouched.",
+                    riskTier: "medium",
+                    pros: ["Unblocks queue immediately"],
+                    cons: ["Discards task worktree changes"],
+                    reversibility: "partial",
+                  },
+                ],
+                steelman: {
+                  resolve_manually: "Keeps all completed worktree changes intact for clean resolution.",
+                  abort_task: "Immediately clears the conflicting worktree when upstream supersedes the task.",
+                },
+                assumptions: [
+                  {
+                    id: "base_clean",
+                    statement: "Automatic rebase-retry aborted cleanly without modifying base HEAD.",
+                    confidence: "high",
+                    verified: true,
+                  },
+                ],
+                recommendation: {
+                  optionId: "resolve_manually",
+                  rationale: "Base repository was preserved clean; manual resolution avoids losing work.",
+                  confidence: 0.9,
+                },
+              }),
+            });
+            escalationId = esc.id;
+            entry.escalationId = esc.id;
+          }
 
-      if (mergedTask) {
-        ctx.core.emitDirectEvent(`project:${project.id}:board`, "task.updated", mergedTask);
-      }
-      ctx.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", ctx.getProjectBoardSnapshot(project.id));
-      ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
-      ctx.autonomyLoop.dispatchUnblockedTasks(project.id);
-      return;
-    }
+          ctx.db.runAtomicWrite(() => {
+            ctx.db.addInboxNotice(
+              "action",
+              `Merge failed for '${task.title}': ${cleanErr}${res.conflicts?.length ? ` (${res.conflicts.join(", ")})` : ""}`,
+              { projectId: project.id, agentId: agent?.id },
+            );
+          });
+          ctx.core.emitDirectEvent(`project:${project.id}:board`, "task.merge_failed", {
+            taskId: task.id,
+            error: cleanErr,
+            conflicts: res.conflicts ?? [],
+            preMergeRef: res.preMergeRef ?? null,
+            rebased: res.rebased,
+            escalationId,
+          });
+          ctx.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", ctx.getProjectBoardSnapshot(project.id));
+          ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+        },
+      },
+    );
 
-    const cleanErr = ctx.scrubber.scrub(res.error ?? "merge_failed");
-    ctx.db.runAtomicWrite(() => {
-      ctx.db.addInboxNotice(
-        "action",
-        `Merge failed for '${task.title}': ${cleanErr}${res.conflicts?.length ? ` (${res.conflicts.join(", ")})` : ""}`,
-        { projectId: project.id, agentId: agent?.id },
-      );
-    });
-    ctx.core.emitDirectEvent(`project:${project.id}:board`, "task.merge_failed", {
-      taskId: task.id,
-      error: cleanErr,
-      conflicts: res.conflicts ?? [],
-      preMergeRef: res.preMergeRef ?? null,
-    });
-    ctx.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", ctx.getProjectBoardSnapshot(project.id));
-    ctx.core.emitDirectEvent("global:status", "status.updated", ctx.getQuietStatusProjection());
+    await done;
   }
 
 export function handleProjectArchive(ctx: EngineOperations, cmd: Extract<RpcCommand, { type: "project.archive" }>) {

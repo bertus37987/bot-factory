@@ -245,14 +245,14 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
       .run(now);
     rawDb.close();
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(7);
+    expect(CURRENT_SCHEMA_VERSION).toBe(8);
 
     const migrated = new StateDatabase(dbPath);
     try {
       const metaRow = migrated.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(metaRow.schema_version).toBe(7);
+      expect(metaRow.schema_version).toBe(8);
 
       const cols = (migrated.db.query("PRAGMA table_info(messages)").all() as Array<{ name: string }>).map(
         (c) => c.name,
@@ -315,7 +315,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
       const meta2 = reopened.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(meta2.schema_version).toBe(7);
+      expect(meta2.schema_version).toBe(8);
       expect(reopened.getMessage("msg_v2_legacy")?.content).toBe("Preserved v2 message content");
       expect(reopened.getMessage("msg_v3_orch")?.senderRole).toBe("orchestrator");
     } finally {
@@ -802,6 +802,22 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     const app = startBotFactoryDaemon({ rootDir, port: 0 });
     runningApps.push(app);
 
+    const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
+    const ws = openAuthedWs(`${app.url.replace("http://", "ws://")}/ws`, token);
+    await new Promise<void>((res) => (ws.onopen = () => res()));
+    const chatEvents: Array<{ topic: string; eventType: string; data: Record<string, unknown> }> = [];
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data)) as {
+        kind?: string;
+        topic: string;
+        eventType: string;
+        data: Record<string, unknown>;
+      };
+      if (msg.kind === "event" && msg.topic === "chat:meta") chatEvents.push(msg);
+    });
+    ws.send(JSON.stringify({ kind: "subscribe", topic: "chat:meta" }));
+    await syncWs(ws);
+
     app.engine.executeCommand({
       commandId: "v2_chat_run",
       type: "chat.send",
@@ -811,6 +827,70 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     await app.core.drainOutboxOnce();
     await waitUntil(() => metaStep >= 6, 15_000, "meta_tool_steps");
     await app.core.drainOutboxOnce();
+    await syncWs(ws);
+
+    // 0. Main-chat tool state is coalesced to one filtered event per state change,
+    // while terminal timing is persisted on the tool-call timeline row.
+    const tc1Events = chatEvents.filter((e) => e.eventType === "chat.tool_call" && e.data.toolCallId === "tc_1");
+    expect(tc1Events.map((e) => e.data.toolStatus)).toEqual(["in_progress", "completed"]);
+    for (const evt of tc1Events) {
+      expect(evt.topic).toBe("chat:meta");
+      expect(evt.data.content).toBeUndefined();
+      expect(evt.data.diffPreview).toBeUndefined();
+      expect(typeof evt.data.startedAt).toBe("number");
+    }
+    const tc1Final = tc1Events[1]?.data ?? {};
+    expect(typeof tc1Final.finishedAt).toBe("number");
+    expect(typeof tc1Final.durationMs).toBe("number");
+    expect(Number(tc1Final.finishedAt)).toBeGreaterThanOrEqual(Number(tc1Final.startedAt));
+    expect(Number(tc1Final.durationMs)).toBe(Number(tc1Final.finishedAt) - Number(tc1Final.startedAt));
+
+    const durableTc1Events = app.db
+      .listRecentEvents("chat:meta", "chat.tool_call", 100)
+      .filter((e) => (e as Record<string, unknown>).toolCallId === "tc_1");
+    expect(durableTc1Events.length).toBe(2);
+
+    const persistedTc1 = app.db.listAgentTimeline(app.engine.metaAgentId).filter((m) => m.toolCallId === "tc_1");
+    expect(persistedTc1.length).toBe(1);
+    expect(persistedTc1[0]?.toolStatus).toBe("completed");
+    expect(typeof persistedTc1[0]?.startedAt).toBe("number");
+    expect(typeof persistedTc1[0]?.finishedAt).toBe("number");
+    expect(typeof persistedTc1[0]?.durationMs).toBe("number");
+    expect(persistedTc1[0]?.durationMs).toBe((persistedTc1[0]?.finishedAt ?? 0) - (persistedTc1[0]?.startedAt ?? 0));
+
+    const turnEvents = chatEvents.filter((e) => e.eventType === "chat.turn_completed");
+    expect(turnEvents.length).toBe(1);
+    const turnData = turnEvents[0]?.data ?? {};
+    expect(typeof turnData.messageId).toBe("string");
+    expect(typeof turnData.startedAt).toBe("number");
+    expect(typeof turnData.finishedAt).toBe("number");
+    expect(typeof turnData.durationMs).toBe("number");
+    expect(Number(turnData.finishedAt)).toBeGreaterThanOrEqual(Number(turnData.startedAt));
+    expect(Number(turnData.durationMs)).toBe(Number(turnData.finishedAt) - Number(turnData.startedAt));
+
+    const chatSnapshot = app.engine.getMetaChatSnapshot();
+    expect(chatSnapshot.messages.every((m) => m.kind === "message")).toBe(true);
+    const snapshotAssistantMsg = chatSnapshot.messages.find((m) => m.id === turnData.messageId);
+    expect(snapshotAssistantMsg).toBeDefined();
+    expect(snapshotAssistantMsg?.startedAt).toBe(Number(turnData.startedAt));
+    expect(snapshotAssistantMsg?.finishedAt).toBe(Number(turnData.finishedAt));
+    expect(snapshotAssistantMsg?.durationMs).toBe(Number(turnData.durationMs));
+
+    const snapshotTc1 = chatSnapshot.toolCalls.filter((t) => t.toolCallId === "tc_1");
+    expect(snapshotTc1.length).toBe(1);
+    expect(typeof snapshotTc1[0]?.id).toBe("string");
+    expect(snapshotTc1[0]?.toolStatus).toBe("completed");
+    expect(typeof snapshotTc1[0]?.startedAt).toBe("number");
+    expect(typeof snapshotTc1[0]?.finishedAt).toBe("number");
+    expect(typeof snapshotTc1[0]?.durationMs).toBe("number");
+    expect(snapshotTc1[0]?.durationMs).toBe((snapshotTc1[0]?.finishedAt ?? 0) - (snapshotTc1[0]?.startedAt ?? 0));
+    expect(snapshotTc1[0] && "content" in snapshotTc1[0]).toBe(false);
+    expect(snapshotTc1[0] && "diffPreview" in snapshotTc1[0]).toBe(false);
+    const snapshotTurn = chatSnapshot.turnCompletions.find((t) => t.messageId === turnData.messageId);
+    expect(snapshotTurn).toBeDefined();
+    expect(snapshotTurn?.startedAt).toBe(Number(turnData.startedAt));
+    expect(snapshotTurn?.finishedAt).toBe(Number(turnData.finishedAt));
+    expect(snapshotTurn?.durationMs).toBe(Number(turnData.durationMs));
 
     // 1. Main Agent system prompt documents all V2 tools
     for (const toolName of [
@@ -871,6 +951,8 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     expect(delegationItem?.senderAgentId).toBe(app.engine.metaAgentId);
     expect(delegationItem?.senderRole).toBe("orchestrator");
     expect(delegationItem?.title).toMatch(/^Main Manager Delegation \(goal_/);
+
+    ws.close();
   }, 20_000);
 
   it("enforces PUT /api/projects/:id/artifact writes (utf8 + base64 PNG), preview WS events, 403 traversal/scope blocks, 415 extension rejection, and factory-droid-acp in config.example.json", async () => {

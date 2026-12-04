@@ -18,6 +18,7 @@ import { StatusDot, TodoRow } from "./TodoRow";
 import type { PendingTaskOp, TodoBoardViewProps, TodoFilterMode, TodoViewMode } from "./todoBoardTypes";
 import {
   FILTER_OPTIONS,
+  formatAgentStatusDe,
   isDoneStatus,
   isDispatchablePeer,
   matchesFilter,
@@ -38,6 +39,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
     verifications,
     activeEngagementId = null,
     activeEngagement = null,
+    providerInstances = [],
     busyAction = false,
     onCreateTask,
     onDispatchTask,
@@ -363,6 +365,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
         latestVerification={latestVerificationByTask.get(task.id) ?? null}
         dispatchCandidates={dispatchCandidates}
         allProjectBots={projectAgents}
+        providerInstances={providerInstances}
         selectedDispatchBotId={dispatchBotByTask[task.id] ?? ""}
         pendingOp={pendingOp}
         disabled={busyAction || pendingOp !== null}
@@ -371,8 +374,8 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
         onChangeDispatchBot={(id, agentId) =>
           setDispatchBotByTask((prev) => ({ ...prev, [id]: agentId }))
         }
-        onDispatch={(id, agentId) =>
-          void runTaskOp(id, "dispatch", () => onDispatchTask(id, agentId))
+        onDispatch={(id, agentId, explicitOverride) =>
+          void runTaskOp(id, "dispatch", () => onDispatchTask(id, agentId, explicitOverride))
         }
         onVerify={(id) => void runTaskOp(id, "verify", () => onVerifyTask(id))}
         onMerge={(id) => void runTaskOp(id, "merge", () => onMergeTask(id))}
@@ -394,7 +397,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
             type="button"
             className="todo-board-btn is-xs is-ghost"
             onClick={() => setLocalError(null)}
-            aria-label="Dismiss error"
+            aria-label="Fehler schließen"
           >
             <X size={12} strokeWidth={1.8} />
           </button>
@@ -410,36 +413,29 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
               {activeGoal ? (
                 <>
                   <span className={`todo-board-goal-chip is-${activeGoal.status}`}>
-                    Goal · {activeGoal.status}
+                    Ziel · {formatAgentStatusDe(activeGoal.status)}
                   </span>
-                  {goals.length > 1 && <span>{goals.length} project goals</span>}
+                  {goals.length > 1 && <span>{goals.length} Projektziele</span>}
                 </>
               ) : (
                 <span>
                   {project.name}
-                  {activeEngagement ? ` · ${activeEngagement.name} (${activeEngagement.role})` : " · All-Bots Todo Queue"}
+                  {activeEngagement ? ` · ${activeEngagement.name} (${activeEngagement.role})` : " · Aufgaben-Warteschlange"}
                 </span>
               )}
             </div>
-            <h2 className="todo-board-goal-title" title={activeGoal?.goal ?? project.name}>
-              {activeGoal ? activeGoal.goal : `${project.name} Todos`}
-            </h2>
+            <h1 className="todo-board-goal-title" title={activeGoal?.goal ?? project.name}>
+              {activeGoal ? activeGoal.goal : `${project.name} · Aufgaben`}
+            </h1>
           </div>
 
           <div className="todo-board-stats-col">
             <div className={`todo-board-ratio ${stats.allDone ? "is-complete" : ""}`.trim()}>
               {stats.allDone && <Sparkles size={13} strokeWidth={1.8} />}
               <span>
-                {stats.done} / {stats.total} done
+                {stats.done} / {stats.total} fertig · {stats.running} aktiv · {stats.review} Prüfung
               </span>
               <span className="todo-board-pct">{stats.pct}%</span>
-            </div>
-            <div className="todo-board-mini-counts">
-              <span>{stats.running} running</span>
-              <span>·</span>
-              <span>{stats.review} review</span>
-              <span>·</span>
-              <span>{stats.active} active</span>
             </div>
           </div>
         </div>
@@ -450,7 +446,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
           aria-valuenow={stats.pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-label="Todo completion progress"
+          aria-label="Aufgabenfortschritt"
         >
           <div
             className={`todo-board-progress-fill ${stats.allDone ? "is-complete" : ""}`.trim()}
@@ -460,7 +456,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
 
         {/* View Mode Switcher + Filter Pills */}
         <div className="todo-board-toolbar">
-          <div className="todo-board-segmented" role="tablist" aria-label="Todo board grouping">
+          <div className="todo-board-segmented" role="tablist" aria-label="Aufgaben-Gruppierung">
             <button
               type="button"
               role="tab"
@@ -469,7 +465,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
               onClick={() => setViewMode("all")}
             >
               <ListChecks size={12} strokeWidth={1.8} />
-              <span>All</span>
+              <span>Alle</span>
             </button>
             <button
               type="button"
@@ -479,7 +475,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
               onClick={() => setViewMode("by_bot")}
             >
               <Users size={12} strokeWidth={1.8} />
-              <span>By Bot</span>
+              <span>Nach Bot</span>
             </button>
             <button
               type="button"
@@ -489,7 +485,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
               onClick={() => setViewMode("by_status")}
             >
               <Layers size={12} strokeWidth={1.8} />
-              <span>By Status</span>
+              <span>Nach Status</span>
             </button>
           </div>
 
@@ -522,10 +518,10 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
 
       {/* Peer Task Requests (Pending Triage) */}
       {pendingTriageTasks.length > 0 && (
-        <section className="w6-triage-banner" data-testid="peer-triage-banner" aria-label="Peer Task Requests Pending Triage">
+        <section className="w6-triage-banner" data-testid="peer-triage-banner" aria-label="Offene Aufgabenanfragen der Bots">
           <div className="w6-triage-head">
             <span className="w6-triage-title">
-              Peer Task Requests (Pending Triage)
+              Bot-Aufgabenanfragen (Ausstehend)
             </span>
             <span className="w6-count-pill">{pendingTriageTasks.length}</span>
           </div>
@@ -541,8 +537,8 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                       <span className="w6-pill">P{reqTask.priority}</span>
                       <strong className="w6-triage-task-title">{reqTask.title}</strong>
                       {requester && (
-                        <span className="w6-pill is-subtle" title={`Requested by ${requester.name}`}>
-                          from {requester.name}
+                        <span className="w6-pill is-subtle" title={`Angefragt von ${requester.name}`}>
+                          von {requester.name}
                         </span>
                       )}
                     </div>
@@ -553,26 +549,26 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                   <div className="w6-triage-actions">
                     <select
                       className="todo-board-select"
-                      aria-label={`Assignee for ${reqTask.title}`}
+                      aria-label={`Zuständigkeit für ${reqTask.title}`}
                       value={assignId}
                       disabled={busyAction || pendingOp !== null}
                       onChange={(e) =>
                         setTriageAssignByTask((prev) => ({ ...prev, [reqTask.id]: e.target.value }))
                       }
                     >
-                      <option value="">Ready (unassigned)</option>
+                      <option value="">Bereit (nicht zugewiesen)</option>
                       {projectAgents
                         .filter((a) => a.scope === "peer" || a.scope === "sidekick")
                         .map((bot) => (
                           <option key={bot.id} value={bot.id}>
-                            {bot.name} ({bot.status})
+                            {bot.name} ({formatAgentStatusDe(bot.status)})
                           </option>
                         ))}
                     </select>
                     <button
                       type="button"
                       data-testid={`triage-approve-${reqTask.id}`}
-                      className="todo-board-btn is-xs is-primary"
+                      className="todo-board-btn is-xs"
                       disabled={!onTriageTask || busyAction || pendingOp !== null}
                       onClick={() =>
                         onTriageTask &&
@@ -582,7 +578,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                       }
                     >
                       <Check size={11} strokeWidth={2} />
-                      <span>{pendingOp === "triage" ? "Working…" : "Approve → Ready"}</span>
+                      <span>{pendingOp === "triage" ? "Läuft…" : "Freigeben → Bereit"}</span>
                     </button>
                     <button
                       type="button"
@@ -597,7 +593,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                       }
                     >
                       <X size={11} strokeWidth={2} />
-                      <span>Reject</span>
+                      <span>Ablehnen</span>
                     </button>
                   </div>
                 </div>
@@ -618,8 +614,8 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
             type="text"
             className="todo-board-quickadd-input"
             data-testid="todo-quick-add-input"
-            aria-label="Add a todo for the bots"
-            placeholder="Add a todo for the bots..."
+            aria-label="Aufgabe für die Bots hinzufügen"
+            placeholder="Aufgabe für die Bots hinzufügen…"
             value={title}
             disabled={busyAction || submitting}
             onChange={(e) => setTitle(e.target.value)}
@@ -627,7 +623,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
 
           <select
             className="todo-board-select"
-            aria-label="Todo priority"
+            aria-label="Priorität"
             value={priority}
             disabled={busyAction || submitting}
             onChange={(e) => setPriority(Number(e.target.value))}
@@ -641,18 +637,18 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
 
           <select
             className="todo-board-select"
-            aria-label="Assign bot"
+            aria-label="Bot zuweisen"
             value={quickBotId}
             disabled={busyAction || submitting}
             onChange={(e) => setQuickBotId(e.target.value)}
-            title="Optional bot assignee"
+            title="Optionaler Bot"
           >
-            <option value="">Auto / Any Peer</option>
+            <option value="">Auto / Beliebiger Bot</option>
             {projectAgents
               .filter((a) => a.scope === "peer" || a.scope === "sidekick")
               .map((bot) => (
                 <option key={bot.id} value={bot.id} disabled={!isDispatchablePeer(bot)}>
-                  {bot.name} ({bot.status})
+                  {bot.name} ({formatAgentStatusDe(bot.status)})
                 </option>
               ))}
           </select>
@@ -663,7 +659,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
             onClick={() => setShowSpecDrawer((v) => !v)}
             aria-expanded={showSpecDrawer}
           >
-            <span>Spec &amp; DAG</span>
+            <span>Spez. &amp; DAG</span>
             {(dependsOn.length > 0 || specMd.trim().length > 0) && (
               <span className="todo-board-section-count">
                 {dependsOn.length > 0 ? dependsOn.length : "1"}
@@ -679,10 +675,10 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
             <Plus size={13} strokeWidth={2} />
             <span>
               {submitting
-                ? "Adding…"
+                ? "Wird erstellt…"
                 : quickBotId && !quickHasUnmetDeps
-                  ? "Add & Dispatch"
-                  : "Add Todo"}
+                  ? "Hinzufügen & Starten"
+                  : "Aufgabe hinzufügen"}
             </span>
           </button>
         </div>
@@ -692,8 +688,8 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
             <textarea
               className="todo-board-textarea"
               rows={3}
-              aria-label="Todo specification markdown"
-              placeholder="Markdown specification, acceptance criteria, or file hints (optional)..."
+              aria-label="Aufgabenspezifikation (Markdown)"
+              placeholder="Markdown-Spezifikation, Akzeptanzkriterien oder Dateihinweise (optional)…"
               value={specMd}
               disabled={busyAction || submitting}
               onChange={(e) => setSpecMd(e.target.value)}
@@ -701,7 +697,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
             {tasks.length > 0 && (
               <div className="todo-board-dag-picker">
                 <span className="todo-board-dag-label">
-                  Blocking prerequisites (selected: {dependsOn.length})
+                  Blockierende Voraussetzungen (gewählt: {dependsOn.length})
                 </span>
                 <div className="todo-board-dag-chips">
                   {tasks.map((candidate) => {
@@ -730,24 +726,23 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
       {tasks.length === 0 ? (
         <div className="todo-board-empty">
           <CheckCircle2 size={24} strokeWidth={1.5} color="var(--ink-faint)" />
-          <div className="todo-board-empty-title">No todos in {project.name} yet</div>
+          <div className="todo-board-empty-title">Noch keine Aufgaben in {project.name}</div>
           <p className="todo-board-empty-sub">
-            Add a todo above to queue work for the Bear crew, or steer the Team Lead in Group Chat to
-            decompose a goal automatically.
+            Füge oben eine Aufgabe für das Team hinzu oder steuere den Team-Lead im Gruppen-Chat, um ein Ziel automatisch aufzuteilen.
           </p>
         </div>
       ) : filteredTasks.length === 0 ? (
         <div className="todo-board-empty">
-          <div className="todo-board-empty-title">No matching todos for "{filterMode}"</div>
+          <div className="todo-board-empty-title">Keine passenden Aufgaben für „{FILTER_OPTIONS.find((o) => o.id === filterMode)?.label ?? filterMode}“</div>
           <p className="todo-board-empty-sub">
-            Switch filters to view active, review, or completed items.
+            Wechsle den Filter, um aktive, zu prüfende oder erledigte Aufgaben zu sehen.
           </p>
           <button
             type="button"
             className="todo-board-btn"
             onClick={() => setFilterMode("all")}
           >
-            Show all todos
+            Alle Aufgaben anzeigen
           </button>
         </div>
       ) : (
@@ -755,10 +750,10 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
           {viewMode === "all" && (
             <>
               {filterMode !== "done" && openTasks.length > 0 && (
-                <section className="todo-board-section" aria-label="Open todos">
+                <section className="todo-board-section" aria-label="Offene Aufgaben">
                   <div className="todo-board-section-head">
                     <span className="todo-board-section-meta" style={{ fontWeight: 600, color: "var(--ink-secondary)" }}>
-                      <span>Active &amp; Queued</span>
+                      <span>Aktiv &amp; Geplant</span>
                       <span className="todo-board-section-count">{openTasks.length}</span>
                     </span>
                   </div>
@@ -771,12 +766,12 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
               {filterMode !== "done" && openTasks.length === 0 && completedTasks.length > 0 && (
                 <div className="todo-board-empty" style={{ padding: "18px 16px" }}>
                   <Sparkles size={18} strokeWidth={1.6} color="var(--status-success-ink)" />
-                  <div className="todo-board-empty-title">All open todos are completed!</div>
+                  <div className="todo-board-empty-title">Alle offenen Aufgaben sind erledigt!</div>
                 </div>
               )}
 
               {completedTasks.length > 0 && filterMode !== "active" && filterMode !== "review" && (
-                <section className="todo-board-section" aria-label="Completed todos">
+                <section className="todo-board-section" aria-label="Erledigte Aufgaben">
                   <div className="todo-board-section-head">
                     <button
                       type="button"
@@ -789,7 +784,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                         strokeWidth={2}
                         className={`todo-board-section-chevron ${isCompletedOpen ? "is-open" : ""}`.trim()}
                       />
-                      <span>Completed ({completedTasks.length})</span>
+                      <span>Erledigt ({completedTasks.length})</span>
                     </button>
                   </div>
                   {isCompletedOpen && (
@@ -824,7 +819,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                           strokeWidth={2}
                           className={`todo-board-section-chevron ${!isCollapsed ? "is-open" : ""}`.trim()}
                         />
-                        {!groupBot && <span>Unassigned Queue</span>}
+                        {!groupBot && <span>Nicht zugewiesen</span>}
                       </button>
 
                       {groupBot && meta && (
@@ -851,7 +846,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
 
                     {groupBot && (
                       <span className="todo-board-section-meta">
-                        <span className="todo-board-pill">{groupBot.status}</span>
+                        <span className="todo-board-pill">{formatAgentStatusDe(groupBot.status)}</span>
                       </span>
                     )}
                   </div>
@@ -860,7 +855,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                     <div className="todo-board-rows-card">
                       {group.tasks.length === 0 ? (
                         <div className="todo-board-bot-empty-hint">
-                          No todos assigned to {groupBot?.name ?? "this bot"} right now.
+                          Aktuell keine Aufgaben für {groupBot?.name ?? "diesen Bot"}.
                         </div>
                       ) : (
                         group.tasks.map((task, idx) => renderTaskRow(task, idx))

@@ -11,6 +11,7 @@ import {
   type DebateMessageRecord,
   type DebateRecord,
   type DecisionSecondOpinion,
+  type ExplicitRouteOverride,
   type HubConfig,
   type PermissionRequestRecord,
   type ProjectEngagementRecord,
@@ -34,6 +35,7 @@ import { TraceService } from "../diagnostics/traceService";
 import { EscalationService } from "../escalations/escalationService";
 import { captureCheckpoint } from "../git/worktrees";
 import { DaemonKernel } from "../kernel";
+import { McpServerRegistry } from "../mcp/mcpServerRegistry";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { loadActivePluginBlocks, SelfModManager } from "../phase3/selfMod";
 import { IndependentVerifier } from "../phase3/verifier";
@@ -50,6 +52,17 @@ import {
   handleAnnotationCreate as handleAnnotationCreateImpl,
   handleAnnotationResolve as handleAnnotationResolveImpl,
 } from "./engineAnnotationCommands";
+import {
+  handleMcpBindBot as handleMcpBindBotImpl,
+  handleMcpDelete as handleMcpDeleteImpl,
+  handleMcpList as handleMcpListImpl,
+  handleMcpTest as handleMcpTestImpl,
+  handleMcpUpsert as handleMcpUpsertImpl,
+  handleProviderInstanceDelete as handleProviderInstanceDeleteImpl,
+  handleProviderInstanceList as handleProviderInstanceListImpl,
+  handleProviderInstanceTest as handleProviderInstanceTestImpl,
+  handleProviderInstanceUpsert as handleProviderInstanceUpsertImpl,
+} from "./engineByosMcpCommands";
 import {
   handleBotMessage as handleBotMessageImpl,
   handleBotNewContext as handleBotNewContextImpl,
@@ -81,6 +94,7 @@ import {
   handleProfileUpdate as handleProfileUpdateImpl,
   handleProfileUpdateMemory as handleProfileUpdateMemoryImpl,
 } from "./engineEngagementCommands";
+import { ProjectMergeQueue } from "../git/mergeQueue";
 import {
   cleanupUnusedWorktreeOnHardStop as cleanupUnusedWorktreeOnHardStopImpl,
   executeCheckpointRollback as executeCheckpointRollbackImpl,
@@ -88,9 +102,18 @@ import {
   handleCheckpointList as handleCheckpointListImpl,
   handleCheckpointRollback as handleCheckpointRollbackImpl,
   handleInboxDismiss as handleInboxDismissImpl,
+  handleMergeQueueEnqueue as handleMergeQueueEnqueueImpl,
+  handleMergeQueueStatus as handleMergeQueueStatusImpl,
   handleProjectArchive as handleProjectArchiveImpl,
+  handleTaskCancel as handleTaskCancelImpl,
   handleTaskMerge as handleTaskMergeImpl,
 } from "./engineGitOperations";
+import {
+  executeTeamChatTurn as executeTeamChatTurnImpl,
+  handleTeamChatHistory as handleTeamChatHistoryImpl,
+  handleTeamChatSend as handleTeamChatSendImpl,
+  handleTeamPmMessage as handleTeamPmMessageImpl,
+} from "./engineTeamChatCommands";
 import { handleMcpToolCall as handleMcpToolCallImpl } from "./engineMcpTools";
 import { registerOutboxHandlers as registerOutboxHandlersImpl } from "./engineOutbox";
 import {
@@ -171,7 +194,9 @@ export class OrchestrationEngine {
   private readonly agentTurnPrefs = new Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>();
   private readonly agentControlGen = new Map<string, number>();
   private readonly activeAgentTurns = new Map<string, number>();
+  private lastTurnEndedAt = 0;
   private readonly activeAgentEffectIds = new Map<string, string>();
+  private readonly activePmHandoverHops = new Map<string, { hop: number; setAt: number }>();
   private readonly kernel: DaemonKernel<EngineOperations>;
   private readonly costLedgerService: CostLedgerService;
   private readonly escalationService: EscalationService;
@@ -188,6 +213,8 @@ export class OrchestrationEngine {
   private readonly botEvolutionService: BotEvolutionService;
   private readonly subagentManager: SubagentManager;
   private readonly autonomyLoop: AutonomyLoop;
+  private readonly mergeQueue: ProjectMergeQueue;
+  private readonly mcpServerRegistry: McpServerRegistry;
   private readonly ops: EngineOperations;
   private boundPort: number | null = null;
   private shuttingDown = false;
@@ -207,6 +234,7 @@ export class OrchestrationEngine {
     this.kernel.provide("db", db);
     this.kernel.provide("core", core);
     this.kernel.provide("runtimeCfg", runtimeCfg);
+    this.memory.setActivityGuard(() => this.getTurnActivityState());
 
     this.costLedgerService = new CostLedgerService(this.kernel.ctx.fork("costLedger", "pending"), {
       db,
@@ -256,6 +284,7 @@ export class OrchestrationEngine {
       onCheckpointPark: () => {
         this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
       },
+      getQuietStatusProjection: () => this.getQuietStatusProjection(),
     });
 
     this.schedulerService = new SchedulerService(this.kernel.ctx.fork("scheduler", "pending"), {
@@ -474,11 +503,18 @@ export class OrchestrationEngine {
       botEvolutionService: this.botEvolutionService,
       subagentManager: this.subagentManager,
       autonomyLoop: this.autonomyLoop,
+      mergeQueue: (this.mergeQueue = new ProjectMergeQueue()),
+      mcpServerRegistry: (this.mcpServerRegistry = new McpServerRegistry(
+        this.db,
+        () => this.runtimeCfg.secrets,
+        this.scrubber,
+      )),
       metaAgentId: this.metaAgentId,
       sessionHandles: this.sessionHandles,
       agentTurnPrefs: this.agentTurnPrefs,
       agentControlGen: this.agentControlGen,
       activeAgentEffectIds: this.activeAgentEffectIds,
+      activePmHandoverHops: this.activePmHandoverHops,
       getBoundPort: () => this.boundPort,
       getDaemonUrl: () => this.getDaemonUrl(),
       mintMcpToken: (projectId, agentId, sessionId, scope, engagementId) =>
@@ -499,13 +535,14 @@ export class OrchestrationEngine {
       runAgentTurn: (agentId, userText, opts) => this.runAgentTurn(agentId, userText, opts),
       recordTurnFailure: (params) => this.recordTurnFailure(params),
       cleanupUnusedWorktreeOnHardStop: (agentId) => this.cleanupUnusedWorktreeOnHardStop(agentId),
-      executePeerTask: (projectId, taskId, agentId) => this.executePeerTask(projectId, taskId, agentId),
+      executePeerTask: (projectId, taskId, agentId, opts) => this.executePeerTask(projectId, taskId, agentId, opts),
       executeTaskVerification: (projectId, taskId, checks) => this.executeTaskVerification(projectId, taskId, checks),
       executeDebatePmEscalation: (projectId, debateId) => this.executeDebatePmEscalation(projectId, debateId),
       executeSelfModVerification: (proposalId) => this.executeSelfModVerification(proposalId),
       executeCheckpointRollback: (projectId, agentId, currentCwd, checkpointId) =>
         this.executeCheckpointRollback(projectId, agentId, currentCwd, checkpointId),
       executeTaskMerge: (params) => this.executeTaskMerge(params),
+      executeTeamChatTurn: (params) => executeTeamChatTurnImpl(this.ops, params),
       executeQuickRun: (params) => executeQuickRunImpl(this.ops, params),
       executeEngagementCrossCheck: (params) => executeEngagementCrossCheckImpl(this.ops, params),
       executeBotEvolution: (payload) => this.executeBotEvolution(payload),
@@ -530,6 +567,24 @@ export class OrchestrationEngine {
 
   public getKernel(): DaemonKernel<EngineOperations> {
     return this.kernel;
+  }
+
+  public getMergeQueue(projectId: string) {
+    return this.mergeQueue.getQueue(projectId);
+  }
+
+  public getMcpServerRegistry(): McpServerRegistry {
+    return this.mcpServerRegistry;
+  }
+
+  public getTeamChatSnapshot(engagementId: string) {
+    const engagement = this.db.getProjectEngagement(engagementId);
+    if (!engagement) return { engagementId, messages: [] };
+    return {
+      projectId: engagement.projectId,
+      engagementId: engagement.id,
+      messages: this.db.listTeamChatMessages(engagement.projectId, engagement.id, 100),
+    };
   }
 
   public getCostLedgerService(): CostLedgerService {
@@ -594,10 +649,21 @@ export class OrchestrationEngine {
     return this.previewService;
   }
 
+  public getTurnActivityState(): { activeTurns: number; lastTurnEndedAt: number } {
+    let activeTurns = 0;
+    for (const count of this.activeAgentTurns.values()) {
+      activeTurns += count;
+    }
+    return { activeTurns, lastTurnEndedAt: this.lastTurnEndedAt };
+  }
+
   private bumpActiveAgentTurns(agentId: string, delta: number): void {
     const next = Math.max(0, (this.activeAgentTurns.get(agentId) ?? 0) + delta);
     if (next === 0) this.activeAgentTurns.delete(agentId);
     else this.activeAgentTurns.set(agentId, next);
+    if (delta < 0) {
+      this.lastTurnEndedAt = Date.now();
+    }
   }
 
   private evictAgentControlStateIfInactive(agentId: string): void {
@@ -723,6 +789,7 @@ export class OrchestrationEngine {
     this.sessionHandles.clear();
     this.mcpTokens.clear();
     this.activeAgentEffectIds.clear();
+    this.activePmHandoverHops.clear();
   }
 
   public async shutdown(): Promise<void> {
@@ -736,23 +803,14 @@ export class OrchestrationEngine {
     this.sessionHandles.clear();
     this.mcpTokens.clear();
     this.activeAgentEffectIds.clear();
+    this.activePmHandoverHops.clear();
   }
 
   private getMetaPromptSpec(): { identity: string; toolsBrief: string } {
     return {
       identity:
-        "You are the Bot-Factory Meta-Orchestrator (Main Managing Agent). You keep the human's main Chat-Tab calm, concise, and strategic while directly managing projects, runtime configuration, bots, task boards, schedules, quick runs, crew blueprints, and Team Lead delegations.",
-      toolsBrief: [
-        "Direct management tools available to you:",
-        "- Projects: `bf_projects_list`, `bf_project_create` (provision projects under ~/bot-factory/projects/<slug>/ with optional externalRepoPath & verifyChecks).",
-        "- Read-Only Repo & Artifacts: `bf_repo_tree`, `bf_repo_read`, `bf_repo_diff` (strictly read-only), `bf_artifact_write` (strictly confined to `plans/`, `artifacts/`, `handoffs/`).",
-        "- Config & Routing: `bf_config_get` (inspect scrubbed providers, models, routing defaults, hub host/port, memory & guardrails), `bf_config_update` (hot-reload config patches and per-project routing overrides).",
-        "- Bots: `bf_bot_spawn` (spawn project, peer, sidekick, or verifier bots), `bf_bot_update_model` (switch a bot's provider & model), `bf_bot_message` (send a direct orchestrator message to any project bot).",
-        "- Tasks, Crews & Missions: `bf_task_list`, `bf_task_create`, `bf_task_update`, `bf_task_dispatch`, `bf_team_delegate`, `bf_team_status`, `bf_quick_run` (single-bot isolated quick run + blind verification), `bf_blueprint_spawn` (4-tier crew DAG mission).",
-        "- Schedules: `bf_schedule_create`, `bf_schedule_list`, `bf_schedule_pause`, `bf_schedule_delete`.",
-        "- Memory: `bf_memory_search`, `bf_memory_remember`, `bf_memory_update_l1`, `bf_memory_forget`.",
-        "Use these tools directly when asked rather than claiming you cannot inspect or update config, bots, or tasks.",
-      ].join("\n"),
+        "You are the Bot-Factory Meta-Orchestrator. Keep the main Chat-Tab concise while managing projects, bots, tasks, teams, memory, skills, MCP bindings, and delegations.",
+      toolsBrief: "Tools: bf_project_create, bf_config_get, bf_config_update, bf_bot_spawn, bf_bot_update_model, bf_bot_message, bf_task_list, bf_task_create, bf_task_update, bf_task_dispatch, bf_team_delegate, bf_team_status, bf_skill_draft, bf_selfmod_propose, bf_mcp_bind.",
     };
   }
 
@@ -1175,6 +1233,40 @@ export class OrchestrationEngine {
         return this.handleSkillForgeFromTask(cmd);
       case "skill.scan":
         return this.handleSkillScan(cmd);
+      case "team_chat.send":
+        return handleTeamChatSendImpl(this.ops, cmd);
+      case "team_chat.history":
+        return handleTeamChatHistoryImpl(this.ops, cmd);
+      case "team.pm_message":
+        return handleTeamPmMessageImpl(this.ops, cmd);
+      case "merge_queue.enqueue":
+        return handleMergeQueueEnqueueImpl(this.ops, cmd);
+      case "merge_queue.status":
+        return handleMergeQueueStatusImpl(this.ops, cmd);
+      case "task.cancel":
+        return handleTaskCancelImpl(this.ops, cmd);
+      case "provider_instance.list":
+        return handleProviderInstanceListImpl(this.ops, cmd);
+      case "provider_instance.upsert":
+        return handleProviderInstanceUpsertImpl(this.ops, cmd);
+      case "provider_instance.delete":
+        return handleProviderInstanceDeleteImpl(this.ops, cmd);
+      case "provider_instance.test":
+        return handleProviderInstanceTestImpl(this.ops, cmd);
+      case "mcp.list":
+        return handleMcpListImpl(this.ops, cmd);
+      case "mcp.upsert":
+        return handleMcpUpsertImpl(this.ops, cmd);
+      case "mcp.delete":
+        return handleMcpDeleteImpl(this.ops, cmd);
+      case "mcp.test":
+        return handleMcpTestImpl(this.ops, cmd);
+      case "mcp.bind_bot":
+        return handleMcpBindBotImpl(this.ops, cmd);
+      case "escalation.decide":
+        return this.handleEscalationDecide(cmd);
+      case "escalation.snooze":
+        return this.escalationService.handleEscalationSnooze(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -1188,10 +1280,16 @@ export class OrchestrationEngine {
     if (res.escalation.kind === "permission" && res.resumedMode === "live_wait" && res.escalation.agentId) {
       const ag = this.db.getAgent(res.escalation.agentId);
       if (ag && ag.status === "requires_action") {
+        const summary = `Permission ${cmd.decision}: ${res.escalation.title.slice(0, 50)}`;
         this.db.runAtomicWrite(() => {
           this.db.updateAgentStatus(ag.id, "working", {
-            lastSummary: `Permission ${cmd.decision}: ${res.escalation.title.slice(0, 50)}`,
+            lastSummary: summary,
           });
+        });
+        this.core.emitDirectEvent("global:status", "agent.status", {
+          agentId: ag.id,
+          status: "working",
+          lastSummary: summary,
         });
       }
       const resolvedEvent = {
@@ -1232,7 +1330,11 @@ export class OrchestrationEngine {
       }
     }
 
-    if (res.escalation.kind === "merge_approval" && res.escalation.taskId && res.escalation.projectId) {
+    if (
+      (res.escalation.kind === "merge_approval" || res.escalation.kind === "pr_merge") &&
+      res.escalation.taskId &&
+      res.escalation.projectId
+    ) {
       const norm = cmd.decision.trim().toLowerCase();
       if (norm === "approve_merge" || norm === "approve" || norm === "merge") {
         const task = this.db.getTask(res.escalation.taskId);
@@ -1261,6 +1363,83 @@ export class OrchestrationEngine {
           });
           this.core.emitDirectEvent(`project:${task.projectId}:board`, "task.updated", this.db.getTask(task.id));
           this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+        }
+      }
+    }
+
+    return res;
+  }
+
+  private handleEscalationDecide(cmd: Extract<RpcCommand, { type: "escalation.decide" }>) {
+    const res = this.escalationService.handleEscalationDecide(cmd);
+
+    if (res.escalation.agentId) {
+      const ag = this.db.getAgent(res.escalation.agentId);
+      if (ag && ag.status === "requires_action") {
+        const nextStatus = res.resumedMode === "live_wait" ? "working" : "idle";
+        const summary = `Escalation ${cmd.decision}: ${res.escalation.title.slice(0, 50)}`;
+        this.db.runAtomicWrite(() => {
+          this.db.updateAgentStatus(ag.id, nextStatus, { lastSummary: summary });
+        });
+        this.core.emitDirectEvent("global:status", "agent.status", {
+          agentId: ag.id,
+          status: nextStatus,
+          lastSummary: summary,
+        });
+        this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+      }
+    }
+
+    if (res.escalation.kind === "permission" && res.resumedMode === "live_wait" && res.escalation.agentId) {
+      const resolvedEvent = {
+        permissionId: res.escalation.id,
+        id: res.escalation.id,
+        agentId: res.escalation.agentId,
+        sessionId: res.escalation.sessionId ?? null,
+        decision: cmd.decision,
+        status: cmd.decision === "deny" ? ("denied" as const) : ("allowed" as const),
+        resolvedAt: Date.now(),
+      };
+      this.core.emitDirectEvent("global:status", "permission.resolved", resolvedEvent);
+      this.core.emitDirectEvent(`bot:${res.escalation.agentId}:timeline`, "permission.resolved", resolvedEvent);
+    }
+
+    if (res.resumedMode === "checkpoint_park" && res.resumeInfo) {
+      const info = res.resumeInfo;
+      try {
+        this.handleTaskDispatch({
+          commandId: newId("cmd"),
+          type: "task.dispatch",
+          projectId: info.projectId,
+          taskId: info.taskId,
+          agentId: info.agentId ?? undefined,
+          autonomous: Boolean(info.missionId),
+        });
+      } catch {
+        this.autonomyLoop.dispatchUnblockedTasks(info.projectId, info.missionId ?? undefined);
+      }
+    }
+
+    if (
+      (res.escalation.kind === "merge_approval" || res.escalation.kind === "pr_merge") &&
+      res.escalation.taskId &&
+      res.escalation.projectId
+    ) {
+      const norm = cmd.decision.trim().toLowerCase();
+      if (norm === "approve_merge" || norm === "approve" || norm === "merge") {
+        const task = this.db.getTask(res.escalation.taskId);
+        if (task && task.status === "verified") {
+          try {
+            this.handleTaskMerge({
+              commandId: newId("cmd"),
+              type: "task.merge",
+              projectId: res.escalation.projectId,
+              taskId: res.escalation.taskId,
+              strategy: "squash",
+            });
+          } catch {
+            // Merge preconditions may require manual action
+          }
         }
       }
     }
@@ -1563,8 +1742,13 @@ export class OrchestrationEngine {
     return cleanupUnusedWorktreeOnHardStopImpl(this.ops, agentId);
   }
 
-  private async executePeerTask(projectId: string, taskId: string, agentId: string): Promise<void> {
-    return executePeerTaskImpl(this.ops, projectId, taskId, agentId);
+  private async executePeerTask(
+    projectId: string,
+    taskId: string,
+    agentId: string,
+    opts?: { explicitOverride?: ExplicitRouteOverride },
+  ): Promise<void> {
+    return executePeerTaskImpl(this.ops, projectId, taskId, agentId, opts);
   }
 
   private async runAgentTurn(
@@ -1579,6 +1763,7 @@ export class OrchestrationEngine {
       missionId?: string;
       reasoningEffort?: ReasoningEffort;
       autonomyLevel?: AutonomyLevel;
+      explicitOverride?: ExplicitRouteOverride;
     },
   ): Promise<{ ok: boolean; text: string; error?: string; aborted?: boolean }> {
     return runAgentTurnImpl(this.ops, agentId, userText, opts);

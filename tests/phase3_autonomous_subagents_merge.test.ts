@@ -425,11 +425,11 @@ async function handleMessage(msg: any): Promise<void> {
           return;
         }
 
-        // Attempt 1: list 23 scoped-peer MCP tools, spawn readonly + code subagents, wait, check status, kill readonly, apply code patch
+        // Attempt 1: list 31 scoped-peer MCP tools (23 base + 8 Wave 6 coding tools), spawn readonly + code subagents, wait, check status, kill readonly, apply code patch
         const listRes = await mcpClient.request("tools/list", {});
         const toolCount = Array.isArray(listRes?.tools) ? listRes.tools.length : 0;
-        if (toolCount !== 23) {
-          throw new Error("expected_23_mcp_tools_got_" + toolCount);
+        if (toolCount !== 31) {
+          throw new Error("expected_31_mcp_tools_got_" + toolCount);
         }
 
         const roSpawn = await mcpClient.callTool("bf_subagent_spawn", {

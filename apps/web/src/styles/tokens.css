@@ -8,22 +8,24 @@
   color-scheme: dark;
 
   /* ------------------------------------------------------------------------
-     1. Dark Monochrome Surface & Ink Palette (#09090b)
+     1. Dark Monochrome Surface & Ink Palette (#171717)
      ------------------------------------------------------------------------ */
-  --bg-canvas: #09090b;
-  --bg-surface: #111113;
-  --bg-surface-subtle: #18181b;
-  --bg-elevated: #18181b;
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-pill: #18181b;
-  --bg-active: rgba(255, 255, 255, 0.09);
-  --bg-overlay: rgba(9, 9, 11, 0.78);
+  --bg-canvas: #171717;
+  --bg-surface: #1a1a1a;
+  --bg-surface-subtle: #1b1b1b;
+  --bg-thread: #212121;
+  --bg-block: #1b1b1b;
+  --bg-elevated: #242424;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-pill: #242424;
+  --bg-active: rgba(255, 255, 255, 0.08);
+  --bg-overlay: rgba(23, 23, 23, 0.8);
 
-  --studio-panel: #111113;
-  --studio-message: #111113;
-  --studio-selected: rgba(255, 255, 255, 0.09);
-  --studio-outgoing: #18181b;
-  --studio-outgoing-ink: #fafafa;
+  --studio-panel: #1a1a1a;
+  --studio-message: #212121;
+  --studio-selected: rgba(255, 255, 255, 0.08);
+  --studio-outgoing: #242424;
+  --studio-outgoing-ink: #ededed;
 
   /* Crisp SaaS Radii */
   --studio-row-radius: 6px;
@@ -31,84 +33,95 @@
   --studio-message-radius: 8px;
   --studio-composer-radius: 12px;
 
-  /* Clean 1px Hairlines */
-  --border-subtle: #1f1f23;
-  --border-hairline: #27272a;
-  --border-strong: #3f3f46;
+  /* Crisp 1px Hairlines */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
 
-  /* Monochrome Ink Scale */
-  --ink-primary: #fafafa;
-  --ink-secondary: #d4d4d8;
-  --ink-muted: #a1a1aa;
-  --ink-faint: #71717a;
+  /* Monochrome Ink Scale (>= 7:1 primary/secondary, >= 4.7:1 muted/faint) */
+  --ink-primary: #ededed;
+  --ink-secondary: #b8b8b8;
+  --ink-muted: #909090;
+  --ink-faint: #8c8c8c;
+
+  --brand-badge-bg: #ffffff;
+  --brand-badge-fg: #171717;
 
   /* Monochrome Accent Tokens (neutral grays/white — zero cobalt/purple) */
-  --accent-cobalt: #ffffff;
-  --accent-cobalt-deep: #27272a;
-  --accent-cobalt-hover: #e4e4e7;
-  --accent-cobalt-soft: rgba(255, 255, 255, 0.08);
-  --accent-cobalt-border: #3f3f46;
-  --accent-cobalt-ink: #fafafa;
+  --accent-cobalt: #ededed;
+  --accent-cobalt-deep: #2b2b2b;
+  --accent-cobalt-hover: #ffffff;
+  --accent-cobalt-soft: rgba(255, 255, 255, 0.07);
+  --accent-cobalt-border: #3a3a3a;
+  --accent-cobalt-ink: #ededed;
 
-  /* Semantic Status Signals (dots & subtle badges only) */
+  /* Semantic Status Signals (dots & subtle lines only) */
   --accent-vermilion: #ef4444;
   --accent-vermilion-soft: rgba(239, 68, 68, 0.12);
   --accent-vermilion-border: rgba(239, 68, 68, 0.34);
   --accent-amber: #f59e0b;
   --accent-mint: #22c55e;
 
+  --pill-working-bg: rgba(34, 197, 94, 0.12);
+  --pill-working-border: rgba(34, 197, 94, 0.28);
+  --pill-working-ink: #4ade80;
+  --needs-bar-bg: rgba(245, 158, 11, 0.07);
+  --needs-bar-border: rgba(245, 158, 11, 0.24);
+  --diff-add-ink: #4ade80;
+  --diff-del-ink: #f87171;
+
   /* Solid Inverted B&W Primary CTAs */
-  --action-primary-bg: #ffffff;
-  --action-primary-hover: #e4e4e7;
-  --action-primary-active: #d4d4d8;
-  --action-primary-fg: #09090b;
+  --action-primary-bg: #ededed;
+  --action-primary-hover: #ffffff;
+  --action-primary-active: #d4d4d4;
+  --action-primary-fg: #171717;
 
   /* Compatibility Aliases (Monochrome Neutral) */
-  --accent-orange: #ffffff;
-  --accent-orange-hover: #e4e4e7;
-  --accent-orange-soft: rgba(255, 255, 255, 0.08);
-  --accent-orange-border: #3f3f46;
-  --accent-orange-ink: #fafafa;
+  --accent-orange: #ededed;
+  --accent-orange-hover: #ffffff;
+  --accent-orange-soft: rgba(255, 255, 255, 0.07);
+  --accent-orange-border: #3a3a3a;
+  --accent-orange-ink: #ededed;
 
   /* Per-Role Editorial Rule Tokens (Monochrome Zinc Scale) */
-  --bubble-user-bg: #18181b;
-  --bubble-user-border: #27272a;
-  --bubble-user-fg: #fafafa;
+  --bubble-user-bg: #242424;
+  --bubble-user-border: #2b2b2b;
+  --bubble-user-fg: #ededed;
 
   --bubble-orch-bg: transparent;
-  --bubble-orch-border: #27272a;
-  --bubble-orch-accent: #fafafa;
-  --bubble-orch-fg: #fafafa;
+  --bubble-orch-border: #2b2b2b;
+  --bubble-orch-accent: #ededed;
+  --bubble-orch-fg: #ededed;
 
   --bubble-lead-bg: rgba(255, 255, 255, 0.04);
-  --bubble-lead-border: #27272a;
-  --bubble-lead-accent: #d4d4d8;
-  --bubble-lead-fg: #fafafa;
+  --bubble-lead-border: #2b2b2b;
+  --bubble-lead-accent: #a9a9a9;
+  --bubble-lead-fg: #ededed;
 
   --bubble-builder-bg: rgba(255, 255, 255, 0.04);
-  --bubble-builder-border: #27272a;
-  --bubble-builder-accent: #a1a1aa;
-  --bubble-builder-fg: #fafafa;
+  --bubble-builder-border: #2b2b2b;
+  --bubble-builder-accent: #8b8b8b;
+  --bubble-builder-fg: #ededed;
 
   --bubble-artist-bg: rgba(255, 255, 255, 0.04);
-  --bubble-artist-border: #27272a;
-  --bubble-artist-accent: #d4d4d8;
-  --bubble-artist-fg: #fafafa;
+  --bubble-artist-border: #2b2b2b;
+  --bubble-artist-accent: #a9a9a9;
+  --bubble-artist-fg: #ededed;
 
   --bubble-research-bg: rgba(255, 255, 255, 0.03);
-  --bubble-research-border: #27272a;
-  --bubble-research-accent: #a1a1aa;
-  --bubble-research-fg: #fafafa;
+  --bubble-research-border: #2b2b2b;
+  --bubble-research-accent: #8b8b8b;
+  --bubble-research-fg: #ededed;
 
   --bubble-verifier-bg: rgba(245, 158, 11, 0.07);
   --bubble-verifier-border: rgba(245, 158, 11, 0.28);
   --bubble-verifier-accent: #f59e0b;
-  --bubble-verifier-fg: #fafafa;
+  --bubble-verifier-fg: #ededed;
 
   --bubble-cub-bg: rgba(255, 255, 255, 0.03);
-  --bubble-cub-border: #27272a;
-  --bubble-cub-accent: #71717a;
-  --bubble-cub-fg: #d4d4d8;
+  --bubble-cub-border: #2b2b2b;
+  --bubble-cub-accent: #6f6f6f;
+  --bubble-cub-fg: #a9a9a9;
 
   --human-bubble-bg: var(--bubble-user-bg);
   --human-bubble-fg: var(--bubble-user-fg);
@@ -116,9 +129,9 @@
   /* ------------------------------------------------------------------------
      2. Semantic Status Tokens (Subtle Emerald / Amber / Red)
      ------------------------------------------------------------------------ */
-  --status-active-ink: #fafafa;
+  --status-active-ink: #ededed;
   --status-active-bg: rgba(255, 255, 255, 0.08);
-  --status-active-border: #3f3f46;
+  --status-active-border: #3a3a3a;
 
   --status-success-ink: #22c55e;
   --status-success-bg: rgba(34, 197, 94, 0.1);
@@ -133,22 +146,22 @@
   --status-danger-border: rgba(239, 68, 68, 0.3);
 
   /* 3D Studio Stage */
-  --stage-3d-bg: #09090b;
+  --stage-3d-bg: #171717;
   --stage-3d-grid: rgba(255, 255, 255, 0.12);
   --stage-3d-pin-bg: #ffffff;
-  --stage-3d-pin-fg: #09090b;
+  --stage-3d-pin-fg: #171717;
 
   /* ------------------------------------------------------------------------
      3. Thinking Orbs — Monochrome Zinc Shell
      ------------------------------------------------------------------------ */
-  --orb-ink: #fafafa;
+  --orb-ink: #ededed;
   --orb-ink-soft: rgba(250, 250, 250, 0.62);
-  --orb-shell-bg: linear-gradient(180deg, #18181b 0%, #111113 100%);
-  --orb-shell-border: #3f3f46;
+  --orb-shell-bg: linear-gradient(180deg, #1b1b1b 0%, #1a1a1a 100%);
+  --orb-shell-border: #3a3a3a;
   --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.1);
 
   --orb-idle-size: 7px;
-  --orb-idle-bg: #18181b;
+  --orb-idle-bg: #1b1b1b;
   --orb-idle-ring: #52525b;
 
   --orb-shimmer-neutral: rgba(255, 255, 255, 0.16);
@@ -170,18 +183,21 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --text-2xs: 0.6875rem; /* 11px */
-  --text-xs: 0.75rem; /* 12px */
-  --text-sm: 0.8125rem; /* 13px */
-  --text-base: 0.875rem; /* 14px */
-  --text-prose: 0.9375rem; /* 15px */
-  --text-lg: 1rem; /* 16px */
-  --text-xl: 1.25rem; /* 20px */
+  /* Six steps only: 11 / 12 / 13 / 14 / 15 / 22 */
+  --text-2xs: 0.6875rem; /* 11px — section label */
+  --text-xs: 0.75rem; /* 12px — time, tool meta */
+  --text-sm: 0.8125rem; /* 13px — preview, secondary cell */
+  --text-base: 0.875rem; /* 14px — message text */
+  --text-prose: 0.9375rem; /* 15px — surface title */
+  --text-lg: 0.9375rem; /* 15px */
+  --text-xl: 1.375rem; /* 22px — surface heading */
+  --text-title: 1.375rem; /* 22px */
 
   --leading-tight: 1.25;
   --leading-snug: 1.4;
   --leading-normal: 1.5;
-  --leading-prose: 1.65;
+  --leading-message: 1.6;
+  --leading-prose: 1.6;
 
   --tracking-tight: -0.02em;
   --tracking-snug: -0.01em;
@@ -197,11 +213,11 @@
   /* ------------------------------------------------------------------------
      5. Clean SaaS Geometry & Elevation
      ------------------------------------------------------------------------ */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-pill: 9999px;
+  --radius-xs: 8px;
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
 
   --hairline: 1px solid var(--border-hairline);
   --hairline-subtle: 1px solid var(--border-subtle);
@@ -212,7 +228,7 @@
   --shadow-modal: 0 0 0 1px var(--border-hairline), 0 20px 48px rgba(0, 0, 0, 0.65);
 
   /* Crisp Monochrome Focus Ring */
-  --focus-ring: 0 0 0 1px #fafafa, 0 0 0 3px rgba(255, 255, 255, 0.16);
+  --focus-ring: 0 0 0 1px #ededed, 0 0 0 3px rgba(255, 255, 255, 0.16);
 
   /* ------------------------------------------------------------------------
      6. Spacing Scale (4px Base)
@@ -227,7 +243,7 @@
   --space-10: 40px;
 
   --density-text: var(--text-base);
-  --density-leading: var(--leading-normal);
+  --density-leading: var(--leading-message);
   --density-pad-sm: var(--space-2);
   --density-pad-md: var(--space-4);
   --density-pad-lg: var(--space-5);
@@ -241,11 +257,186 @@
   --ease-organic: cubic-bezier(0.37, 0, 0.63, 1);
 
   --duration-instant: 0ms;
-  --duration-fast: 120ms;
-  --duration-base: 180ms;
-  --duration-slow: 240ms;
+  --duration-hover: 90ms;
+  --duration-fast: 90ms;
+  --duration-base: 150ms;
+  --duration-slow: 220ms;
+  --duration-dots: 1350ms;
   --duration-orb-breath: 4800ms;
   --duration-orb-drift: 5600ms;
+  --bear-idle-duration: 8.6s;
+  --bear-idle-delay: 0s;
+  --duration-bear-lean: 3800ms;
+  --duration-bear-cmd: 4400ms;
+  --duration-bear-lead: 3600ms;
+  --duration-bear-build: 3100ms;
+  --duration-bear-art: 4100ms;
+  --duration-bear-res: 4800ms;
+  --duration-bear-ver: 4000ms;
+  --duration-bear-cub: 2900ms;
+  --duration-bear-sig: 1900ms;
+  --duration-bear-spy: 3400ms;
+  --duration-bear-prism: 2800ms;
+  --duration-bear-inspect: 3200ms;
+  --duration-bear-blink: 6800ms;
+  --duration-bear-dot: 950ms;
+  --duration-bear-ack: 1150ms;
+  --duration-seal-orb-slow: 2800ms;
+  --duration-seal-orb-fast: 1450ms;
+  --duration-seal-orbit: 1600ms;
+  --duration-seal-drift: 2400ms;
+
+  /* Status AA inks & extra badge tints.
+     Dark danger uses the 400 step: #ef4444 lands at 4.16:1 on the 10% red
+     pill tint, #f87171 measures 5.66:1. Light keeps the 700 step (#b91c1c). */
+  --status-warning-ink-aa: #f59e0b;
+  --status-danger-ink-aa: #f87171;
+  --status-success-ink-aa: #22c55e;
+  --status-warning-bg-hover: rgba(245, 158, 11, 0.18);
+  --status-danger-bg-badge: rgba(239, 68, 68, 0.16);
+  --status-danger-border-badge: rgba(239, 68, 68, 0.36);
+
+  /* Avatar role rings & PlushBear illustration palette */
+  --avatar-role-orchestrator: #e3ad54;
+  --avatar-role-lead: #4ea874;
+  --avatar-role-builder: #648dcc;
+  --avatar-role-artist: #b093cc;
+  --avatar-role-research: #78ba96;
+  --avatar-role-verifier: #d6889e;
+  --avatar-role-cub: #dca872;
+
+  --bear-fur-orchestrator: #c98a2e;
+  --bear-fur-light-orchestrator: #e3ad54;
+  --bear-fur-dark-orchestrator: #8a5612;
+  --bear-ear-orchestrator: #f2d8a7;
+  --bear-muzzle-orchestrator: #f8ebd2;
+  --bear-accent-orchestrator: #e8a838;
+  --bear-accent-dark-orchestrator: #5c390c;
+
+  --bear-fur-lead: #c7a74a;
+  --bear-fur-light-lead: #dfca7a;
+  --bear-fur-dark-lead: #8a6f24;
+  --bear-ear-lead: #f4ebc4;
+  --bear-muzzle-lead: #faf4dc;
+  --bear-accent-lead: #2e8f5b;
+  --bear-accent-dark-lead: #14492d;
+
+  --bear-fur-builder: #3c67a8;
+  --bear-fur-light-builder: #648dcc;
+  --bear-fur-dark-builder: #224173;
+  --bear-ear-builder: #b5cae8;
+  --bear-muzzle-builder: #dce7f7;
+  --bear-accent-builder: #d49a2a;
+  --bear-accent-dark-builder: #593e0e;
+
+  --bear-fur-artist: #8c6ba8;
+  --bear-fur-light-artist: #b093cc;
+  --bear-fur-dark-artist: #5a3f73;
+  --bear-ear-artist: #decff0;
+  --bear-muzzle-artist: #f0e8fa;
+  --bear-accent-artist: #c75d8a;
+  --bear-accent-dark-artist: #692241;
+
+  --bear-fur-research: #4e9670;
+  --bear-fur-light-research: #78ba96;
+  --bear-fur-dark-research: #2e6146;
+  --bear-ear-research: #c5e8d5;
+  --bear-muzzle-research: #e5f5ec;
+  --bear-accent-research: #cca447;
+  --bear-accent-dark-research: #3a572a;
+
+  --bear-fur-verifier: #b85d76;
+  --bear-fur-light-verifier: #d6889e;
+  --bear-fur-dark-verifier: #7d3449;
+  --bear-ear-verifier: #f0cdd7;
+  --bear-muzzle-verifier: #f9e8ed;
+  --bear-accent-verifier: #c93b5b;
+  --bear-accent-dark-verifier: #63182a;
+
+  --bear-fur-cub: #c2864b;
+  --bear-fur-light-cub: #dca872;
+  --bear-fur-dark-cub: #855325;
+  --bear-ear-cub: #f0d7ba;
+  --bear-muzzle-cub: #f8ecdc;
+  --bear-accent-cub: #4f95b0;
+  --bear-accent-dark-cub: #1e4f63;
+
+  --bear-ink-white: #ffffff;
+  --bear-ink-black: #000000;
+  --bear-ink-outline: #090909;
+  --bear-ink-mouth: #160d09;
+  --bear-ink-nose: #120b08;
+  --bear-ink-eye: #100906;
+  --bear-ink-pupil: #08070a;
+  --bear-eye-white: #fff8ec;
+  --bear-muzzle-cream: #fffdf4;
+  --bear-badge-mint: #efffe9;
+  --bear-badge-gold: #fff0a3;
+  --bear-badge-lemon: #fff8c7;
+  --bear-badge-rose: #fff0f8;
+  --bear-badge-teal: #9ff7ed;
+  --bear-badge-amber: #ffd84d;
+  --bear-badge-tongue: #ff6f91;
+  --bear-glass-rim-warm: #e8d6a0;
+
+  /* Solar System Planet Avatar Palette (Saturn, Venus, Mars, Earth, Jupiter, Neptune, Uranus, Mercury) */
+  --planet-eye-sclera: #fffdf8;
+  --planet-eye-pupil: #121216;
+  --planet-eye-rim: #18181f;
+  --planet-eye-glint: #ffffff;
+  --planet-saturn-base: #e7c06f;
+  --planet-saturn-shade: #b98836;
+  --planet-saturn-band: #f5dda2;
+  --planet-saturn-ring: #f2dfb1;
+  --planet-saturn-ring-shade: #c79a4a;
+  --planet-venus-base: #e9b171;
+  --planet-venus-shade: #be7b3e;
+  --planet-venus-swirl: #f8d7a8;
+  --planet-mars-base: #d96443;
+  --planet-mars-shade: #993923;
+  --planet-mars-spot: #b0462c;
+  --planet-mars-cap: #f7ece4;
+  --planet-earth-ocean: #3b82d6;
+  --planet-earth-ocean-shade: #1e4f91;
+  --planet-earth-land: #52b774;
+  --planet-earth-cloud: #eef6ff;
+  --planet-jupiter-base: #d9a06c;
+  --planet-jupiter-shade: #9c653b;
+  --planet-jupiter-band: #f0d0a8;
+  --planet-jupiter-spot: #c8523b;
+  --planet-neptune-base: #3f66e0;
+  --planet-neptune-shade: #213c99;
+  --planet-neptune-band: #73a2ff;
+  --planet-uranus-base: #7dd3e8;
+  --planet-uranus-shade: #4598b0;
+  --planet-uranus-ring: #c6f1fb;
+  --planet-mercury-base: #a8a39d;
+  --planet-mercury-shade: #706b66;
+  --planet-mercury-crater: #8a847e;
+
+  /* ThinkingOrb Three.js tints (dark defaults) */
+  --orb-tint-neutral: #d0deeb;
+  --orb-tint-active: #6eddff;
+  --orb-tint-success: #6effd6;
+  --orb-tint-warning: #ffcd42;
+  --orb-tint-danger: #ff8442;
+  --orb-tint-search: #1e4e79;
+  --orb-tint-listen: #8a530b;
+  --orb-tint-shape: #165e3d;
+  --orb-tint-error: #9e2626;
+
+  /* Viewers & Controls */
+  --image-marker-pending: #7c3aed;
+  --image-marker-approved: #165e3d;
+  --image-marker-approved-soft: rgba(22, 94, 61, 0.08);
+  --image-marker-pending-soft: rgba(217, 93, 34, 0.12);
+  --image-marker-draft-soft: rgba(217, 93, 34, 0.14);
+  --image-marker-ring: #ffffff;
+  --web-viewer-canvas: #ffffff;
+  --ved-default-color: #f7fafd;
+  --ved-default-bg: #0847c4;
+  --effort-dot-off: #a1a1aa;
+  --effort-dot-on: #ffffff;
 
   --z-base: 0;
   --z-sticky: 10;
@@ -265,28 +456,33 @@
   color-scheme: light;
 
   --studio-panel: #fafafa;
-  --studio-message: #ffffff;
+  --studio-message: #f2f2f2;
   --studio-selected: rgba(9, 9, 11, 0.08);
-  --studio-outgoing: #f4f4f5;
-  --studio-outgoing-ink: #09090b;
+  --studio-outgoing: #f5f5f5;
+  --studio-outgoing-ink: #171717;
 
   --bg-canvas: #ffffff;
   --bg-surface: #fafafa;
-  --bg-surface-subtle: #f4f4f5;
+  --bg-surface-subtle: #f5f5f5;
+  --bg-thread: #f2f2f2;
+  --bg-block: #f5f5f5;
   --bg-elevated: #ffffff;
   --bg-hover: rgba(9, 9, 11, 0.05);
-  --bg-pill: #f4f4f5;
+  --bg-pill: #efefef;
   --bg-active: rgba(9, 9, 11, 0.08);
   --bg-overlay: rgba(9, 9, 11, 0.28);
 
-  --border-subtle: #f4f4f5;
-  --border-hairline: #e4e4e7;
-  --border-strong: #d4d4d8;
+  --border-subtle: #ececec;
+  --border-hairline: #e2e2e2;
+  --border-strong: #c8c8c8;
 
-  --ink-primary: #09090b;
-  --ink-secondary: #3f3f46;
-  --ink-muted: #71717a;
-  --ink-faint: #a1a1aa;
+  --ink-primary: #171717;
+  --ink-secondary: #3f3f3f;
+  --ink-muted: #595959;
+  --ink-faint: #636363;
+
+  --brand-badge-bg: #171717;
+  --brand-badge-fg: #ffffff;
 
   --accent-cobalt: #09090b;
   --accent-cobalt-deep: #27272a;
@@ -295,27 +491,35 @@
   --accent-cobalt-border: #d4d4d8;
   --accent-cobalt-ink: #09090b;
 
-  --accent-vermilion: #ef4444;
+  --accent-vermilion: #dc2626;
   --accent-vermilion-soft: rgba(239, 68, 68, 0.1);
   --accent-vermilion-border: rgba(239, 68, 68, 0.32);
-  --accent-amber: #f59e0b;
-  --accent-mint: #22c55e;
+  --accent-amber: #92400e;
+  --accent-mint: #166534;
 
-  --action-primary-bg: #09090b;
-  --action-primary-hover: #27272a;
-  --action-primary-active: #3f3f46;
+  --pill-working-bg: rgba(21, 128, 61, 0.1);
+  --pill-working-border: rgba(21, 128, 61, 0.26);
+  --pill-working-ink: #166534;
+  --needs-bar-bg: rgba(180, 83, 9, 0.07);
+  --needs-bar-border: rgba(180, 83, 9, 0.24);
+  --diff-add-ink: #166534;
+  --diff-del-ink: #b91c1c;
+
+  --action-primary-bg: #171717;
+  --action-primary-hover: #000000;
+  --action-primary-active: #404040;
   --action-primary-fg: #ffffff;
 
-  --accent-orange: #09090b;
-  --accent-orange-hover: #27272a;
-  --accent-orange-soft: rgba(9, 9, 11, 0.06);
-  --accent-orange-border: #d4d4d8;
-  --accent-orange-ink: #09090b;
+  --accent-orange: #171717;
+  --accent-orange-hover: #000000;
+  --accent-orange-soft: rgba(23, 23, 23, 0.06);
+  --accent-orange-border: #d4d4d4;
+  --accent-orange-ink: #171717;
 
   /* Per-Role Editorial Tokens (Pure White) */
-  --bubble-user-bg: #f4f4f5;
-  --bubble-user-border: #e4e4e7;
-  --bubble-user-fg: #09090b;
+  --bubble-user-bg: #f2f2f2;
+  --bubble-user-border: #e6e6e6;
+  --bubble-user-fg: #171717;
 
   --bubble-orch-bg: transparent;
   --bubble-orch-border: #e4e4e7;
@@ -359,17 +563,25 @@
   --status-active-bg: rgba(9, 9, 11, 0.06);
   --status-active-border: #d4d4d8;
 
-  --status-success-ink: #16a34a;
+  --status-success-ink: #166534;
+  --status-success-ink-aa: #166534;
   --status-success-bg: rgba(34, 197, 94, 0.1);
   --status-success-border: rgba(34, 197, 94, 0.28);
 
-  --status-warning-ink: #d97706;
+  --status-warning-ink: #92400e;
+  --status-warning-ink-aa: #92400e;
   --status-warning-bg: rgba(245, 158, 11, 0.12);
   --status-warning-border: rgba(245, 158, 11, 0.32);
 
-  --status-danger-ink: #dc2626;
+  --status-danger-ink: #b91c1c;
+  --status-danger-ink-aa: #b91c1c;
   --status-danger-bg: rgba(239, 68, 68, 0.1);
   --status-danger-border: rgba(239, 68, 68, 0.3);
+
+  --orb-tint-active: #0847c4;
+  --orb-tint-success: #0b6e4f;
+  --orb-tint-warning: #8a530b;
+  --orb-tint-danger: #c23b16;
 
   --stage-3d-bg: #fafafa;
   --stage-3d-grid: rgba(9, 9, 11, 0.1);
@@ -394,7 +606,7 @@
   --shadow-popover: 0 0 0 1px var(--border-hairline), 0 8px 24px -4px rgba(9, 9, 11, 0.1);
   --shadow-modal: 0 0 0 1px var(--border-hairline), 0 20px 44px -8px rgba(9, 9, 11, 0.16);
 
-  --focus-ring: 0 0 0 1.5px #09090b, 0 0 0 3px rgba(9, 9, 11, 0.14);
+  --focus-ring: 0 0 0 1px #171717, 0 0 0 3px rgba(23, 23, 23, 0.18);
 
   --scrollbar-thumb: rgba(9, 9, 11, 0.18);
   --scrollbar-thumb-hover: rgba(9, 9, 11, 0.34);
@@ -495,9 +707,13 @@
   :root,
   [data-theme="vanta"],
   [data-theme="light"] {
+    --duration-hover: 0.01ms;
     --duration-fast: 0.01ms;
     --duration-base: 0.01ms;
     --duration-slow: 0.01ms;
+    --duration-dots: 0.01ms;
+    --duration-orb-breath: 0.01ms;
+    --duration-orb-drift: 0.01ms;
   }
 
   .bf-orb-shell[data-orb-active="true"] {

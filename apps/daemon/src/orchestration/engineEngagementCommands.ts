@@ -124,6 +124,18 @@ export function handleProfileUpdate(ctx: EngineOperations, cmd: Extract<RpcComma
     scope: cmd.scope ?? existing.scope,
     defaultProvider: nextDefaultProvider,
     defaultModel: nextDefaultModel,
+    providerInstanceId:
+      cmd.providerInstanceId === null
+        ? null
+        : cmd.providerInstanceId !== undefined
+          ? cmd.providerInstanceId.trim() || null
+          : (existing.providerInstanceId ?? null),
+    harness:
+      cmd.harness === null
+        ? null
+        : cmd.harness !== undefined
+          ? cmd.harness
+          : (existing.harness ?? null),
     autonomyLevel: cmd.autonomyLevel ?? existing.autonomyLevel,
     reasoningEffort: cmd.reasoningEffort ?? existing.reasoningEffort,
     systemPromptSuffix:
@@ -137,6 +149,16 @@ export function handleProfileUpdate(ctx: EngineOperations, cmd: Extract<RpcComma
       cmd.boundSkillIds !== undefined
         ? [...new Set(cmd.boundSkillIds.map((s) => s.trim()).filter(Boolean))]
         : existing.boundSkillIds,
+    disabledSkills:
+      cmd.disabledSkills === null
+        ? []
+        : cmd.disabledSkills !== undefined
+          ? [...new Set(cmd.disabledSkills.map((s) => s.trim()).filter(Boolean))]
+          : existing.disabledSkills,
+    boundMcpServerIds:
+      cmd.boundMcpServerIds !== undefined
+        ? [...new Set(cmd.boundMcpServerIds.map((s) => s.trim()).filter(Boolean))]
+        : existing.boundMcpServerIds,
     sealOrder: cmd.sealOrder ?? existing.sealOrder,
     sealSvgPath:
       cmd.sealSvgPath === null
@@ -568,6 +590,8 @@ export function handleEngagementAssign(ctx: EngineOperations, cmd: Extract<RpcCo
         autonomyLevel: leadProfile?.autonomyLevel,
         reasoningEffort: leadProfile?.reasoningEffort,
         profileId: leadProfile?.id ?? null,
+        providerInstanceId: leadProfile?.providerInstanceId ?? null,
+        harness: leadProfile?.harness ?? null,
         engagementId,
         sealOrder: leadProfile?.sealOrder ?? "round",
         sealSvgPath: leadProfile?.sealSvgPath ?? null,
@@ -649,6 +673,8 @@ export function handleEngagementAssign(ctx: EngineOperations, cmd: Extract<RpcCo
             autonomyLevel: profile.autonomyLevel ?? "high",
             reasoningEffort: profile.reasoningEffort,
             profileId: profile.id,
+            providerInstanceId: profile.providerInstanceId ?? null,
+            harness: profile.harness ?? null,
             engagementId,
             sealOrder: profile.sealOrder,
             sealSvgPath: profile.sealSvgPath ?? null,

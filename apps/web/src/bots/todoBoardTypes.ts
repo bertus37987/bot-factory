@@ -1,7 +1,9 @@
 import type {
   AgentRecord,
+  ExplicitRouteOverride,
   ProjectEngagementRecord,
   ProjectRecord,
+  ProviderInstanceConfig,
   TaskRecord,
   TeamGoalRecord,
   VerificationReportRecord,
@@ -28,9 +30,14 @@ export interface TodoBoardViewProps {
   verifications: VerificationReportRecord[];
   activeEngagementId?: string | null;
   activeEngagement?: ProjectEngagementRecord | null;
+  providerInstances?: ProviderInstanceConfig[];
   busyAction?: boolean;
   onCreateTask: (input: TodoCreateInput) => Promise<void>;
-  onDispatchTask: (taskId: string, agentId?: string) => Promise<void>;
+  onDispatchTask: (
+    taskId: string,
+    agentId?: string,
+    explicitOverride?: ExplicitRouteOverride,
+  ) => Promise<void>;
   onVerifyTask: (taskId: string) => Promise<void>;
   onMergeTask: (taskId: string) => Promise<void>;
   onTriageTask?: (

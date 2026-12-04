@@ -21,20 +21,26 @@ function useIsDarkTheme(): boolean {
   return isDark;
 }
 
-const ORB_TINT_DARK: Record<OrbTone, string | undefined> = {
-  neutral: "#d0deeb",
-  active: "#6eddff",
-  success: "#6effd6",
-  warning: "#ffcd42",
-  danger: "#ff8442",
+function readCssToken(tokenName: string | undefined): string | undefined {
+  if (!tokenName || typeof document === "undefined") return undefined;
+  const val = getComputedStyle(document.documentElement).getPropertyValue(tokenName).trim();
+  return val || undefined;
+}
+
+const ORB_TINT_TOKEN_DARK: Record<OrbTone, string | undefined> = {
+  neutral: "--orb-tint-neutral",
+  active: "--orb-tint-active",
+  success: "--orb-tint-success",
+  warning: "--orb-tint-warning",
+  danger: "--orb-tint-danger",
 };
 
-const ORB_TINT_LIGHT: Record<OrbTone, string | undefined> = {
+const ORB_TINT_TOKEN_LIGHT: Record<OrbTone, string | undefined> = {
   neutral: undefined,
-  active: "#0847c4",
-  success: "#0b6e4f",
-  warning: "#8a530b",
-  danger: "#c23b16",
+  active: "--orb-tint-active",
+  success: "--orb-tint-success",
+  warning: "--orb-tint-warning",
+  danger: "--orb-tint-danger",
 };
 
 export type OrbTone = "neutral" | "active" | "success" | "warning" | "danger";
@@ -55,7 +61,7 @@ interface ResolvedOrb {
   tone: OrbTone;
   paused: boolean;
   activeBreath: boolean;
-  color?: string;
+  colorToken?: string;
   speed: number;
   label: string;
 }
@@ -76,7 +82,7 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "active",
     paused: false,
     activeBreath: true,
-    color: "#1e4e79",
+    colorToken: "--orb-tint-search",
     speed: 0.82,
     label: "Agent working",
   },
@@ -86,7 +92,7 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: false,
     activeBreath: true,
-    color: "#8a530b",
+    colorToken: "--orb-tint-listen",
     speed: 0.72,
     label: "Waiting for review",
   },
@@ -96,7 +102,7 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: false,
     activeBreath: true,
-    color: "#8a530b",
+    colorToken: "--orb-tint-listen",
     speed: 0.76,
     label: "Requires operator decision",
   },
@@ -106,7 +112,7 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: false,
     activeBreath: true,
-    color: "#8a530b",
+    colorToken: "--orb-tint-listen",
     speed: 0.8,
     label: "In conflict debate",
   },
@@ -116,7 +122,7 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: true,
     activeBreath: false,
-    color: "#8a530b",
+    colorToken: "--orb-tint-listen",
     speed: 0.65,
     label: "Paused",
   },
@@ -135,7 +141,7 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "danger",
     paused: true,
     activeBreath: false,
-    color: "#9e2626",
+    colorToken: "--orb-tint-error",
     speed: 0.65,
     label: "Error",
   },
@@ -170,16 +176,16 @@ function resolveOrbConfig(
       return { ...base, tone: toneOverride ?? base.tone };
     }
 
-    const defaultToneByState: Record<OrbState, { tone: OrbTone; color?: string; label: string; speed: number }> = {
+    const defaultToneByState: Record<OrbState, { tone: OrbTone; colorToken?: string; label: string; speed: number }> = {
       working: { tone: "neutral", label: "Processing task", speed: 0.82 },
-      searching: { tone: "active", color: "#1e4e79", label: "Searching context & memory", speed: 0.8 },
-      solving: { tone: "active", color: "#1e4e79", label: "Resolving conflict", speed: 0.8 },
-      listening: { tone: "warning", color: "#8a530b", label: "Waiting for input", speed: 0.74 },
-      connecting: { tone: "active", color: "#1e4e79", label: "Connecting to daemon", speed: 0.82 },
+      searching: { tone: "active", colorToken: "--orb-tint-search", label: "Searching context & memory", speed: 0.8 },
+      solving: { tone: "active", colorToken: "--orb-tint-search", label: "Resolving conflict", speed: 0.8 },
+      listening: { tone: "warning", colorToken: "--orb-tint-listen", label: "Waiting for input", speed: 0.74 },
+      connecting: { tone: "active", colorToken: "--orb-tint-search", label: "Connecting to daemon", speed: 0.82 },
       weaving: { tone: "neutral", label: "Coordinating team", speed: 0.8 },
       composing: { tone: "neutral", label: "Composing response", speed: 0.82 },
       breathing: { tone: "neutral", label: "Ready", speed: 0.68 },
-      shaping: { tone: "success", color: "#165e3d", label: "Shaping artifact", speed: 0.8 },
+      shaping: { tone: "success", colorToken: "--orb-tint-shape", label: "Shaping artifact", speed: 0.8 },
     };
     const meta = defaultToneByState[activity];
     return {
@@ -188,7 +194,7 @@ function resolveOrbConfig(
       tone: toneOverride ?? meta.tone,
       paused: false,
       activeBreath: true,
-      color: meta.color,
+      colorToken: meta.colorToken,
       speed: meta.speed,
       label: meta.label,
     };
@@ -239,7 +245,10 @@ export function BotThinkingOrb({
   const resolved = resolveOrbConfig(status, activity, tone);
   const ariaLabel = label ?? resolved.label;
   const orbSize = toOrbSize(size);
-  const effectiveColor = isDark ? ORB_TINT_DARK[resolved.tone] : (ORB_TINT_LIGHT[resolved.tone] ?? resolved.color);
+  const effectiveColorToken = isDark
+    ? ORB_TINT_TOKEN_DARK[resolved.tone]
+    : (ORB_TINT_TOKEN_LIGHT[resolved.tone] ?? resolved.colorToken);
+  const effectiveColor = readCssToken(effectiveColorToken);
 
   const shellPad = orbSize === 64 ? 8 : orbSize === 32 ? 4 : 3;
   const shellDim = orbSize + shellPad * 2;

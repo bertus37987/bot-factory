@@ -1,4 +1,10 @@
-import type { HubConfig, ImageAttachment, RouteTarget, RuntimeKind as SharedRuntimeKind } from "@bot-factory/shared";
+import type {
+  HubConfig,
+  ImageAttachment,
+  ProviderInstanceDriver,
+  RouteTarget,
+  RuntimeKind as SharedRuntimeKind,
+} from "@bot-factory/shared";
 
 export type RuntimeKind = "native_http" | "acp_stdio" | "cli_stream";
 export type AutonomyLevel = "spec" | "low" | "medium" | "high";
@@ -27,6 +33,15 @@ export interface RuntimeSessionSpec {
   autonomyLevel?: AutonomyLevel;
   reasoningEffort?: ReasoningEffort;
   mcpToken?: string;
+  /** Optional profile tool allowlist enforced uniformly across native_http, cli_stream, and acp_stdio. */
+  allowedTools?: string[];
+  /** T3-Code original-harness Provider Instance metadata & isolated subprocess environment. */
+  providerInstanceId?: string;
+  driver?: ProviderInstanceDriver;
+  configDir?: string | null;
+  isolatedEnv?: Record<string, string>;
+  commandOverride?: string;
+  argsOverride?: string[];
 }
 
 export interface RuntimeSessionHandle {
@@ -37,6 +52,8 @@ export interface RuntimeSessionHandle {
   externalSessionId?: string;
   provider?: string;
   model?: string;
+  providerInstanceId?: string | null;
+  driver?: ProviderInstanceDriver;
 }
 
 export interface TurnInput {
@@ -148,4 +165,7 @@ export interface AgentRuntime {
 export interface ResolvedRoute extends RouteTarget {
   runtimeKind: RuntimeKind | SharedRuntimeKind;
   resolvedModelId: string;
+  providerInstanceId?: string;
+  driver?: ProviderInstanceDriver;
+  configDir?: string | null;
 }

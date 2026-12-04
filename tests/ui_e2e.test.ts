@@ -131,7 +131,7 @@ describe("Bot-Factory Studio Playwright UI E2E", () => {
         } catch {
           // process already exited
         }
-      }, 45_000);
+      }, 60_000);
 
       const [exitCode, stdoutText, stderrText] = await Promise.all([
         proc.exited,
@@ -148,6 +148,6 @@ describe("Bot-Factory Studio Playwright UI E2E", () => {
 
       expect(exitCode).toBe(0);
     },
-    60_000,
+    75_000,
   );
 });

@@ -1,34 +1,24 @@
 import {
   Activity,
   AlertTriangle,
+  Bell,
   BookOpen,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Brain,
+  Check,
+  GitBranch,
+  Globe,
+  Kanban,
+  Layers,
+  LayoutGrid,
+  MessageSquare,
+  Plus,
+  Search,
+  Settings,
   Users,
 } from "lucide-react";
-import { type JSX, useEffect, useState } from "react";
-import type { ThemeMode } from "./appUtils";
+import { type JSX, useEffect, useRef, useState } from "react";
 import type { BotsSubView } from "./bots/BotsTab";
-import {
-  AgentChatApertureIcon,
-  BotsLatticeIcon,
-  BrowserPaneIcon,
-  InboxSignalIcon,
-  MemoryCoreIcon,
-  SearchApertureIcon,
-  SettingsFactoryIcon,
-  ThemeEclipseIcon,
-} from "./components/BotFactoryIcons";
-
-const LS_SIDEBAR_COLLAPSED = "bf_sidebar_collapsed";
-
-function readInitialCollapsed(): boolean {
-  try {
-    return localStorage.getItem(LS_SIDEBAR_COLLAPSED) === "true";
-  } catch {
-    return false;
-  }
-}
+import { BotAvatar } from "./components/BotAvatars";
 
 interface DestinationRailProps {
   world: "chat" | "bots";
@@ -38,7 +28,6 @@ interface DestinationRailProps {
   memoryStudioOpen: boolean;
   skillStudioOpen?: boolean;
   settingsOpen: boolean;
-  theme: ThemeMode;
   runningBots: number;
   inboxAlertCount: number;
   pendingEscalationsCount?: number;
@@ -46,6 +35,10 @@ interface DestinationRailProps {
   permissionsPending: boolean;
   onOpenMain: () => void;
   onOpenTeams: () => void;
+  onOpenBoard: () => void;
+  onOpenGroupChat: () => void;
+  onNewProject: () => void;
+  onPrefetchTeams?: () => void;
   onToggleBrowser: () => void;
   onOpenPalette: () => void;
   onToggleInbox: () => void;
@@ -53,11 +46,11 @@ interface DestinationRailProps {
   onOpenMemoryStudio: () => void;
   onOpenSkillStudio?: () => void;
   onOpenSettings: () => void;
-  onToggleTheme: () => void;
+  onOpenProfile?: () => void;
   onOpenRoster?: () => void;
-  rosterOpen?: boolean;
   onOpenTraces?: () => void;
-  tracesOpen?: boolean;
+  onOpenCheckpoints?: () => void;
+  onOpenSelfMod?: () => void;
 }
 
 export function DestinationRail({
@@ -68,7 +61,6 @@ export function DestinationRail({
   memoryStudioOpen,
   skillStudioOpen = false,
   settingsOpen,
-  theme,
   runningBots,
   inboxAlertCount,
   pendingEscalationsCount = 0,
@@ -76,6 +68,10 @@ export function DestinationRail({
   permissionsPending,
   onOpenMain,
   onOpenTeams,
+  onOpenBoard,
+  onOpenGroupChat,
+  onNewProject,
+  onPrefetchTeams,
   onToggleBrowser,
   onOpenPalette,
   onToggleInbox,
@@ -83,226 +79,332 @@ export function DestinationRail({
   onOpenMemoryStudio,
   onOpenSkillStudio,
   onOpenSettings,
-  onToggleTheme,
+  onOpenProfile,
   onOpenRoster,
-  rosterOpen = false,
   onOpenTraces,
-  tracesOpen = false,
+  onOpenCheckpoints,
+  onOpenSelfMod,
 }: DestinationRailProps): JSX.Element {
-  const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(LS_SIDEBAR_COLLAPSED, collapsed ? "true" : "false");
-    } catch {
-      // Ignore storage errors in restricted contexts.
-    }
-  }, [collapsed]);
+    if (!toolsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setToolsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [toolsOpen]);
 
   const needsYouCount = pendingEscalationsCount > 0 ? pendingEscalationsCount : inboxAlertCount;
-  const showNeedsYou = pendingEscalationsCount > 0 || inboxAlertCount > 0;
+  const hasSecondaryActive =
+    browserOpen ||
+    inboxOpen ||
+    needsYouOpen ||
+    memoryStudioOpen ||
+    skillStudioOpen ||
+    (world === "bots" &&
+      (botsSubView === "roster" ||
+        botsSubView === "traces" ||
+        botsSubView === "checkpoints" ||
+        botsSubView === "selfmod"));
+
+  const teamsActive =
+    world === "bots" &&
+    (botsSubView === "teams" || botsSubView === "chat_group" || botsSubView === "chat_single");
+  const boardActive = world === "bots" && botsSubView === "board";
 
   return (
-    <nav
-      className={`icon-rail${collapsed ? " is-collapsed" : ""}`}
-      data-collapsed={collapsed ? "true" : "false"}
-      aria-label="Primary navigation"
-    >
+    <nav className="icon-rail" aria-label="Hauptnavigation">
       <div className="icon-rail-top">
-        <div className="rail-brand-row">
-          {!collapsed && (
-            <span className="rail-brand-title">
-              <span className="rail-brand-mark" aria-hidden="true" />
-              <span>Bot-Factory</span>
-            </span>
-          )}
-          <button
-            type="button"
-            data-testid="rail-collapse-btn"
-            className="rail-collapse-btn"
-            onClick={() => setCollapsed((c) => !c)}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-expanded={!collapsed}
-          >
-            {collapsed ? (
-              <PanelLeftOpen size={15} strokeWidth={1.75} />
-            ) : (
-              <PanelLeftClose size={15} strokeWidth={1.75} />
-            )}
-          </button>
-        </div>
-
-        {showNeedsYou && (
-          <>
-            <button
-              type="button"
-              data-testid="rail-needs-you-btn"
-              className={`rail-needs-you-pin ${needsYouOpen ? "active" : ""}`}
-              onClick={onOpenNeedsYou ?? onToggleInbox}
-              title={`Needs You (${needsYouCount}) — Alt+N`}
-              aria-label={`Needs You (${needsYouCount} pending)`}
-              aria-pressed={needsYouOpen}
-            >
-              <AlertTriangle size={15} strokeWidth={1.75} />
-              <span className="rail-label">Needs You</span>
-              <span className="rail-badge danger">{needsYouCount}</span>
-            </button>
-            <div className="rail-divider" aria-hidden="true" />
-          </>
-        )}
+        <button
+          type="button"
+          className="rail-bf-badge"
+          onClick={onOpenMain}
+          title="Bot-Factory · Hauptchat"
+          aria-label="Bot-Factory Hauptchat"
+        >
+          BF
+        </button>
 
         <button
           type="button"
-          className={`rail-mode-btn ${world === "chat" ? "active" : ""}`}
+          data-testid="rail-chat-btn"
+          className={`rail-icon-btn ${world === "chat" ? "active" : ""}`.trim()}
           onClick={onOpenMain}
-          title="Main Agent (Ctrl+E)"
-          aria-label="Main Agent"
+          title="Hauptchat"
+          aria-label="Hauptchat"
           aria-current={world === "chat" ? "page" : undefined}
         >
-          <AgentChatApertureIcon size={16} />
-          <span className="rail-label">Main</span>
+          <MessageSquare size={17} strokeWidth={1.75} aria-hidden="true" />
         </button>
 
         <button
           type="button"
-          className={`rail-mode-btn ${world === "bots" && botsSubView !== "board" && !rosterOpen && !tracesOpen ? "active" : ""}`}
+          data-testid="rail-teams-btn"
+          className={`rail-icon-btn ${teamsActive ? "active" : ""}`.trim()}
           onClick={onOpenTeams}
-          title="Engineering Teams (Ctrl+E)"
+          onPointerEnter={onPrefetchTeams}
+          onFocus={onPrefetchTeams}
+          title="Engineering Teams"
           aria-label={
-            runningBots > 0 ? `Engineering Teams (${runningBots} active)` : "Engineering Teams"
+            runningBots > 0 ? `Engineering Teams (${runningBots} aktiv)` : "Engineering Teams"
           }
-          aria-current={world === "bots" && botsSubView !== "board" ? "page" : undefined}
+          aria-current={teamsActive ? "page" : undefined}
         >
-          <BotsLatticeIcon size={16} />
-          <span className="rail-label">Teams</span>
-          {runningBots > 0 && <span className="rail-badge">{runningBots}</span>}
-        </button>
-
-        {onOpenRoster && (
-          <button
-            type="button"
-            data-testid="rail-roster-btn"
-            className={`rail-util-btn ${rosterOpen ? "active" : ""}`}
-            onClick={onOpenRoster}
-            title="Roster & Crews"
-            aria-label="Roster & Crews"
-            aria-pressed={rosterOpen}
-          >
-            <Users size={16} strokeWidth={1.7} />
-            <span className="rail-label">Roster &amp; Crews</span>
-          </button>
-        )}
-
-        {onOpenTraces && (
-          <button
-            type="button"
-            data-testid="rail-traces-btn"
-            className={`rail-util-btn ${tracesOpen ? "active" : ""}`}
-            onClick={onOpenTraces}
-            title="Traces"
-            aria-label="Traces"
-            aria-pressed={tracesOpen}
-          >
-            <Activity size={16} strokeWidth={1.7} />
-            <span className="rail-label">Traces</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className={`rail-util-btn ${browserOpen ? "active" : ""}`}
-          onClick={onToggleBrowser}
-          title="In-App Browser (V)"
-          aria-label="Browser"
-          aria-pressed={browserOpen}
-        >
-          <BrowserPaneIcon size={16} />
-          <span className="rail-label">Browser</span>
-        </button>
-
-        <div className="rail-divider" aria-hidden="true" />
-
-        <button
-          type="button"
-          className="rail-util-btn"
-          onClick={onOpenPalette}
-          title="Quick Jump (Ctrl+K)"
-          aria-label="Quick Jump"
-        >
-          <SearchApertureIcon size={16} />
-          <span className="rail-label">Search</span>
-        </button>
-
-        <button
-          type="button"
-          data-inbox-trigger="true"
-          className={`rail-util-btn ${inboxOpen ? "active" : ""}`}
-          onClick={onToggleInbox}
-          title="Escalation Inbox"
-          aria-label={
-            inboxAlertCount > 0 ? `Escalation Inbox (${inboxAlertCount} alerts)` : "Escalation Inbox"
-          }
-          aria-pressed={inboxOpen}
-        >
-          <InboxSignalIcon size={16} />
-          <span className="rail-label">Inbox</span>
-          {inboxAlertCount > 0 && (
-            <span className={`rail-badge ${permissionsPending ? "danger" : ""}`}>
-              {inboxAlertCount}
-            </span>
+          <Users size={17} strokeWidth={1.75} aria-hidden="true" />
+          {(runningBots > 0 || needsYouCount > 0) && (
+            <span
+              className={`rail-dot ${needsYouCount > 0 ? "is-attention" : "is-working"}`}
+              aria-hidden="true"
+            />
           )}
         </button>
 
         <button
           type="button"
-          className={`rail-util-btn ${memoryStudioOpen ? "active" : ""}`}
-          onClick={onOpenMemoryStudio}
-          title="Memory Studio"
-          aria-label="Memory Studio"
+          data-testid="rail-boards-btn"
+          className={`rail-icon-btn ${boardActive ? "active" : ""}`.trim()}
+          onClick={onOpenBoard}
+          onPointerEnter={onPrefetchTeams}
+          onFocus={onPrefetchTeams}
+          title="Aufgaben"
+          aria-label="Aufgaben"
+          aria-current={boardActive ? "page" : undefined}
         >
-          <MemoryCoreIcon size={16} />
-          <span className="rail-label">Memory</span>
+          <Kanban size={17} strokeWidth={1.75} aria-hidden="true" />
         </button>
 
-        {onOpenSkillStudio && (
+        <div className="rail-tools-wrap" ref={toolsRef}>
           <button
             type="button"
-            data-testid="rail-skills-btn"
-            className={`rail-util-btn ${skillStudioOpen ? "active" : ""}`}
-            onClick={onOpenSkillStudio}
-            title="Skill Studio"
-            aria-label="Skill Studio"
-            aria-pressed={skillStudioOpen}
+            data-testid="rail-tools-btn"
+            className={`rail-icon-btn ${toolsOpen || hasSecondaryActive ? "active" : ""}`.trim()}
+            onClick={() => setToolsOpen((o) => !o)}
+            onPointerEnter={onPrefetchTeams}
+            title="Werkzeuge & Ansichten"
+            aria-label="Werkzeuge & Ansichten"
+            aria-haspopup="menu"
+            aria-expanded={toolsOpen}
           >
-            <BookOpen size={16} strokeWidth={1.7} />
-            <span className="rail-label">Skills</span>
+            <LayoutGrid size={17} strokeWidth={1.75} aria-hidden="true" />
+            {needsYouCount > 0 && (
+              <span
+                className={`rail-dot ${permissionsPending ? "is-danger" : "is-attention"}`}
+                aria-hidden="true"
+              />
+            )}
           </button>
-        )}
+
+          {toolsOpen && (
+            <div className="rail-tools-menu" role="menu" aria-label="Werkzeuge & Ansichten">
+              <div className="rail-tools-head">Werkzeuge &amp; Ansichten</div>
+              <button
+                type="button"
+                role="menuitem"
+                className={`rail-tools-item ${browserOpen ? "active" : ""}`.trim()}
+                onClick={() => {
+                  setToolsOpen(false);
+                  onToggleBrowser();
+                }}
+              >
+                <Globe size={14} strokeWidth={1.7} aria-hidden="true" />
+                <span>In-App-Browser</span>
+                {browserOpen && <Check size={13} strokeWidth={2} className="rail-tools-check" aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="rail-tools-item"
+                onClick={() => {
+                  setToolsOpen(false);
+                  onOpenPalette();
+                }}
+              >
+                <Search size={14} strokeWidth={1.7} aria-hidden="true" />
+                <span>Schnellsuche</span>
+                <span className="rail-tools-meta">⌘K</span>
+              </button>
+              {onOpenNeedsYou && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`rail-tools-item ${needsYouOpen ? "active" : ""}`.trim()}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenNeedsYou();
+                  }}
+                >
+                  <AlertTriangle size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>Braucht dich</span>
+                  {pendingEscalationsCount > 0 && (
+                    <span className="rail-tools-meta">{pendingEscalationsCount}</span>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-inbox-trigger="true"
+                className={`rail-tools-item ${inboxOpen ? "active" : ""}`.trim()}
+                onClick={() => {
+                  setToolsOpen(false);
+                  onToggleInbox();
+                }}
+              >
+                <Bell size={14} strokeWidth={1.7} aria-hidden="true" />
+                <span>Posteingang &amp; Eskalationen</span>
+                {inboxAlertCount > 0 && <span className="rail-tools-meta">{inboxAlertCount}</span>}
+              </button>
+
+              <hr className="rail-tools-sep" />
+
+              <button
+                type="button"
+                role="menuitem"
+                className={`rail-tools-item ${world === "bots" && botsSubView === "chat_group" ? "active" : ""}`.trim()}
+                onClick={() => {
+                  setToolsOpen(false);
+                  onOpenGroupChat();
+                }}
+              >
+                <MessageSquare size={14} strokeWidth={1.7} aria-hidden="true" />
+                <span>Team-Chat</span>
+              </button>
+              {onOpenRoster && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="rail-roster-btn"
+                  className={`rail-tools-item ${world === "bots" && botsSubView === "roster" ? "active" : ""}`.trim()}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenRoster();
+                  }}
+                >
+                  <Users size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>Roster &amp; Crews</span>
+                </button>
+              )}
+              {onOpenTraces && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="rail-traces-btn"
+                  className={`rail-tools-item ${world === "bots" && botsSubView === "traces" ? "active" : ""}`.trim()}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenTraces();
+                  }}
+                >
+                  <Activity size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>Trace-Inspektor</span>
+                </button>
+              )}
+              {onOpenCheckpoints && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`rail-tools-item ${world === "bots" && botsSubView === "checkpoints" ? "active" : ""}`.trim()}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenCheckpoints();
+                  }}
+                >
+                  <GitBranch size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>Checkpoints &amp; Merge</span>
+                </button>
+              )}
+              {onOpenSelfMod && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`rail-tools-item ${world === "bots" && botsSubView === "selfmod" ? "active" : ""}`.trim()}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenSelfMod();
+                  }}
+                >
+                  <Layers size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>Self-Mod Sandbox</span>
+                </button>
+              )}
+
+              <hr className="rail-tools-sep" />
+
+              <button
+                type="button"
+                role="menuitem"
+                className={`rail-tools-item ${memoryStudioOpen ? "active" : ""}`.trim()}
+                onClick={() => {
+                  setToolsOpen(false);
+                  onOpenMemoryStudio();
+                }}
+              >
+                <Brain size={14} strokeWidth={1.7} aria-hidden="true" />
+                <span>Speicher-Studio</span>
+              </button>
+              {onOpenSkillStudio && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="rail-skills-btn"
+                  className={`rail-tools-item ${skillStudioOpen ? "active" : ""}`.trim()}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenSkillStudio();
+                  }}
+                >
+                  <BookOpen size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>Skill-Studio</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          data-testid="rail-new-project-btn"
+          className="rail-icon-btn"
+          onClick={onNewProject}
+          title="Neues Projekt"
+          aria-label="Neues Projekt"
+        >
+          <Plus size={17} strokeWidth={1.75} aria-hidden="true" />
+        </button>
       </div>
 
       <div className="icon-rail-bottom">
-        <div className="rail-divider" aria-hidden="true" />
         <button
           type="button"
-          className={`rail-util-btn ${settingsOpen ? "active" : ""}`}
+          data-testid="rail-settings-btn"
+          className={`rail-icon-btn ${settingsOpen ? "active" : ""}`.trim()}
           onClick={onOpenSettings}
-          title="Settings & BYOS Keys"
-          aria-label="Settings"
+          title="Einstellungen"
+          aria-label="Einstellungen"
         >
-          <SettingsFactoryIcon size={16} />
-          <span className="rail-label">Settings</span>
+          <Settings size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
         <button
           type="button"
-          data-testid="theme-toggle-btn"
-          className="rail-util-btn"
-          onClick={onToggleTheme}
-          title={theme === "vanta" ? "Switch to Light Mode" : "Switch to Dark Mode"}
-          aria-label={theme === "vanta" ? "Switch to Light theme" : "Switch to Dark theme"}
+          data-testid="rail-profile-btn"
+          className="rail-avatar-btn"
+          onClick={onOpenProfile ?? onOpenSettings}
+          title="Profil & Einstellungen"
+          aria-label="Profil & Einstellungen"
         >
-          <ThemeEclipseIcon size={16} />
-          <span className="rail-label">Theme</span>
+          <BotAvatar role="orchestrator" size={26} decorative seed="main-agent" />
         </button>
       </div>
     </nav>

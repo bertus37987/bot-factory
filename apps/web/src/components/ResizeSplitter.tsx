@@ -152,7 +152,6 @@ export function ResizeSplitter({
         display: "flex",
         alignItems: "stretch",
         justifyContent: "center",
-        outline: "none",
       }
     : {
         position: "absolute",
@@ -166,7 +165,6 @@ export function ResizeSplitter({
         display: "flex",
         alignItems: "center",
         justifyContent: "stretch",
-        outline: "none",
       };
 
   const accentVisible = hovered || dragging;
@@ -174,18 +172,18 @@ export function ResizeSplitter({
     ? {
         width: 2,
         height: "100%",
-        background: "var(--accent-orange, #d95d22)",
+        background: "var(--accent-orange)",
         opacity: dragging ? 0.92 : accentVisible ? 0.65 : 0,
-        transition: "opacity 120ms ease",
+        transition: "opacity var(--duration-fast) ease",
         pointerEvents: "none",
         borderRadius: 1,
       }
     : {
         height: 2,
         width: "100%",
-        background: "var(--accent-orange, #d95d22)",
+        background: "var(--accent-orange)",
         opacity: dragging ? 0.92 : accentVisible ? 0.65 : 0,
-        transition: "opacity 120ms ease",
+        transition: "opacity var(--duration-fast) ease",
         pointerEvents: "none",
         borderRadius: 1,
       };
@@ -208,7 +206,7 @@ export function ResizeSplitter({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuetext={`${valueNow}%`}
-        aria-label={ariaLabel ?? (isVertical ? "Resize panel width" : "Resize panel height")}
+        aria-label={ariaLabel ?? (isVertical ? "Bereichsbreite anpassen" : "Bereichshöhe anpassen")}
         tabIndex={0}
         style={hitStripStyle}
         onPointerEnter={() => setHovered(true)}

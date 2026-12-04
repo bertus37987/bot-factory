@@ -1,5 +1,7 @@
 # Wave 6 — Unified Architecture (Persistent Bots, Multi-Team Engagements, ACP Parity, Traceability) + Monochrome SaaS UI
 
+> **NOTE — visual-language values superseded.** The UI line in this plan ("dark-first `#09090b`, pure-white light mode") predates Waves 1–2. Current source of truth: [../STYLE_CONTRACT.md](../STYLE_CONTRACT.md) — surface ramp `#171717`–`#242424` (+ light counterparts), root font 100% (16px), type steps 22/15/14/13/12/11px, motion 90/150/220ms, radii 8/10/12/14/pill — enforced by `npm run check:style` in `apps/web`. The architecture decisions in this plan are unaffected.
+
 Branch: `feat/vanta-omarchy-unified` · Base: `620ef25` (Waves 0–5)
 
 ## Vision

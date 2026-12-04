@@ -83,12 +83,12 @@
 .btn.danger {
   background: var(--status-danger-bg);
   border-color: var(--status-danger-border);
-  color: var(--status-danger-ink);
+  color: var(--status-danger-ink-aa);
 }
 
 .btn.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--status-danger-bg) 78%, var(--status-danger-ink) 22%);
-  border-color: var(--status-danger-ink);
+  background: color-mix(in srgb, var(--status-danger-bg) 78%, var(--status-danger-ink-aa) 22%);
+  border-color: var(--status-danger-ink-aa);
 }
 
 .btn.sm {
@@ -140,7 +140,7 @@
 .pill.danger {
   background: var(--status-danger-bg);
   border-color: var(--status-danger-border);
-  color: var(--status-danger-ink);
+  color: var(--status-danger-ink-aa);
 }
 
 .pill.accent {

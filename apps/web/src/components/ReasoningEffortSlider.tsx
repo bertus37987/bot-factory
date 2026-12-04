@@ -11,7 +11,7 @@ import {
 /* --------------------------------------------------------------------------
  * Bot-Factory Studio — Reasoning Effort Control
  * Compact trigger pill ("Effort · <Level>" with burnt-orange stop dot) +
- * tactile 4-stop #D95D22 horizontal slider popover.
+ * tactile 4-stop accent horizontal slider popover.
  * ------------------------------------------------------------------------ */
 
 export type ReasoningEffort = "low" | "medium" | "high" | "max";
@@ -24,7 +24,7 @@ export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
 };
 
 const ORDER: ReasoningEffort[] = ["low", "medium", "high", "max"];
-const DOT_OFF = "#A1A1AA";
+const DOT_OFF = "var(--effort-dot-off)";
 
 export interface ReasoningEffortControlProps {
   value: ReasoningEffort;
@@ -175,7 +175,7 @@ export function ReasoningEffortControl({
                   className="bf-effort-stop-dot"
                   style={{
                     left: stopLeft(i),
-                    background: i <= index ? "#FFFFFF" : DOT_OFF,
+                    background: i <= index ? "var(--effort-dot-on)" : DOT_OFF,
                   }}
                 />
               ))}

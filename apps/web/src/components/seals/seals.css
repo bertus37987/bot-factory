@@ -3,15 +3,15 @@
  * ========================================================================== */
 
 .bf-seal {
-  --seal-plate: var(--bg-surface-subtle, #18181b);
-  --seal-plate-edge: var(--border-strong, #3f3f46);
-  --seal-glyph: var(--ink-primary, #fafafa);
-  --seal-ring: var(--border-strong, #3f3f46);
-  --seal-tick: var(--ink-muted, #a1a1aa);
-  --seal-mono-active: var(--ink-primary, #fafafa);
-  --seal-amber: #f59e0b;
-  --seal-mint: #22c55e;
-  --seal-crimson: #ef4444;
+  --seal-plate: var(--bg-surface-subtle);
+  --seal-plate-edge: var(--border-strong);
+  --seal-glyph: var(--ink-primary);
+  --seal-ring: var(--border-strong);
+  --seal-tick: var(--ink-muted);
+  --seal-mono-active: var(--ink-primary);
+  --seal-amber: var(--status-warning-ink);
+  --seal-mint: var(--status-success-ink);
+  --seal-crimson: var(--status-danger-ink);
 
   position: relative;
   display: inline-flex;
@@ -31,8 +31,8 @@
 
 button.bf-seal {
   cursor: pointer;
-  border-radius: var(--studio-row-radius, 6px);
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+  border-radius: var(--studio-row-radius);
+  transition: transform var(--duration-base) cubic-bezier(0.22, 1, 0.36, 1), opacity var(--duration-base) ease;
 }
 
 button.bf-seal:hover {
@@ -49,15 +49,15 @@ button.bf-seal:focus-visible {
 }
 
 [data-theme="light"] .bf-seal {
-  --seal-plate: #f4f4f5;
-  --seal-plate-edge: #d4d4d8;
-  --seal-glyph: #09090b;
-  --seal-ring: #a1a1aa;
-  --seal-tick: #71717a;
-  --seal-mono-active: #09090b;
-  --seal-amber: #d97706;
-  --seal-mint: #16a34a;
-  --seal-crimson: #dc2626;
+  --seal-plate: var(--bg-surface-subtle);
+  --seal-plate-edge: var(--border-strong);
+  --seal-glyph: var(--ink-primary);
+  --seal-ring: var(--ink-faint);
+  --seal-tick: var(--ink-muted);
+  --seal-mono-active: var(--ink-primary);
+  --seal-amber: var(--status-warning-ink);
+  --seal-mint: var(--status-success-ink);
+  --seal-crimson: var(--status-danger-ink);
 }
 
 .bf-seal-svg {
@@ -76,7 +76,7 @@ button.bf-seal:focus-visible {
 
 .bf-seal-inner-rule {
   fill: none;
-  stroke: var(--border-hairline, #27272a);
+  stroke: var(--border-hairline);
   stroke-width: 0.75;
 }
 
@@ -89,7 +89,7 @@ button.bf-seal:focus-visible {
   stroke: var(--seal-tick);
   stroke-width: 1.25;
   stroke-linecap: round;
-  transition: stroke 160ms ease, opacity 160ms ease;
+  transition: stroke var(--duration-base) ease, opacity var(--duration-base) ease;
 }
 
 .bf-seal-tick.active {
@@ -112,7 +112,7 @@ button.bf-seal:focus-visible {
 .bf-seal-monogram {
   fill: var(--seal-glyph);
   font-family: var(--font-mono, "Geist Mono", monospace);
-  font-size: 9.5px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-anchor: middle;
@@ -137,9 +137,9 @@ button.bf-seal:focus-visible {
   bottom: -1px;
   width: 6px;
   height: 6px;
-  border-radius: 9999px;
-  border: 1.5px solid var(--bg-canvas, #09090b);
-  background: var(--ink-muted, #a1a1aa);
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--bg-canvas);
+  background: var(--ink-muted);
   box-sizing: content-box;
   pointer-events: none;
 }
@@ -147,16 +147,16 @@ button.bf-seal:focus-visible {
 .bf-seal-status-dot[data-state="working"],
 .bf-seal-status-dot[data-state="thinking"],
 .bf-seal-status-dot[data-state="done"] {
-  background: #22c55e;
+  background: var(--status-success-ink);
 }
 
 .bf-seal-status-dot[data-state="needs-you"],
 .bf-seal-status-dot[data-state="verifying"] {
-  background: #f59e0b;
+  background: var(--status-warning-ink);
 }
 
 .bf-seal-status-dot[data-state="error"] {
-  background: #ef4444;
+  background: var(--status-danger-ink);
 }
 
 /* --------------------------------------------------------------------------
@@ -250,13 +250,13 @@ button.bf-seal:focus-visible {
 .bf-seal[data-state="thinking"] .bf-seal-ring {
   stroke: var(--seal-mono-active);
   stroke-dasharray: 30 70;
-  animation: bf-seal-think 2.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  animation: bf-seal-think var(--duration-seal-orb-slow) var(--ease-organic) infinite;
 }
 
 .bf-seal[data-state="working"] .bf-seal-ring {
   stroke: var(--seal-mono-active);
   stroke-dasharray: 28 72;
-  animation: bf-seal-work 1.45s linear infinite;
+  animation: bf-seal-work var(--duration-seal-orb-fast) linear infinite;
 }
 
 .bf-seal[data-state="working"] .bf-seal-stud {
@@ -267,7 +267,7 @@ button.bf-seal:focus-visible {
   stroke: var(--seal-amber);
   stroke-width: 1.75;
   stroke-dasharray: 44 56;
-  animation: bf-seal-needs-you 1.6s ease-in-out infinite;
+  animation: bf-seal-needs-you var(--duration-seal-orbit) ease-in-out infinite;
 }
 
 .bf-seal[data-state="needs-you"] .bf-seal-anchor {
@@ -277,13 +277,13 @@ button.bf-seal:focus-visible {
 .bf-seal[data-state="verifying"] .bf-seal-ring {
   stroke: var(--seal-amber);
   stroke-dasharray: 14 11;
-  animation: bf-seal-verify 2.4s linear infinite;
+  animation: bf-seal-verify var(--duration-seal-drift) linear infinite;
 }
 
 .bf-seal[data-state="done"] .bf-seal-ring {
   stroke: var(--seal-mint);
   stroke-dasharray: 100 0;
-  animation: bf-seal-done-settle 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: bf-seal-done-settle var(--duration-slow) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .bf-seal[data-state="error"] .bf-seal-ring {
@@ -302,6 +302,10 @@ button.bf-seal:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  button.bf-seal {
+    transition: none;
+  }
+
   .bf-seal-ring,
   .bf-seal[data-state="thinking"] .bf-seal-ring,
   .bf-seal[data-state="working"] .bf-seal-ring,
@@ -365,15 +369,15 @@ button.bf-team-crest {
   min-width: 14px;
   height: 14px;
   padding: 0 3px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-canvas, #09090b);
-  border: 1px solid var(--border-strong, #3f3f46);
-  color: var(--ink-primary, #fafafa);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
   font-family: var(--font-mono, "Geist Mono", monospace);
-  font-size: 9px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -390,7 +394,7 @@ button.bf-team-crest {
   z-index: var(--z-modal, 50);
   display: flex;
   justify-content: flex-end;
-  background: var(--bg-overlay, rgba(9, 9, 11, 0.72));
+  background: var(--bg-overlay);
 }
 
 .bf-profile-backdrop-dismiss {
@@ -409,12 +413,12 @@ button.bf-team-crest {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--bg-surface, #111113);
-  border-left: 1px solid var(--border-hairline, #27272a);
-  color: var(--ink-primary, #fafafa);
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
   box-shadow: var(--shadow-modal);
   overflow: hidden;
-  animation: bf-drawer-slide-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: bf-drawer-slide-in var(--duration-slow) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes bf-drawer-slide-in {
@@ -440,7 +444,7 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 14px;
   padding: 20px 22px 16px;
-  border-bottom: 1px solid var(--border-subtle, #1f1f23);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .bf-profile-identity {
@@ -462,13 +466,13 @@ button.bf-team-crest {
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0;
-  color: var(--ink-muted, #a1a1aa);
+  color: var(--ink-muted);
 }
 
 .bf-profile-name {
   margin: 2px 0 0;
   font-family: var(--font-sans, "Inter", sans-serif);
-  font-size: 20px;
+  font-size: var(--text-xl);
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -0.02em;
@@ -484,7 +488,7 @@ button.bf-team-crest {
   gap: 8px;
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  color: var(--ink-secondary, #d4d4d8);
+  color: var(--ink-secondary);
 }
 
 .bf-profile-header-actions {
@@ -501,17 +505,17 @@ button.bf-team-crest {
   width: 30px;
   height: 30px;
   padding: 0;
-  border-radius: var(--studio-row-radius, 6px);
+  border-radius: var(--studio-row-radius);
   background: transparent;
-  border: 1px solid var(--border-hairline, #27272a);
-  color: var(--ink-secondary, #d4d4d8);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
   cursor: pointer;
 }
 
 .bf-profile-icon-btn:hover {
-  border-color: var(--border-strong, #3f3f46);
+  border-color: var(--border-strong);
   background: var(--bg-hover);
-  color: var(--ink-primary, #fafafa);
+  color: var(--ink-primary);
 }
 
 .bf-profile-body {
@@ -528,7 +532,7 @@ button.bf-team-crest {
   flex-direction: column;
   gap: 8px;
   padding-bottom: 16px;
-  border-bottom: 1px solid var(--border-subtle, #1f1f23);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .bf-profile-section:last-child {
@@ -549,7 +553,7 @@ button.bf-team-crest {
   font-size: 12px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: var(--ink-muted, #a1a1aa);
+  color: var(--ink-muted);
 }
 
 .bf-profile-kv-grid {
@@ -568,14 +572,14 @@ button.bf-team-crest {
 
 .bf-profile-kv dt {
   font-size: 11px;
-  color: var(--ink-muted, #a1a1aa);
+  color: var(--ink-muted);
 }
 
 .bf-profile-kv dd {
   margin: 0;
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 12px;
-  color: var(--ink-primary, #fafafa);
+  color: var(--ink-primary);
   overflow-wrap: anywhere;
 }
 
@@ -583,7 +587,7 @@ button.bf-team-crest {
   margin: 0;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--ink-secondary, #d4d4d8);
+  color: var(--ink-secondary);
 }
 
 .bf-profile-toggle-row {
@@ -592,19 +596,19 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: var(--studio-row-radius, 6px);
-  border: 1px solid var(--border-hairline, #27272a);
-  background: var(--bg-canvas, #09090b);
+  border-radius: var(--studio-row-radius);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
 }
 
 .bf-profile-toggle-btn {
   padding: 5px 10px;
-  border-radius: var(--studio-row-radius, 6px);
+  border-radius: var(--studio-row-radius);
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  border: 1px solid var(--border-strong, #3f3f46);
+  border: 1px solid var(--border-strong);
   background: transparent;
-  color: var(--ink-primary, #fafafa);
+  color: var(--ink-primary);
   cursor: pointer;
 }
 
@@ -624,11 +628,11 @@ button.bf-team-crest {
   display: inline-flex;
   align-items: center;
   padding: 3px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--border-hairline, #27272a);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  color: var(--ink-secondary, #d4d4d8);
+  color: var(--ink-secondary);
 }
 
 .bf-profile-subagent-list {
@@ -646,8 +650,8 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  border-radius: var(--studio-row-radius, 6px);
-  border: 1px solid var(--border-hairline, #27272a);
+  border-radius: var(--studio-row-radius);
+  border: 1px solid var(--border-hairline);
 }
 
 .bf-profile-subagent-left {
@@ -658,7 +662,7 @@ button.bf-team-crest {
 }
 
 .bf-profile-subagent-name {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -668,7 +672,7 @@ button.bf-team-crest {
 .bf-profile-subagent-meta {
   font-family: var(--font-mono, "Geist Mono", monospace);
   font-size: 11px;
-  color: var(--ink-muted, #a1a1aa);
+  color: var(--ink-muted);
 }
 
 .bf-profile-sparkline {
@@ -687,19 +691,19 @@ button.bf-team-crest {
 .bf-profile-perm-matrix td {
   padding: 6px 8px;
   text-align: left;
-  border-bottom: 1px solid var(--border-subtle, #1f1f23);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .bf-profile-perm-matrix th {
   font-family: var(--font-sans, "Inter", sans-serif);
   font-size: 11px;
   font-weight: 600;
-  color: var(--ink-muted, #a1a1aa);
+  color: var(--ink-muted);
 }
 
 .bf-profile-perm-matrix td {
   font-family: var(--font-mono, "Geist Mono", monospace);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 
 .bf-profile-steer-row {
@@ -711,11 +715,11 @@ button.bf-team-crest {
   flex: 1;
   min-width: 0;
   padding: 7px 10px;
-  border-radius: var(--studio-row-radius, 6px);
-  border: 1px solid var(--border-hairline, #27272a);
-  background: var(--bg-canvas, #09090b);
+  border-radius: var(--studio-row-radius);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
   color: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
 }
 
 .bf-profile-footer {
@@ -724,8 +728,8 @@ button.bf-team-crest {
   justify-content: space-between;
   gap: 10px;
   padding: 14px 22px;
-  border-top: 1px solid var(--border-subtle, #1f1f23);
-  background: var(--bg-surface, #111113);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .bf-profile-actions {
@@ -737,17 +741,17 @@ button.bf-team-crest {
 
 .bf-profile-btn {
   padding: 7px 12px;
-  border-radius: var(--studio-row-radius, 6px);
-  border: 1px solid var(--border-hairline, #27272a);
+  border-radius: var(--studio-row-radius);
+  border: 1px solid var(--border-hairline);
   background: transparent;
   color: inherit;
   font-family: var(--font-mono, "Geist Mono", monospace);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
 .bf-profile-btn:hover:not(:disabled) {
-  border-color: var(--border-strong, #3f3f46);
+  border-color: var(--border-strong);
   background: var(--bg-hover);
 }
 
@@ -776,10 +780,10 @@ button.bf-team-crest {
   display: inline-flex;
   align-items: center;
   padding: 2px 7px;
-  border-radius: 9999px;
-  border: 1px solid var(--border-hairline, #27272a);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
   font-family: var(--font-mono, "Geist Mono", monospace);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }

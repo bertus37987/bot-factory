@@ -25,6 +25,11 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Root stays at the browser default (16px) so the rem type tokens land on 22/15/14/13/12/11. */
+html {
+  font-size: 100%;
+}
+
 button,
 input,
 textarea,
@@ -34,12 +39,33 @@ select {
 }
 
 button:focus-visible,
+a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible,
-[tabindex]:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
+summary:focus-visible,
+[tabindex]:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+:is(
+  .rail-icon-btn,
+  .rail-bf-badge,
+  .rail-avatar-btn,
+  .rail-tools-item,
+  .header-icon-btn,
+  .conv-row,
+  .conv-filter-btn,
+  .drawer-item,
+  .teams-btn,
+  .teams-log-summary,
+  .bf-resize-splitter [role="separator"]
+):focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: -2px;
 }
 
 code,
@@ -65,5 +91,11 @@ kbd {
 }
 *::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
 }
 

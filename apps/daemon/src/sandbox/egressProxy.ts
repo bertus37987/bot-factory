@@ -175,6 +175,10 @@ function isBlockedIpv6Groups(groups: number[]): string | null {
   if ((g0 & 0xffc0) === 0xfe80) {
     return "ssrf_link_local_ipv6_blocked";
   }
+  // fec0::/10 Deprecated site-local (fec0..feff)
+  if ((g0 & 0xffc0) === 0xfec0) {
+    return "ssrf_site_local_ipv6_blocked";
+  }
   // ff00::/8 Multicast
   if ((g0 & 0xff00) === 0xff00) {
     return "ssrf_multicast_ipv6_blocked";
@@ -191,6 +195,9 @@ function isObfuscatedNumericIpLiteral(host: string): boolean {
     return true;
   }
   const parts = host.split(".");
+  if (parts.some((p) => /^0x[0-9a-f]+$/i.test(p))) {
+    return true;
+  }
   if (parts.length >= 2 && parts.length <= 4) {
     const allNumericSegments = parts.every((p) => /^(?:0x[0-9a-f]+|0[0-7]*|\d+)$/i.test(p));
     if (allNumericSegments && !parseIpv4Segments(host)) {

@@ -4,6 +4,7 @@ import type { StateDatabase } from "../db/database";
 
 const DEFAULT_BATCH_LIMIT = 25;
 const DEFAULT_STALE_FACT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_POST_TURN_COOLDOWN_MS = 5_000;
 const MAX_FACTS_PER_DOCUMENT = 8;
 
 export interface DreamExtractedFact {
@@ -30,12 +31,19 @@ export interface DreamingWorkerOptions {
   extractor?: DreamWorkerExtractor;
   scrubber?: Pick<SecretScrubber, "scrub">;
   onReport?: (report: DreamingReport) => void;
+  /** Returns true while any user or agent turn is active so background dreaming yields. */
+  isTurnActive?: () => boolean;
+  /** Returns epoch ms of the most recently finished turn for post-turn cooldown deferral. */
+  getLastTurnEndedAt?: () => number;
+  /** Milliseconds to wait after a turn ends before running background dreaming (default 5000). */
+  postTurnCooldownMs?: number;
 }
 
 export interface DreamingRunOptions {
   namespace?: string;
   limit?: number;
   nowMs?: number;
+  ignoreActivityGuard?: boolean;
 }
 
 export interface DreamingReport {
@@ -43,6 +51,8 @@ export interface DreamingReport {
   consolidatedFacts: number;
   decayedFacts: number;
   durationMs: number;
+  deferred?: boolean;
+  deferReason?: "active_turn" | "post_turn_cooldown";
 }
 
 interface PendingDocumentRow {
@@ -145,6 +155,9 @@ export class DreamingWorker {
   private readonly extractor?: DreamWorkerExtractor;
   private readonly scrubber?: Pick<SecretScrubber, "scrub">;
   private readonly onReport?: (report: DreamingReport) => void;
+  private readonly isTurnActive?: () => boolean;
+  private readonly getLastTurnEndedAt?: () => number;
+  private readonly postTurnCooldownMs: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private runningPromise: Promise<DreamingReport> | null = null;
   private lastReport: DreamingReport | null = null;
@@ -157,6 +170,9 @@ export class DreamingWorker {
     this.extractor = options.extractor;
     this.scrubber = options.scrubber;
     this.onReport = options.onReport;
+    this.isTurnActive = options.isTurnActive;
+    this.getLastTurnEndedAt = options.getLastTurnEndedAt;
+    this.postTurnCooldownMs = Math.max(0, Math.trunc(options.postTurnCooldownMs ?? DEFAULT_POST_TURN_COOLDOWN_MS));
   }
 
   public getLastReport(): DreamingReport | null {
@@ -294,6 +310,33 @@ export class DreamingWorker {
   private async executePass(opts?: DreamingRunOptions): Promise<DreamingReport> {
     const startedAt = Date.now();
     const nowMs = opts?.nowMs ?? startedAt;
+    if (!opts?.ignoreActivityGuard) {
+      if (this.isTurnActive?.()) {
+        const report: DreamingReport = {
+          processedDocuments: 0,
+          consolidatedFacts: 0,
+          decayedFacts: 0,
+          durationMs: 0,
+          deferred: true,
+          deferReason: "active_turn",
+        };
+        this.lastReport = report;
+        return report;
+      }
+      const lastEndedAt = this.getLastTurnEndedAt?.() ?? 0;
+      if (this.postTurnCooldownMs > 0 && lastEndedAt > 0 && nowMs - lastEndedAt >= 0 && nowMs - lastEndedAt < this.postTurnCooldownMs) {
+        const report: DreamingReport = {
+          processedDocuments: 0,
+          consolidatedFacts: 0,
+          decayedFacts: 0,
+          durationMs: 0,
+          deferred: true,
+          deferReason: "post_turn_cooldown",
+        };
+        this.lastReport = report;
+        return report;
+      }
+    }
     const limit = Math.max(1, Math.min(200, Math.trunc(opts?.limit ?? this.defaultBatchLimit)));
     const namespace = opts?.namespace?.trim() || this.defaultNamespace;
 

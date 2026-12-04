@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AgentRecord, SealOrder } from "@bot-factory/shared";
-import { type BotRoleKind, mapBotRoleToSealOrder } from "./BotAvatars";
-import { BotSeal, mapAgentStatusToSealState } from "./seals/BotSeal";
+import type { BotRoleKind } from "./BotAvatars";
+import { PlanetAvatar } from "./PlanetAvatar";
 
 export interface AgentProfileProps {
   name: string;
@@ -22,8 +22,6 @@ export function AgentProfile({
   status,
   model,
   seed,
-  order,
-  monogramMode = false,
   onOpenDrawer,
 }: AgentProfileProps) {
   const id = useId();
@@ -52,9 +50,6 @@ export function AgentProfile({
     };
   }, [open, onOpenDrawer]);
 
-  const resolvedOrder = order ?? mapBotRoleToSealOrder(role);
-  const sealState = mapAgentStatusToSealState(status);
-
   const handleClick = () => {
     if (onOpenDrawer) {
       setOpen(false);
@@ -70,30 +65,28 @@ export function AgentProfile({
         ref={trigger}
         type="button"
         className="agent-profile-trigger"
-        aria-label={`${name} profile`}
+        aria-label={`${name} Profil`}
         aria-expanded={onOpenDrawer ? undefined : open}
         aria-controls={!onOpenDrawer && open ? id : undefined}
-        title={`View ${name} profile`}
+        title={`${name} Profil anzeigen`}
         onClick={handleClick}
       >
-        <BotSeal
-          order={resolvedOrder}
+        <PlanetAvatar
+          role={role}
           seed={seed}
-          name={name}
-          roleLabel={job}
-          state={sealState}
           size={32}
-          monogramMode={monogramMode}
+          agentStatus={status}
+          live
           decorative
         />
       </button>
       {!onOpenDrawer && open && (
-        <section className="agent-profile-card" id={id} aria-label={`${name} details`}>
+        <section className="agent-profile-card" id={id} aria-label={`${name} Details`}>
           <strong>{name}</strong>
           <dl>
-            <dt>Role</dt><dd>{job}</dd>
-            <dt>Status</dt><dd>{status?.replaceAll("_", " ") ?? "Unavailable"}</dd>
-            {model && <><dt>Model</dt><dd>{model}</dd></>}
+            <dt>Rolle</dt><dd>{job}</dd>
+            <dt>Status</dt><dd>{status?.replaceAll("_", " ") ?? "Nicht verfügbar"}</dd>
+            {model && <><dt>Modell</dt><dd>{model}</dd></>}
           </dl>
         </section>
       )}

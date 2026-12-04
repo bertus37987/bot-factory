@@ -239,7 +239,7 @@ export function TeamOperationsDeck({
                     decorative
                   />
                   <span>{agent.name}</span>
-                  <span className="mono-tag" style={{ fontSize: "9.5px" }}>
+                  <span className="mono-tag" style={{ fontSize: "var(--text-2xs)" }}>
                     {roleMeta.jobTitle}
                   </span>
                 </button>

@@ -1,5 +1,13 @@
 import type { GitDiffResponse, ProjectRecord } from "@bot-factory/shared";
-import { AlertTriangle, Box, Clock, FileText, Globe, Image as ImageIcon } from "lucide-react";
+import {
+  ArrowUp,
+  Box,
+  Clock,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  MoreHorizontal,
+} from "lucide-react";
 import { type JSX, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ComposerAttachment } from "../browser/types";
 import type { ProviderSummary } from "../client/useBotFactory";
@@ -7,14 +15,13 @@ import {
   AutonomyBarsIcon,
   BrowserPaneIcon,
   PixelCheckIcon as Check,
-  PixelChevronDownIcon as ChevronDown,
   DiffBranchIcon,
   PixelFolderIcon as FolderGit2,
   PixelPlusIcon as Plus,
   SlashKeyIcon,
   PixelCloseIcon as X,
 } from "./BotFactoryIcons";
-import { type ReasoningEffort, ReasoningEffortControl } from "./ReasoningEffortSlider";
+import type { ReasoningEffort } from "./ReasoningEffortSlider";
 import "./PrecisionComposer.css";
 
 export type { ComposerAttachment };
@@ -74,32 +81,39 @@ export interface PrecisionComposerProps {
 }
 
 const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
-  { cmd: "/goal", desc: "Set the goal, then describe the outcome" },
-  { cmd: "/plan", desc: "Draft an implementation plan first" },
-  { cmd: "/verify", desc: "Run fresh cross-family verification" },
-  { cmd: "/preview", desc: "Open project preview in In-App Browser" },
-  { cmd: "/spawn-bot", desc: "Spawn a new peer bot in the team" },
-  { cmd: "/diff", desc: "Inspect current Git diff" },
+  { cmd: "/goal", desc: "Ziel setzen, dann das Ergebnis beschreiben" },
+  { cmd: "/plan", desc: "Zuerst einen Umsetzungsplan entwerfen" },
+  { cmd: "/verify", desc: "Frische Prüfung über Anbieter hinweg" },
+  { cmd: "/preview", desc: "Projektvorschau im Browser öffnen" },
+  { cmd: "/spawn-bot", desc: "Neuen Bot ins Team holen" },
+  { cmd: "/diff", desc: "Aktuellen Git-Diff ansehen" },
 ];
 
 const AUTONOMY_OPTIONS: { value: AutonomyLevel; label: string; desc: string }[] = [
-  { value: "spec", label: "Spec", desc: "Plan and specify only — no tool execution." },
-  { value: "low", label: "Low", desc: "Ask before executing side-effect tools." },
-  { value: "medium", label: "Medium", desc: "Scoped edits; confirm destructive actions." },
-  { value: "high", label: "High", desc: "Full autonomous speed; review diff after." },
+  { value: "spec", label: "Plan", desc: "Nur planen und festlegen — keine Werkzeuge." },
+  { value: "low", label: "Niedrig", desc: "Vor Werkzeugen mit Wirkung fragen." },
+  { value: "medium", label: "Mittel", desc: "Begrenzte Änderungen; Löschungen bestätigen." },
+  { value: "high", label: "Hoch", desc: "Volles Tempo; Diff danach prüfen." },
 ];
 
-const AUTONOMY_LABEL: Record<AutonomyLevel, string> = {
-  spec: "Spec",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
+const EFFORT_STEPS: ReasoningEffort[] = ["low", "medium", "high", "max"];
+const EFFORT_LABEL_DE: Record<ReasoningEffort, string> = {
+  low: "niedrig",
+  medium: "mittel",
+  high: "hoch",
+  max: "maximal",
 };
 
+/** One line, one control: a click walks the four effort steps and wraps. */
+function cycleEffort(current: ReasoningEffort): ReasoningEffort {
+  const index = EFFORT_STEPS.indexOf(current);
+  return EFFORT_STEPS[(index + 1) % EFFORT_STEPS.length] ?? "medium";
+}
+
 const CRON_PRESETS: { label: string; expr: string }[] = [
-  { label: "Hourly", expr: "0 * * * *" },
-  { label: "Daily 09:00", expr: "0 9 * * *" },
-  { label: "Weekdays 09:00", expr: "0 9 * * 1-5" },
+  { label: "Stündlich", expr: "0 * * * *" },
+  { label: "Täglich 9:00", expr: "0 9 * * *" },
+  { label: "Werktags 9:00", expr: "0 9 * * 1-5" },
 ];
 
 const COMPOSER_MIN_H = 56;
@@ -212,7 +226,7 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
       height={size}
       viewBox="0 0 24 24"
       role="img"
-      aria-label={`${label} provider`}
+      aria-label={`${label} Anbieter`}
     >
       <rect
         x="1.5"
@@ -228,7 +242,7 @@ function ProviderLogo({ provider, size = 18 }: { provider: string; size?: number
   );
 }
 
-type PopKind = "slash" | "autonomy" | "project" | "attach" | "model" | "schedule" | null;
+type PopKind = "slash" | "autonomy" | "project" | "attach" | "model" | "schedule" | "more" | null;
 
 function formatComposerSubmission(text: string, attachments?: ComposerAttachment[]): string {
   const trimmed = text.trim();
@@ -278,63 +292,6 @@ function formatComposerSubmission(text: string, attachments?: ComposerAttachment
   return trimmed ? `${attachmentSection}\n\n${trimmed}` : attachmentSection;
 }
 
-function ContextRingGauge({
-  percent,
-  tooltip,
-}: {
-  percent: number;
-  tooltip?: string;
-}): JSX.Element {
-  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-  const filledBars = Math.max(0, Math.min(4, Math.ceil((clamped / 100) * 4)));
-  const activeFill =
-    clamped >= 85
-      ? "var(--status-danger-ink, #ef4444)"
-      : clamped >= 65
-        ? "var(--status-warning-ink, #f59e0b)"
-        : "var(--ink-primary, #fafafa)";
-
-  return (
-    <span
-      className="pc-context-ring"
-      role="img"
-      title={tooltip ?? `L1 Memory & Context budget: ${clamped}%`}
-      aria-label={tooltip ?? `Context usage ${clamped}%`}
-    >
-      <svg
-        width="14"
-        height="14"
-        viewBox="0 0 14 14"
-        shapeRendering="crispEdges"
-        aria-hidden="true"
-      >
-        <rect
-          x="0"
-          y="0"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          strokeOpacity="0.45"
-          strokeWidth="1"
-        />
-        {[0, 1, 2, 3].map((idx) => (
-          <rect
-            key={idx}
-            x={2 + idx * 3}
-            y={idx === 0 ? 8 : idx === 1 ? 6 : idx === 2 ? 4 : 2}
-            width="2"
-            height={idx === 0 ? 4 : idx === 1 ? 6 : idx === 2 ? 8 : 10}
-            fill={idx < filledBars ? activeFill : "currentColor"}
-            fillOpacity={idx < filledBars ? 1 : 0.22}
-          />
-        ))}
-      </svg>
-      <span>{clamped}%</span>
-    </span>
-  );
-}
-
 export function PrecisionComposer({
   mode,
   placeholder,
@@ -365,9 +322,6 @@ export function PrecisionComposer({
   targetLabel,
   onSubmit,
   onSlashAction,
-  hasPendingEscalations,
-  pendingEscalationsCount,
-  onOpenNeedsYou,
   onCreateSchedule,
   costLabel,
 }: PrecisionComposerProps): JSX.Element {
@@ -394,13 +348,14 @@ export function PrecisionComposer({
   const [scheduleError, setScheduleError] = useState<string | null>(null);
 
   const modelPickerId = useId().replace(/:/g, "");
+  const inputId = useId();
   const modelListId = `${modelPickerId}-list`;
   const schedulePopId = `${modelPickerId}-schedule`;
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const modelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
 
   const isBusy = Boolean(busy) || sending;
@@ -408,8 +363,6 @@ export function PrecisionComposer({
   const hasAttachments = Boolean(attachments && attachments.length > 0);
   const canSend = !isDisabled && !isBusy && (text.trim().length > 0 || hasAttachments);
   const sendCapsuleLabel = useMemo(() => getSendCapsuleLabel(), []);
-  const escalationCount = pendingEscalationsCount ?? 0;
-  const escalationActive = Boolean(hasPendingEscalations) || escalationCount > 0;
 
   const diffHash = `${activeProject?.id ?? "none"}:${gitDiff?.branch ?? ""}:${gitDiff?.filesChanged ?? 0}:${gitDiff?.insertions ?? 0}:${gitDiff?.deletions ?? 0}`;
   useEffect(() => {
@@ -475,8 +428,6 @@ export function PrecisionComposer({
     (displayModelLabel.includes("/")
       ? displayModelLabel.split("/").slice(1).join("/")
       : displayModelLabel);
-  const activeRuntime =
-    providers?.find((provider) => provider.name === activeProviderName)?.runtime ?? "";
 
   const filteredModelChoices = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
@@ -522,7 +473,8 @@ export function PrecisionComposer({
 
   const closeModelPicker = (restoreFocus = false) => {
     setOpenPop(null);
-    if (restoreFocus) requestAnimationFrame(() => modelButtonRef.current?.focus());
+    // The trigger lives in the "…" popover now, so focus returns there.
+    if (restoreFocus) requestAnimationFrame(() => moreButtonRef.current?.focus());
   };
 
   const selectModelChoice = (choice: { provider: string; model: string }) => {
@@ -623,22 +575,22 @@ export function PrecisionComposer({
   const submitSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onCreateSchedule || scheduleBusy) return;
-    const trimmedName = scheduleName.trim() || "Scheduled routine";
+    const trimmedName = scheduleName.trim() || "Geplante Routine";
     const trimmedGoal = scheduleGoal.trim();
     if (!trimmedGoal) {
-      setScheduleError("Enter a routine goal or prompt.");
+      setScheduleError("Gib ein Ziel oder einen Auftrag für die Routine an.");
       return;
     }
     let parsedRunAt: number | undefined;
     if (scheduleKind === "cron") {
       if (!scheduleCron.trim()) {
-        setScheduleError("Enter a 5-field cron expression.");
+        setScheduleError("Gib einen Cron-Ausdruck mit fünf Feldern an.");
         return;
       }
     } else {
       const ts = Date.parse(scheduleRunAt);
       if (!Number.isFinite(ts) || ts <= Date.now()) {
-        setScheduleError("Choose a future date and time.");
+        setScheduleError("Wähle ein Datum und eine Uhrzeit in der Zukunft.");
         return;
       }
       parsedRunAt = ts;
@@ -718,7 +670,7 @@ export function PrecisionComposer({
           <div className="pc-diff-left">
             <DiffBranchIcon size={14} />
             <span className="pc-diff-count">
-              {gitDiff.filesChanged} {gitDiff.filesChanged === 1 ? "file" : "files"} changed
+              {gitDiff.filesChanged} {gitDiff.filesChanged === 1 ? "Datei" : "Dateien"} geändert
             </span>
             <span className="pc-diff-add">+{gitDiff.insertions}</span>
             <span className="pc-diff-del">−{gitDiff.deletions}</span>
@@ -726,14 +678,14 @@ export function PrecisionComposer({
           <div className="pc-diff-actions">
             {onViewDiff && (
               <button type="button" className="pc-diff-btn" onClick={onViewDiff}>
-                View diff
+                Diff ansehen
               </button>
             )}
             <button
               type="button"
               className="pc-diff-close"
               onClick={() => setTrayDismissed(true)}
-              aria-label="Dismiss diff tray"
+              aria-label="Änderungsleiste schließen"
             >
               <X size={12} strokeWidth={1.6} />
             </button>
@@ -741,27 +693,7 @@ export function PrecisionComposer({
         </div>
       )}
 
-      <div
-        className={`pc-card glass-3${escalationActive ? " has-escalations" : ""}`}
-        data-has-escalations={escalationActive ? "true" : "false"}
-      >
-        {escalationActive && (
-          <div className="pc-escalation-rim">
-            <button
-              type="button"
-              className="pc-needs-you-tab"
-              data-testid="pc-needs-you-tab"
-              onClick={onOpenNeedsYou}
-              disabled={!onOpenNeedsYou}
-              title="Open Needs You decision gate (Alt+N)"
-            >
-              <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
-              <span>
-                NEEDS YOU{escalationCount > 0 ? ` · ${escalationCount}` : ""}
-              </span>
-            </button>
-          </div>
-        )}
+      <div className="pc-card glass-3">
 
         {/* biome-ignore lint/a11y/useSemanticElements: this is an interactive separator widget with value/keyboard behavior; a void hr cannot host the grip affordance. */}
         <div
@@ -773,8 +705,8 @@ export function PrecisionComposer({
           aria-valuenow={manualHeight ?? COMPOSER_MIN_H}
           aria-valuemin={COMPOSER_MIN_H}
           aria-valuemax={COMPOSER_MAX_H}
-          aria-label="Resize composer height"
-          title="Drag to resize composer (double-click to reset)"
+          aria-label="Höhe der Eingabe ändern"
+          title="Ziehen ändert die Höhe (Doppelklick setzt zurück)"
           onPointerDown={startResizeGrip}
           onDoubleClick={() => setManualHeight(null)}
         >
@@ -817,8 +749,8 @@ export function PrecisionComposer({
                 <button
                   type="button"
                   className="pc-att-remove"
-                  aria-label={`Remove attachment ${att.label}`}
-                  title="Remove attachment"
+                  aria-label={`Anhang entfernen: ${att.label}`}
+                  title="Anhang entfernen"
                   onClick={() => onRemoveAttachment?.(att.id)}
                 >
                   <X size={12} strokeWidth={1.8} />
@@ -829,15 +761,18 @@ export function PrecisionComposer({
         )}
 
         <div className="pc-input-layer">
+          <label htmlFor={inputId} className="pc-sr-only">
+            {placeholder}
+          </label>
           <pre ref={highlightRef} className="pc-input-highlight" aria-hidden="true">
             {highlightedText}
             {"\n"}
           </pre>
           <textarea
+            id={inputId}
             ref={textareaRef}
             className="pc-input pc-input-resizable"
             rows={1}
-            aria-label={placeholder}
             placeholder={placeholder}
             value={text}
             readOnly={draft !== undefined && isBusy}
@@ -898,8 +833,8 @@ export function PrecisionComposer({
             <button
               type="button"
               className={`pc-btn ${openPop === "attach" ? "on" : ""}`}
-              title="Quick actions"
-              aria-label="Quick actions"
+              title="Schnellaktionen"
+              aria-label="Schnellaktionen"
               disabled={isDisabled}
               onClick={() => togglePop("attach")}
             >
@@ -907,7 +842,7 @@ export function PrecisionComposer({
             </button>
             {openPop === "attach" && (
               <div className="pc-pop" role="menu">
-                <div className="pc-pop-sec">Quick Actions</div>
+                <div className="pc-pop-sec">Schnellaktionen</div>
                 <button
                   role="menuitem"
                   type="button"
@@ -919,7 +854,7 @@ export function PrecisionComposer({
                   }}
                 >
                   <DiffBranchIcon size={14} />
-                  <span>View diff</span>
+                  <span>Diff ansehen</span>
                   <span className="pc-pi-sub">git</span>
                 </button>
                 <button
@@ -933,12 +868,12 @@ export function PrecisionComposer({
                   }}
                 >
                   <BrowserPaneIcon size={14} />
-                  <span>Open browser</span>
+                  <span>Browser öffnen</span>
                   <span className="pc-pi-sub">preview</span>
                 </button>
                 {onSlashAction && (
                   <>
-                    <div className="pc-pop-sec">Workflows</div>
+                    <div className="pc-pop-sec">Abläufe</div>
                     <button
                       role="menuitem"
                       type="button"
@@ -972,244 +907,24 @@ export function PrecisionComposer({
             )}
           </span>
 
-          <span className="pc-anchor">
-            <button
-              type="button"
-              className={`pc-btn ${slashOpen ? "on" : ""}`}
-              title="Slash commands"
-              aria-label="Slash commands"
-              disabled={isDisabled}
-              onClick={() => togglePop("slash")}
-            >
-              <SlashKeyIcon size={15} />
-            </button>
-            {slashOpen && (
-              <div className="pc-pop pc-pop-slash" role="menu">
-                <div className="pc-pop-sec">Commands</div>
-                {slashItems.length === 0 && (
-                  <div className="pc-pop-desc" style={{ padding: "4px 9px 8px" }}>
-                    No matching commands
-                  </div>
-                )}
-                {slashItems.map((c, idx) => (
-                  <button
-                    role="menuitem"
-                    type="button"
-                    key={c.cmd}
-                    className={`pc-pop-item ${idx === focusedSlashIdx ? "focused" : ""}`.trim()}
-                    onMouseEnter={() => setFocusedSlashIdx(idx)}
-                    onClick={() => pickSlash(c.cmd)}
-                  >
-                    <span className="pc-pi-cmd">{c.cmd}</span>
-                    <span className="pc-pi-sub">{c.desc}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </span>
-
-          {onCreateSchedule && (
-            <span className="pc-anchor">
-              <button
-                type="button"
-                className={`pc-btn ${openPop === "schedule" ? "on" : ""}`}
-                data-testid="pc-schedule-btn"
-                title="Schedule routine"
-                aria-label="Schedule routine"
-                aria-haspopup="dialog"
-                aria-expanded={openPop === "schedule"}
-                aria-controls={openPop === "schedule" ? schedulePopId : undefined}
-                disabled={isDisabled}
-                onClick={() => togglePop("schedule")}
-              >
-                <Clock size={14} strokeWidth={1.7} />
-              </button>
-              {openPop === "schedule" && (
-                <form
-                  id={schedulePopId}
-                  className="pc-pop pc-schedule-pop"
-                  role="dialog"
-                  aria-label="Schedule routine"
-                  onSubmit={(e) => void submitSchedule(e)}
-                >
-                  <div className="pc-pop-sec">Schedule Routine</div>
-                  <label className="pc-sched-field">
-                    <span className="pc-sched-label">Name</span>
-                    <input
-                      type="text"
-                      className="pc-sched-input"
-                      placeholder="Nightly verification sweep"
-                      value={scheduleName}
-                      onChange={(e) => setScheduleName(e.target.value)}
-                    />
-                  </label>
-                  <fieldset className="pc-sched-kind-row" aria-label="Schedule cadence">
-                    <button
-                      type="button"
-                      className={`pc-sched-kind-btn ${scheduleKind === "cron" ? "on" : ""}`}
-                      onClick={() => setScheduleKind("cron")}
-                    >
-                      Recurring (Cron)
-                    </button>
-                    <button
-                      type="button"
-                      className={`pc-sched-kind-btn ${scheduleKind === "once" ? "on" : ""}`}
-                      onClick={() => setScheduleKind("once")}
-                    >
-                      One-shot
-                    </button>
-                  </fieldset>
-                  {scheduleKind === "cron" ? (
-                    <div className="pc-sched-field">
-                      <span className="pc-sched-label">Cron expression</span>
-                      <input
-                        type="text"
-                        className="pc-sched-input mono"
-                        value={scheduleCron}
-                        onChange={(e) => setScheduleCron(e.target.value)}
-                        placeholder="0 9 * * *"
-                        aria-label="Cron expression"
-                      />
-                      <div className="pc-sched-presets">
-                        {CRON_PRESETS.map((p) => (
-                          <button
-                            key={p.expr}
-                            type="button"
-                            className={`pc-sched-preset ${scheduleCron.trim() === p.expr ? "on" : ""}`}
-                            onClick={() => setScheduleCron(p.expr)}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <label className="pc-sched-field">
-                      <span className="pc-sched-label">Run at</span>
-                      <input
-                        type="datetime-local"
-                        className="pc-sched-input mono"
-                        value={scheduleRunAt}
-                        onChange={(e) => setScheduleRunAt(e.target.value)}
-                      />
-                    </label>
-                  )}
-                  <label className="pc-sched-field">
-                    <span className="pc-sched-label">Goal / Prompt</span>
-                    <textarea
-                      className="pc-sched-textarea"
-                      rows={3}
-                      placeholder="Describe what the routine should run..."
-                      value={scheduleGoal}
-                      onChange={(e) => setScheduleGoal(e.target.value)}
-                    />
-                  </label>
-                  {scheduleError && (
-                    <div className="pc-sched-err" role="alert">
-                      {scheduleError}
-                    </div>
-                  )}
-                  <div className="pc-sched-actions">
-                    <button
-                      type="button"
-                      className="pc-sched-cancel"
-                      onClick={() => setOpenPop(null)}
-                    >
-                      Cancel
-                    </button>
-                    <button type="submit" className="pc-sched-submit" disabled={scheduleBusy}>
-                      {scheduleBusy ? "Scheduling…" : "Schedule"}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </span>
-          )}
-
-          <span className="pc-anchor">
-            <button
-              type="button"
-              className="pc-autonomy"
-              title="Autonomy level"
-              data-level={autonomy}
-              disabled={isDisabled}
-              onClick={() => togglePop("autonomy")}
-            >
-              <AutonomyBarsIcon level={autonomy} size={14} />
-              <span>{AUTONOMY_LABEL[autonomy]}</span>
-            </button>
-            {openPop === "autonomy" && (
-              <div className="pc-pop" role="menu">
-                <div className="pc-pop-sec">Autonomy</div>
-                {AUTONOMY_OPTIONS.map((o) => (
-                  <button
-                    role="menuitem"
-                    type="button"
-                    key={o.value}
-                    className={`pc-pop-item ${o.value === autonomy ? "on" : ""}`}
-                    onClick={() => {
-                      onChangeAutonomy(o.value);
-                      setOpenPop(null);
-                    }}
-                  >
-                    <AutonomyBarsIcon level={o.value} size={14} />
-                    <span>
-                      <span
-                        style={{
-                          fontWeight: "var(--weight-medium)",
-                          color: "var(--ink-primary)",
-                        }}
-                      >
-                        {o.label}
-                      </span>
-                      <span className="pc-pop-desc" style={{ display: "block" }}>
-                        {o.desc}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </span>
-
-          {costLabel && (
-            <span className="pc-cost-pill" data-testid="pc-cost-pill" title="Session & project spend">
-              {costLabel}
-            </span>
-          )}
 
           <span className="pc-spacer" />
 
-          {modelChoices.length > 0 && onSelectTarget ? (
-            <span className="pc-anchor">
-              <button
-                ref={modelButtonRef}
-                type="button"
-                className="pc-model-btn"
-                title={`Active model: ${displayModelLabel}`}
-                aria-haspopup="dialog"
-                aria-expanded={openPop === "model"}
-                aria-controls={openPop === "model" ? modelPickerId : undefined}
-                disabled={isDisabled}
-                onClick={() => togglePop("model")}
-              >
-                <ProviderLogo provider={activeProviderName} size={17} />
-                <span className="pc-model-label">{activeModelName}</span>
-                {activeRuntime && (
-                  <span className="pc-model-type">{formatRuntimeLabel(activeRuntime)}</span>
-                )}
-                <ChevronDown size={11} strokeWidth={1.6} />
-              </button>
+          {/* The bar carries two controls and one primary. Model, effort and
+              context are read and changed in the "…" popover; the picker keeps
+              a zero-size anchor on the card so its list still opens here. */}
+          {modelChoices.length > 0 && onSelectTarget && (
+            <span className="pc-model-anchor">
               {openPop === "model" && (
                 <div
                   className="pc-pop right pc-model-pop"
                   role="dialog"
                   id={modelPickerId}
-                  aria-label="Model target"
+                  aria-label="Modell"
                 >
                   <div className="pc-model-head">
-                    <span className="pc-pop-sec">Model target</span>
-                    <span className="pc-model-count">{filteredModelChoices.length} routes</span>
+                    <span className="pc-pop-sec">Zielmodell</span>
+                    <span className="pc-model-count">{filteredModelChoices.length} Wege</span>
                   </div>
                   <input
                     className="pc-model-search"
@@ -1222,8 +937,8 @@ export function PrecisionComposer({
                         ? `${modelListId}-option-${focusedModelIdx}`
                         : undefined
                     }
-                    aria-label="Search models"
-                    placeholder="Search models, providers, runtimes"
+                    aria-label="Modelle suchen"
+                    placeholder="Modelle, Anbieter, Laufzeiten suchen"
                     value={modelQuery}
                     onChange={(e) => {
                       setModelQuery(e.target.value);
@@ -1262,10 +977,10 @@ export function PrecisionComposer({
                     className="pc-model-options"
                     id={modelListId}
                     role="listbox"
-                    aria-label="Available model routes"
+                    aria-label="Verfügbare Modelle"
                   >
                     {filteredModelChoices.length === 0 && (
-                      <div className="pc-model-empty">No models match “{modelQuery}”.</div>
+                      <div className="pc-model-empty">Kein Modell passt zu „{modelQuery}“.</div>
                     )}
                     {modelSections.map((section) => (
                       <div className="pc-model-section" key={section.provider}>
@@ -1316,52 +1031,309 @@ export function PrecisionComposer({
                     ))}
                   </div>
                   <div className="pc-model-foot">
-                    <span>Enter selects</span>
-                    <span className="pc-model-footnote">Next idle turn</span>
-                    <span>Esc closes</span>
+                    <span>Enter wählt</span>
+                    <span className="pc-model-footnote">Ab nächstem Zug</span>
+                    <span>Esc schließt</span>
                   </div>
                 </div>
               )}
             </span>
-          ) : (
-            <span className="pc-model-static" title="Model target">
-              {displayModelLabel}
-            </span>
           )}
 
-          <ReasoningEffortControl
-            value={effort}
-            onChange={onChangeEffort}
-            disabled={isDisabled}
-          />
+          <span className="pc-anchor">
+            <button
+              ref={moreButtonRef}
+              type="button"
+              className={`pc-btn pc-more-btn ${openPop === "more" ? "on" : ""}`}
+              title="Einstellungen zu Modell, Aufwand und Kontext"
+              aria-label="Einstellungen zu Modell, Aufwand und Kontext"
+              aria-haspopup="menu"
+              aria-expanded={openPop === "more"}
+              disabled={isDisabled}
+              onClick={() => togglePop("more")}
+            >
+              <MoreHorizontal size={17} strokeWidth={1.7} />
+            </button>
+            {openPop === "more" && (
+              <div className="pc-pop pc-more" role="menu" aria-label="Einstellungen">
+                <div className="pc-settings-line" data-testid="pc-settings-line">
+                  {modelChoices.length > 0 && onSelectTarget ? (
+                    <button
+                      type="button"
+                      className="pc-settings-item"
+                      title={`Modell wählen: ${displayModelLabel}`}
+                      onClick={() => togglePop("model")}
+                    >
+                      <ProviderLogo provider={activeProviderName} size={13} />
+                      <span>{activeModelName}</span>
+                    </button>
+                  ) : (
+                    <span className="pc-settings-item">{displayModelLabel}</span>
+                  )}
+                  <span className="pc-settings-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    className="pc-settings-item"
+                    title="Aufwand erhöhen"
+                    onClick={() => onChangeEffort(cycleEffort(effort))}
+                  >
+                    Aufwand {EFFORT_LABEL_DE[effort]}
+                  </button>
+                  {typeof contextPercent === "number" && Number.isFinite(contextPercent) && (
+                    <>
+                      <span className="pc-settings-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="pc-settings-item" title={contextTooltip}>
+                        Kontext {Math.round(contextPercent)} %
+                      </span>
+                    </>
+                  )}
+                </div>
+                <fieldset className="pc-more-seg">
+                  <legend className="pc-pop-sec">Autonomie</legend>
+                  {AUTONOMY_OPTIONS.map((o) => (
+                    <button
+                      type="button"
+                      key={o.value}
+                      className={`pc-more-seg-btn ${o.value === autonomy ? "on" : ""}`}
+                      aria-pressed={o.value === autonomy}
+                      onClick={() => {
+                        onChangeAutonomy(o.value);
+                        setOpenPop(null);
+                      }}
+                    >
+                      <AutonomyBarsIcon level={o.value} size={13} />
+                      <span>{o.label}</span>
+                    </button>
+                  ))}
+                </fieldset>
 
-          {typeof contextPercent === "number" && Number.isFinite(contextPercent) && (
-            <ContextRingGauge percent={contextPercent} tooltip={contextTooltip} />
-          )}
+                {onSelectProject && projects.length > 0 && (
+                  <>
+                    <div className="pc-pop-sec">Projekt</div>
+                    <div className="pc-more-list">
+                      {projects.map((p) => (
+                        <button
+                          type="button"
+                          key={p.id}
+                          className={`pc-pop-item ${p.id === activeProject?.id ? "on" : ""}`}
+                          onClick={() => {
+                            onSelectProject(p.id);
+                            setOpenPop(null);
+                          }}
+                        >
+                          <FolderGit2 size={13} strokeWidth={1.6} />
+                          <span>{p.name}</span>
+                          <span className="pc-pi-sub">{p.slug}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                <div className="pc-pop-sec">Befehle</div>
+                {onSlashAction && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pc-pop-item"
+                    onClick={() => setOpenPop("slash")}
+                  >
+                    <SlashKeyIcon size={13} />
+                    <span>Slash-Befehle</span>
+                    <span className="pc-pi-sub">/plan · /verify</span>
+                  </button>
+                )}
+                {onCreateSchedule && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pc-pop-item"
+                    data-testid="pc-schedule-btn"
+                    onClick={() => setOpenPop("schedule")}
+                  >
+                    <Clock size={13} strokeWidth={1.7} />
+                    <span>Routine planen</span>
+                    <span className="pc-pi-sub">cron</span>
+                  </button>
+                )}
+
+                <div className="pc-more-meta">
+                  <span className="pc-more-meta-item">
+                    <DiffBranchIcon size={12} />
+                    <span className="bf-tabular">{gitDiff?.branch ?? "main"}</span>
+                  </span>
+                  <span className="pc-more-meta-item">
+                    <span className={`pc-mode-dot ${mode === "steer" ? "steer" : ""}`} />
+                    {mode === "steer" ? (targetLabel ?? "Steuern → Team-Lead") : "Lokal · 127.0.0.1"}
+                  </span>
+                  {costLabel && (
+                    <span
+                      className="pc-more-meta-item"
+                      data-testid="pc-cost-pill"
+                      title="Ausgaben dieser Sitzung und des Projekts"
+                    >
+                      {costLabel}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </span>
 
           <div className="pc-send-slot">
             <button
               type="button"
-              className="pc-send pc-send-capsule"
+              className="pc-send pc-send-round"
               data-testid="pc-send-btn"
               title={
                 mode === "steer"
-                  ? `Send: ${targetLabel ?? "Steer → Team Lead"} (${sendCapsuleLabel})`
+                  ? `Senden: ${targetLabel ?? "Steuern → Team-Lead"} (${sendCapsuleLabel})`
                   : sendCapsuleLabel
               }
               aria-label={
-                mode === "steer" ? `Send: ${targetLabel ?? "Steer → Team Lead"}` : "Send message"
+                mode === "steer" ? `Senden: ${targetLabel ?? "Steuern → Team-Lead"}` : "Nachricht senden"
               }
               aria-busy={sending}
               disabled={!canSend}
               onClick={() => void submit()}
             >
-              <span>{sending ? "Sending…" : sendCapsuleLabel}</span>
+              {sending ? (
+                <span className="pc-send-spin" aria-hidden="true" />
+              ) : (
+                <ArrowUp size={17} strokeWidth={2} aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
-      </div>
 
+            {slashOpen && (
+              <div className="pc-pop pc-pop-slash" role="menu">
+                <div className="pc-pop-sec">Befehle</div>
+                {slashItems.length === 0 && (
+                  <div className="pc-pop-desc">
+                    Kein passender Befehl
+                  </div>
+                )}
+                {slashItems.map((c, idx) => (
+                  <button
+                    role="menuitem"
+                    type="button"
+                    key={c.cmd}
+                    className={`pc-pop-item ${idx === focusedSlashIdx ? "focused" : ""}`.trim()}
+                    onMouseEnter={() => setFocusedSlashIdx(idx)}
+                    onClick={() => pickSlash(c.cmd)}
+                  >
+                    <span className="pc-pi-cmd">{c.cmd}</span>
+                    <span className="pc-pi-sub">{c.desc}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+              {openPop === "schedule" && (
+                <form
+                  id={schedulePopId}
+                  className="pc-pop pc-schedule-pop"
+                  role="dialog"
+                  aria-label="Routine planen"
+                  onSubmit={(e) => void submitSchedule(e)}
+                >
+                  <div className="pc-pop-sec">Routine planen</div>
+                  <label className="pc-sched-field">
+                    <span className="pc-sched-label">Name</span>
+                    <input
+                      type="text"
+                      className="pc-sched-input"
+                      placeholder="Nächtliche Prüfung"
+                      value={scheduleName}
+                      onChange={(e) => setScheduleName(e.target.value)}
+                    />
+                  </label>
+                  <fieldset className="pc-sched-kind-row" aria-label="Wiederholung">
+                    <button
+                      type="button"
+                      className={`pc-sched-kind-btn ${scheduleKind === "cron" ? "on" : ""}`}
+                      onClick={() => setScheduleKind("cron")}
+                    >
+                      Wiederholung (Cron)
+                    </button>
+                    <button
+                      type="button"
+                      className={`pc-sched-kind-btn ${scheduleKind === "once" ? "on" : ""}`}
+                      onClick={() => setScheduleKind("once")}
+                    >
+                      Einmallauf
+                    </button>
+                  </fieldset>
+                  {scheduleKind === "cron" ? (
+                    <div className="pc-sched-field">
+                      <span className="pc-sched-label">Cron-Ausdruck</span>
+                      <input
+                        type="text"
+                        className="pc-sched-input mono"
+                        value={scheduleCron}
+                        onChange={(e) => setScheduleCron(e.target.value)}
+                        placeholder="0 9 * * *"
+                        aria-label="Cron-Ausdruck"
+                      />
+                      <div className="pc-sched-presets">
+                        {CRON_PRESETS.map((p) => (
+                          <button
+                            key={p.expr}
+                            type="button"
+                            className={`pc-sched-preset ${scheduleCron.trim() === p.expr ? "on" : ""}`}
+                            onClick={() => setScheduleCron(p.expr)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="pc-sched-field">
+                      <span className="pc-sched-label">Startet am</span>
+                      <input
+                        type="datetime-local"
+                        className="pc-sched-input mono"
+                        value={scheduleRunAt}
+                        onChange={(e) => setScheduleRunAt(e.target.value)}
+                      />
+                    </label>
+                  )}
+                  <label className="pc-sched-field">
+                    <span className="pc-sched-label">Ziel / Auftrag</span>
+                    <textarea
+                      className="pc-sched-textarea"
+                      rows={3}
+                      placeholder="Beschreibe, was die Routine tun soll …"
+                      value={scheduleGoal}
+                      onChange={(e) => setScheduleGoal(e.target.value)}
+                    />
+                  </label>
+                  {scheduleError && (
+                    <div className="pc-sched-err" role="alert">
+                      {scheduleError}
+                    </div>
+                  )}
+                  <div className="pc-sched-actions">
+                    <button
+                      type="button"
+                      className="pc-sched-cancel"
+                      onClick={() => setOpenPop(null)}
+                    >
+                      Abbrechen
+                    </button>
+                    <button type="submit" className="pc-sched-submit" disabled={scheduleBusy}>
+                      {scheduleBusy ? "Wird geplant…" : "Planen"}
+                    </button>
+                  </div>
+                </form>
+              )}
+      </div>
       {error && (
         <div className="pc-error">
           <div className="inline-error" role="alert">
@@ -1370,7 +1342,7 @@ export function PrecisionComposer({
               type="button"
               className="btn ghost xs"
               onClick={() => setError(null)}
-              aria-label="Dismiss error"
+              aria-label="Fehler schließen"
             >
               <X size={12} strokeWidth={1.6} />
             </button>
@@ -1378,52 +1350,6 @@ export function PrecisionComposer({
         </div>
       )}
 
-      <div className="pc-strip">
-        <span className="pc-chip static">
-          <span className={`pc-mode-dot ${mode === "steer" ? "steer" : ""}`} />
-          {mode === "steer" ? (targetLabel ?? "Steer → Team Lead") : "Local · 127.0.0.1"}
-        </span>
-        <span className="pc-strip-sep" />
-        {projects.length > 0 && (mode === "chat" || onSelectProject) && (
-          <span className="pc-anchor">
-            <button
-              type="button"
-              className="pc-chip"
-              onClick={() => togglePop("project")}
-              disabled={!onSelectProject}
-            >
-              <FolderGit2 size={12} strokeWidth={1.6} />
-              <span>{activeProject?.name ?? "Select project"}</span>
-              <ChevronDown size={10} strokeWidth={1.6} />
-            </button>
-            {openPop === "project" && (
-              <div className="pc-pop" role="menu" style={{ minWidth: 220 }}>
-                <div className="pc-pop-sec">Project</div>
-                {projects.map((p) => (
-                  <button
-                    role="menuitem"
-                    type="button"
-                    key={p.id}
-                    className={`pc-pop-item ${p.id === activeProject?.id ? "on" : ""}`}
-                    onClick={() => {
-                      onSelectProject?.(p.id);
-                      setOpenPop(null);
-                    }}
-                  >
-                    <FolderGit2 size={13} strokeWidth={1.6} />
-                    <span>{p.name}</span>
-                    <span className="pc-pi-sub">{p.slug}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </span>
-        )}
-        <span className="pc-chip static">
-          <DiffBranchIcon size={12} />
-          <span className="bf-tabular">{gitDiff?.branch ?? "main"}</span>
-        </span>
-      </div>
     </div>
   );
 }

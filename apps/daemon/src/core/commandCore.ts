@@ -207,6 +207,10 @@ export class CommandCore {
     return result;
   }
 
+  public nextBroadcastSeqNumber(): number {
+    return this.allocateBroadcastSeq();
+  }
+
   private allocateBroadcastSeq(persistedSeq?: number): number {
     const seq = persistedSeq !== undefined && persistedSeq >= this.nextBroadcastSeq ? persistedSeq : this.nextBroadcastSeq;
     this.nextBroadcastSeq = seq + 1;

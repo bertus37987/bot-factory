@@ -38,7 +38,7 @@ export function CommandPalette({
     <ModalDialog
       open={open}
       onClose={onClose}
-      ariaLabel="Quick Jump Palette"
+      ariaLabel="Schnellsuche"
       className="palette-card"
       initialFocusRef={inputRef}
     >
@@ -47,8 +47,8 @@ export function CommandPalette({
         <input
           ref={inputRef}
           className="composer-input"
-          placeholder="Jump to bot, subagent, project, artifact, or repo file…"
-          aria-label="Search bots, projects, artifacts, and files"
+          placeholder="Zu Bot, Subagent, Projekt, Artefakt oder Datei springen…"
+          aria-label="Bots, Projekte, Artefakte und Dateien durchsuchen"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={(e) => {

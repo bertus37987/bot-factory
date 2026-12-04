@@ -1,6 +1,12 @@
 import type { AgentRecord, SealOrder } from "@bot-factory/shared";
 import type { CSSProperties, JSX } from "react";
-import { BotSeal, mapAgentStatusToSealState, type SealState, TeamCrest } from "./seals/BotSeal";
+import { mapAgentStatusToSealState, type SealState } from "./seals/BotSeal";
+import {
+  mapAgentStatusToPlanetState,
+  PlanetAvatar,
+  type PlanetAvatarState,
+  type SolarPlanetKind,
+} from "./PlanetAvatar";
 
 /* --------------------------------------------------------------------------
  * Bot-Factory Studio — Obsidian Sigil Seals & Role Registry
@@ -170,6 +176,7 @@ export interface BotAvatarProps {
   status?: BearAvatarStatus;
   agentStatus?: AgentRecord["status"];
   seed?: string;
+  planet?: SolarPlanetKind;
   className?: string;
   monogramMode?: boolean;
   sealOrder?: SealOrder;
@@ -186,16 +193,24 @@ export function BotAvatar({
   status,
   agentStatus,
   seed,
+  planet,
   className,
-  monogramMode = false,
-  sealOrder,
   onClick,
 }: BotAvatarProps): JSX.Element {
-  const renderSize = Math.max(24, Math.round(size));
+  const renderSize = Math.max(18, Math.round(size));
   const meta = ROLE_META[role];
   const effectiveStatus = live ? status ?? mapAgentStatusToBearStatus(agentStatus, active) : "idle";
-  const sealState = resolveAvatarSealState(live, status, agentStatus, active);
-  const resolvedOrder = sealOrder ?? mapBotRoleToSealOrder(role);
+  const planetState: PlanetAvatarState = live
+    ? agentStatus
+      ? mapAgentStatusToPlanetState(agentStatus, active)
+      : status === "working"
+        ? "working"
+        : status === "waiting"
+          ? "needs"
+          : active
+            ? "working"
+            : "idle"
+    : "idle";
   const badgeSize = Math.max(13, Math.round(renderSize * 0.4));
   const badgeLabel =
     badgeCount !== undefined && badgeCount > 0 ? (badgeCount > 9 ? "9+" : `${badgeCount}`) : null;
@@ -207,27 +222,25 @@ export function BotAvatar({
 
   const inner = (
     <>
-      <BotSeal
-        order={resolvedOrder}
+      <PlanetAvatar
+        planet={planet}
+        role={role}
         seed={seed ?? role}
-        name={meta.displayName}
-        roleLabel={meta.jobTitle}
-        state={sealState}
         size={renderSize}
-        monogramMode={monogramMode}
-        decorative={!onClick}
-        onClick={onClick}
+        state={planetState}
+        decorative={decorative || Boolean(onClick)}
+        label={`${meta.displayName} · ${meta.jobTitle}`}
       />
 
       {badgeLabel !== null && (
         <span
           role="status"
-          aria-label={`${badgeCount} unread`}
+          aria-label={`${badgeCount} ungelesen`}
           className="bear-avatar-badge bf-tabular"
           style={{
             minWidth: badgeSize,
             height: badgeSize,
-            fontSize: Math.max(8, Math.round(badgeSize * 0.62)),
+            fontSize: "var(--text-2xs)",
           }}
         >
           {badgeLabel}
@@ -236,14 +249,31 @@ export function BotAvatar({
     </>
   );
 
-  if (decorative || onClick) {
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        className={`bear-avatar-wrap bear-avatar-btn ${className ?? ""}`.trim()}
+        data-role={role}
+        data-status={effectiveStatus}
+        data-live={live || undefined}
+        aria-label={`${meta.displayName} · ${meta.jobTitle}`}
+        onClick={onClick}
+        style={wrapStyle}
+      >
+        {inner}
+      </button>
+    );
+  }
+
+  if (decorative) {
     return (
       <span
         className={`bear-avatar-wrap ${className ?? ""}`.trim()}
         data-role={role}
         data-status={effectiveStatus}
         data-live={live || undefined}
-        aria-hidden={decorative ? true : undefined}
+        aria-hidden={true}
         style={wrapStyle}
       >
         {inner}
@@ -298,15 +328,36 @@ export function GroupAvatarCluster({
   totalCount,
 }: GroupAvatarClusterProps): JSX.Element {
   const count = totalCount ?? roles.length;
-  const renderSize = Math.max(24, Math.round(size));
-  const seed = roles.length > 0 ? `team:${roles.join("+")}:${count}` : `team:${count}`;
+  const renderSize = Math.max(22, Math.round(size));
+  const firstRole = roles[0] ?? "orchestrator";
+  const secondRole = roles[1] ?? (firstRole === "orchestrator" ? "team_lead" : "builder");
 
   return (
-    <TeamCrest
-      memberCount={count}
-      size={renderSize}
-      seed={seed}
-      label={`Bot team (${count})`}
-    />
+    <span
+      className="planet-cluster"
+      role="img"
+      aria-label={`Bot-Team (${count})`}
+    >
+      <PlanetAvatar
+        planet="saturn"
+        role={firstRole}
+        seed={`cluster-a-${firstRole}`}
+        size={renderSize}
+        decorative
+      />
+      {count > 1 && (
+        <span className="planet-cluster-second">
+          <PlanetAvatar
+            planet={secondRole === "orchestrator" ? "venus" : undefined}
+            role={secondRole}
+            seed={`cluster-b-${secondRole}`}
+            size={renderSize}
+            decorative
+          />
+        </span>
+      )}
+    </span>
   );
 }
+
+export { resolveAvatarSealState };

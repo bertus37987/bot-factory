@@ -1,5 +1,7 @@
 # Bot-Factory Studio V2 Handoff
 
+> **HISTORICAL — superseded UI descriptions.** This handoff records the pre-Wave-1 Studio V2 state (role-attributed chat bubbles, header theme toggle, beaver avatars in the transcript). The currently implemented design system is specified in [STYLE_CONTRACT.md](./STYLE_CONTRACT.md), matching `apps/web/src/styles/tokens.css` on `feat/vanta-omarchy-unified`. Use this file for architecture context only — never for hex, type, radius, motion, or bubble rules.
+
 Recovered from Antigravity's **Project Planning And Approach** conversation
 (`a58f8796-c428-4d4e-a300-9812324437ed`, November 23-24, 2026). The source
 checkout's earlier Phase 1-5 work is already in Git (`4afa8a1` through

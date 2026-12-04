@@ -226,6 +226,7 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
         content: `reading ${t}`,
         toolCallId: tcId,
         toolStatus: "in_progress",
+        startedAt: now + 20 + t * 2,
         createdAt: now + 20 + t * 2,
       });
       db.upsertToolCallMessage({
@@ -240,6 +241,7 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
         toolCallId: tcId,
         toolStatus: "completed",
         exitCode: 0,
+        finishedAt: now + 21 + t * 2,
         createdAt: now + 21 + t * 2,
       });
     }
@@ -270,11 +272,114 @@ describe("Wave 2 Harness & Multi-Agent Upgrades", () => {
       "Conversation turn 3",
     ]);
 
+    // A late duplicate in-progress state must not regress the terminal persisted row.
+    db.upsertToolCallMessage({
+      id: newId("msg"),
+      agentId,
+      sessionId,
+      seq: 0,
+      kind: "tool_call",
+      role: "tool",
+      title: "stale duplicate",
+      content: "stale duplicate",
+      toolCallId: "tc_0",
+      toolStatus: "in_progress",
+      createdAt: now + 200,
+    });
+
     // Timeline still shows tool_calls for UI without duplicate in_progress rows from upsertToolCallMessage
     const timeline = db.listAgentTimeline(agentId, 100);
     const upsertedCompleted = timeline.filter((m) => m.toolCallId === "tc_0");
     expect(upsertedCompleted.length).toBe(1);
     expect(expectDefined(upsertedCompleted[0]).toolStatus).toBe("completed");
+    expect(expectDefined(upsertedCompleted[0]).startedAt).toBe(now + 20);
+    expect(expectDefined(upsertedCompleted[0]).finishedAt).toBe(now + 21);
+    expect(expectDefined(upsertedCompleted[0]).durationMs).toBe(1);
+  });
+
+  it("exposes agent turnStartedAt from the stable task claim time until the task leaves claimed", async () => {
+    const rootDir = makeTempDir();
+    const db = new StateDatabase(join(rootDir, "state.db"));
+    openDbs.push(db);
+
+    const projectId = newId("prj");
+    const agentId = newId("agt");
+    const taskId = newId("tsk");
+    const now = Date.now();
+    db.insertProject({
+      id: projectId,
+      name: "Turn Truth Lab",
+      slug: "turn-truth-lab",
+      rootPath: rootDir,
+      repoPath: rootDir,
+      routingOverrides: {},
+      verifyChecks: [],
+      status: "active",
+      createdAt: now,
+    });
+    db.upsertAgent({
+      id: agentId,
+      projectId,
+      parentAgentId: null,
+      scope: "peer",
+      name: "Builder-Turn-Truth",
+      runtimeType: "native_http",
+      provider: "mock",
+      model: "smart",
+      status: "idle",
+      worktreePath: rootDir,
+      worktreeBranch: "main",
+      pid: null,
+      activeSessionId: null,
+      lastSummary: "",
+      updatedAt: now,
+    });
+
+    const baseTask: TaskRecord = {
+      id: taskId,
+      projectId,
+      parentTaskId: null,
+      title: "Measure stable claim time",
+      specMd: "claim timing",
+      status: "ready",
+      priority: 1,
+      assignedAgentId: null,
+      sourceAnnotationId: null,
+      worktreeBranch: null,
+      handoffPath: null,
+      retryCount: 0,
+      dependsOn: [],
+      autoRetryCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.upsertTask(baseTask);
+    expect(db.getTask(taskId)?.claimedAt).toBeNull();
+    expect(db.getAgent(agentId)?.turnStartedAt).toBeNull();
+
+    const claimAt = now + 250;
+    db.upsertTask({ ...baseTask, status: "claimed", assignedAgentId: agentId, updatedAt: claimAt });
+    expect(db.getTask(taskId)?.claimedAt).toBe(claimAt);
+    expect(db.getAgent(agentId)?.turnStartedAt).toBe(claimAt);
+
+    await new Promise((r) => setTimeout(r, 5));
+    db.updateAgentStatus(agentId, "working", { lastSummary: "Mutable progress summary" });
+    const workingAgent = db.getAgent(agentId);
+    expect(workingAgent?.turnStartedAt).toBe(claimAt);
+
+    const stillClaimedAt = claimAt + 500;
+    db.upsertTask({ ...baseTask, status: "claimed", assignedAgentId: agentId, updatedAt: stillClaimedAt });
+    expect(db.getTask(taskId)?.claimedAt).toBe(claimAt);
+    expect(db.getAgent(agentId)?.turnStartedAt).toBe(claimAt);
+
+    db.upsertTask({ ...baseTask, status: "in_review", assignedAgentId: agentId, updatedAt: claimAt + 1000 });
+    expect(db.getTask(taskId)?.claimedAt).toBe(claimAt);
+    expect(db.getAgent(agentId)?.turnStartedAt).toBeNull();
+
+    const reclaimAt = claimAt + 1500;
+    db.upsertTask({ ...baseTask, status: "claimed", assignedAgentId: agentId, updatedAt: reclaimAt });
+    expect(db.getTask(taskId)?.claimedAt).toBe(reclaimAt);
+    expect(db.getAgent(agentId)?.turnStartedAt).toBe(reclaimAt);
   });
 
   it("maps Compaction Gen #N system summaries into Gemini, Anthropic, and OpenAI payloads without dropping them", async () => {

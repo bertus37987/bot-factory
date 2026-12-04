@@ -238,10 +238,10 @@ export function MemoryL1Studio({
                 id="memory-studio-title"
                 style={{ margin: 0, fontSize: "var(--text-base)", fontWeight: 600, color: "var(--ink-primary)" }}
               >
-                Memory Studio — L1 Prompt Files &amp; L2 Live Facts
+                Speicher-Studio — L1-Prompts &amp; L2-Fakten
               </h2>
               <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
-                Inspect and curate Tier-1 pinned markdown blocks and Tier-2 Supermemory facts
+                Angeheftete Tier-1-Markdown-Blöcke und Tier-2-Supermemory-Fakten prüfen und pflegen
               </div>
             </div>
           </div>
@@ -254,14 +254,14 @@ export function MemoryL1Studio({
               onClick={() => void handleSearch()}
             >
               <RefreshCw size={12} strokeWidth={1.6} />
-              <span>Refresh</span>
+              <span>Aktualisieren</span>
             </button>
             <button
               type="button"
               className="btn xs ghost"
               onClick={requestClose}
               disabled={busy}
-              aria-label="Close Memory Studio"
+              aria-label="Speicher-Studio schließen"
             >
               <X size={14} strokeWidth={1.6} />
             </button>
@@ -453,7 +453,7 @@ export function MemoryL1Studio({
                         : isNearCap
                           ? "var(--status-warning-ink)"
                           : "var(--accent-orange)",
-                      transition: "width 150ms ease",
+                      transition: "width var(--duration-base) ease",
                     }}
                   />
                 </div>

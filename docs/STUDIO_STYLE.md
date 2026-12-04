@@ -1,5 +1,7 @@
 # Rounded Studio Theme
 
+> **SUPERSEDED — legacy theme note.** Rules here such as "use warm color for outgoing messages" and role-color attribution contradict the implemented monochrome Wave 1–2 design. Do not implement from this file. Single source of truth: [STYLE_CONTRACT.md](./STYLE_CONTRACT.md), matching `apps/web/src/styles/tokens.css` on `feat/vanta-omarchy-unified` (enforced by `npm run check:style` in `apps/web`). The `--studio-*` tokens referenced below still exist in `tokens.css`.
+
 Vanta Black is the default; Light keeps the same visual hierarchy. Reuse
 `--studio-*` tokens from `apps/web/src/styles/tokens.css` for raised panels,
 selection, chat bubbles and their radii. Keep the canvas neutral, use warm

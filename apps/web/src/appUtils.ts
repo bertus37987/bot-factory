@@ -46,7 +46,7 @@ export function readStoredDockMode(): BrowserDockMode {
   }
 }
 
-export const clampDrawerWidth = (w: number) => Math.max(180, Math.min(420, Math.round(w)));
+export const clampDrawerWidth = (w: number) => Math.max(220, Math.min(300, Math.round(w)));
 
 export function artifactKindToTabKind(kind: ArtifactEntry["kind"]): BrowserTabKind {
   if (kind === "image") return "image";

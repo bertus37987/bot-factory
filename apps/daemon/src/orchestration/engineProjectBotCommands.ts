@@ -282,12 +282,24 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       createdWorktreePath = wt.worktreePath;
     }
 
-    const pm =
-      (cmd.engagementId
-        ? existingAgents.find((a) => a.scope === "project" && a.engagementId === cmd.engagementId && a.status !== "stopped")
-        : undefined) ??
-      existingAgents.find((a) => a.scope === "project" && a.status !== "stopped") ??
-      existingAgents.find((a) => a.scope === "project");
+    let pm: AgentRecord | undefined;
+    if (cmd.engagementId) {
+      pm = existingAgents.find(
+        (a) =>
+          a.scope === "project" &&
+          a.engagementId === cmd.engagementId &&
+          a.status !== "stopped" &&
+          a.status !== "paused",
+      );
+      if (!pm && cmd.scope !== "project") {
+        throw new Error(`engagement_pm_unavailable:${cmd.engagementId}`);
+      }
+    } else {
+      pm =
+        existingAgents.find((a) => a.scope === "project" && a.status !== "stopped" && a.status !== "paused") ??
+        existingAgents.find((a) => a.scope === "project" && a.status !== "stopped") ??
+        existingAgents.find((a) => a.scope === "project");
+    }
     let parentAgentId: string | null = pm?.id ?? null;
     if (cmd.scope === "project") {
       parentAgentId = ctx.metaAgentId;
@@ -332,7 +344,15 @@ export function handleBotSpawn(ctx: EngineOperations, cmd: Extract<RpcCommand, {
       lastSummary: `Worktree ready (${worktreeBranch})`,
       ...(effectiveAutonomy ? { autonomyLevel: effectiveAutonomy } : {}),
       ...(effectiveReasoning ? { reasoningEffort: effectiveReasoning } : {}),
-      ...(profile ? { profileId: profile.id, sealOrder: profile.sealOrder, sealSvgPath: profile.sealSvgPath ?? null } : {}),
+      ...(profile
+        ? {
+            profileId: profile.id,
+            providerInstanceId: profile.providerInstanceId ?? null,
+            harness: profile.harness ?? null,
+            sealOrder: profile.sealOrder,
+            sealSvgPath: profile.sealSvgPath ?? null,
+          }
+        : {}),
       ...(effectiveEngagementId ? { engagementId: effectiveEngagementId } : {}),
       updatedAt: now,
     };

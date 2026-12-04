@@ -1,9 +1,11 @@
 import { Check, Copy } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 
 export interface MarkdownRendererProps {
   content: string;
   className?: string;
+  /** When true, caches completed leading blocks across append-only updates and only parses the trailing block. */
+  streaming?: boolean;
 }
 
 type MdBlock =
@@ -252,7 +254,45 @@ function parseMarkdown(source: string): MdBlock[] {
   return blocks;
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }): JSX.Element {
+/**
+ * Find the byte/char offset in `text` (normalized to \n) of the last blank-line
+ * boundary outside any open fenced code block. Everything before that offset is
+ * a completed sequence of markdown blocks that will not change as more tokens append.
+ */
+function findLastStableBoundary(text: string): number {
+  let inFence = false;
+  let fenceLen = 0;
+  let lastBoundary = 0;
+  let lineStart = 0;
+
+  while (lineStart < text.length) {
+    const nl = text.indexOf("\n", lineStart);
+    const lineEnd = nl === -1 ? text.length : nl;
+    const rawLine = text.slice(lineStart, lineEnd);
+    const trimmed = rawLine.trim();
+
+    if (!inFence) {
+      const open = /^(`{3,})([^\s`]*)\s*$/.exec(trimmed);
+      if (open?.[1]) {
+        inFence = true;
+        fenceLen = open[1].length;
+      } else if (trimmed === "" && nl !== -1) {
+        // Blank line outside a fence closes the preceding block cleanly.
+        lastBoundary = nl + 1;
+      }
+    } else if (trimmed.length >= fenceLen && trimmed.startsWith("`".repeat(fenceLen)) && /^`+\s*$/.test(trimmed)) {
+      inFence = false;
+      fenceLen = 0;
+    }
+
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+
+  return lastBoundary;
+}
+
+const CodeBlock = memo(function CodeBlock({ lang, code }: { lang: string; code: string }): JSX.Element {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -277,9 +317,9 @@ function CodeBlock({ lang, code }: { lang: string; code: string }): JSX.Element 
     <div className="md-code-block">
       <div className="md-code-head">
         <span>{lang || "code"}</span>
-        <button type="button" className="md-code-copy" onClick={handleCopy} aria-label="Copy code">
+        <button type="button" className="md-code-copy" onClick={handleCopy} aria-label="Code kopieren">
           {copied ? <Check size={11} strokeWidth={1.8} /> : <Copy size={11} strokeWidth={1.6} />}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          <span>{copied ? "Kopiert" : "Kopieren"}</span>
         </button>
       </div>
       <pre className="md-pre">
@@ -287,97 +327,140 @@ function CodeBlock({ lang, code }: { lang: string; code: string }): JSX.Element 
       </pre>
     </div>
   );
-}
+});
 
-export function MarkdownRenderer({ content, className }: MarkdownRendererProps): JSX.Element {
-  const blocks = useMemo(() => parseMarkdown(content ?? ""), [content]);
+const MarkdownBlockView = memo(function MarkdownBlockView({
+  block,
+  blockKey,
+}: {
+  block: MdBlock;
+  blockKey: string;
+}): JSX.Element {
+  switch (block.kind) {
+    case "heading": {
+      const Tag = block.level === 1 ? "h1" : block.level === 2 ? "h2" : block.level === 3 ? "h3" : "h4";
+      return (
+        <Tag className={`md-h${block.level}`}>
+          {renderInline(block.text, blockKey)}
+        </Tag>
+      );
+    }
+    case "code":
+      return <CodeBlock lang={block.lang} code={block.code} />;
+    case "hr":
+      return <hr className="md-hr" />;
+    case "blockquote":
+      return (
+        <blockquote className="md-blockquote">
+          {block.lines.map((line, li) => (
+            <p key={`${blockKey}-q-${li}`} className="md-p">
+              {renderInline(line, `${blockKey}-q-${li}`)}
+            </p>
+          ))}
+        </blockquote>
+      );
+    case "table":
+      return (
+        <div className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {block.headers.map((h, hi) => (
+                  <th key={`${blockKey}-th-${hi}`}>{renderInline(h, `${blockKey}-th-${hi}`)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, ri) => (
+                <tr key={`${blockKey}-tr-${ri}`}>
+                  {block.headers.map((_, ci) => (
+                    <td key={`${blockKey}-td-${ri}-${ci}`}>
+                      {renderInline(row[ci] ?? "", `${blockKey}-td-${ri}-${ci}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    case "list": {
+      const hasTasks = !block.ordered && block.items.some((item) => item.checked !== undefined);
+      const ListTag = block.ordered ? "ol" : "ul";
+      return (
+        <ListTag className={`md-list ${hasTasks ? "md-task-list" : ""}`.trim()}>
+          {block.items.map((item, li) => (
+            <li key={`${blockKey}-li-${li}`} className={item.checked !== undefined ? "md-task-item" : undefined}>
+              {item.checked !== undefined && (
+                <span
+                  className={`md-task-box ${item.checked ? "checked" : ""}`.trim()}
+                  aria-hidden="true"
+                >
+                  {item.checked ? "✓" : ""}
+                </span>
+              )}
+              <span>{renderInline(item.text, `${blockKey}-li-${li}`)}</span>
+            </li>
+          ))}
+        </ListTag>
+      );
+    }
+    case "paragraph":
+      return (
+        <p className="md-p">
+          {block.lines.map((line, li) => (
+            <Fragment key={`${blockKey}-p-${li}`}>
+              {li > 0 && <br />}
+              {renderInline(line, `${blockKey}-p-${li}`)}
+            </Fragment>
+          ))}
+        </p>
+      );
+  }
+});
+
+export const MarkdownRenderer = memo(function MarkdownRenderer({
+  content,
+  className,
+  streaming = false,
+}: MarkdownRendererProps): JSX.Element {
+  const incrementalCacheRef = useRef<{ stablePrefix: string; stableBlocks: MdBlock[] }>({
+    stablePrefix: "",
+    stableBlocks: [],
+  });
+
+  const blocks = useMemo(() => {
+    const raw = content ?? "";
+    if (!streaming) {
+      incrementalCacheRef.current = { stablePrefix: "", stableBlocks: [] };
+      return parseMarkdown(raw);
+    }
+    const normalized = raw.includes("\r") ? raw.replace(/\r\n/g, "\n") : raw;
+    const cache = incrementalCacheRef.current;
+    if (!normalized.startsWith(cache.stablePrefix)) {
+      cache.stablePrefix = "";
+      cache.stableBlocks = [];
+    }
+    const tail = normalized.slice(cache.stablePrefix.length);
+    const splitAt = findLastStableBoundary(tail);
+    if (splitAt > 0) {
+      const newlyCompleted = parseMarkdown(tail.slice(0, splitAt));
+      if (newlyCompleted.length > 0) {
+        cache.stableBlocks = [...cache.stableBlocks, ...newlyCompleted];
+      }
+      cache.stablePrefix += tail.slice(0, splitAt);
+    }
+    const remainder = normalized.slice(cache.stablePrefix.length);
+    const tailBlocks = remainder ? parseMarkdown(remainder) : [];
+    return tailBlocks.length > 0 ? [...cache.stableBlocks, ...tailBlocks] : cache.stableBlocks;
+  }, [content, streaming]);
 
   return (
     <div className={`md-root ${className ?? ""}`.trim()}>
       {blocks.map((block, idx) => {
         const key = `md-${idx}`;
-        switch (block.kind) {
-          case "heading": {
-            const Tag = block.level === 1 ? "h1" : block.level === 2 ? "h2" : block.level === 3 ? "h3" : "h4";
-            return (
-              <Tag key={key} className={`md-h${block.level}`}>
-                {renderInline(block.text, key)}
-              </Tag>
-            );
-          }
-          case "code":
-            return <CodeBlock key={key} lang={block.lang} code={block.code} />;
-          case "hr":
-            return <hr key={key} className="md-hr" />;
-          case "blockquote":
-            return (
-              <blockquote key={key} className="md-blockquote">
-                {block.lines.map((line, li) => (
-                  <p key={`${key}-q-${li}`} className="md-p">
-                    {renderInline(line, `${key}-q-${li}`)}
-                  </p>
-                ))}
-              </blockquote>
-            );
-          case "table":
-            return (
-              <div key={key} className="md-table-wrap">
-                <table className="md-table">
-                  <thead>
-                    <tr>
-                      {block.headers.map((h, hi) => (
-                        <th key={`${key}-th-${hi}`}>{renderInline(h, `${key}-th-${hi}`)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, ri) => (
-                      <tr key={`${key}-tr-${ri}`}>
-                        {block.headers.map((_, ci) => (
-                          <td key={`${key}-td-${ri}-${ci}`}>
-                            {renderInline(row[ci] ?? "", `${key}-td-${ri}-${ci}`)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          case "list": {
-            const hasTasks = !block.ordered && block.items.some((item) => item.checked !== undefined);
-            const ListTag = block.ordered ? "ol" : "ul";
-            return (
-              <ListTag key={key} className={`md-list ${hasTasks ? "md-task-list" : ""}`.trim()}>
-                {block.items.map((item, li) => (
-                  <li key={`${key}-li-${li}`} className={item.checked !== undefined ? "md-task-item" : undefined}>
-                    {item.checked !== undefined && (
-                      <span
-                        className={`md-task-box ${item.checked ? "checked" : ""}`.trim()}
-                        aria-hidden="true"
-                      >
-                        {item.checked ? "✓" : ""}
-                      </span>
-                    )}
-                    <span>{renderInline(item.text, `${key}-li-${li}`)}</span>
-                  </li>
-                ))}
-              </ListTag>
-            );
-          }
-          case "paragraph":
-            return (
-              <p key={key} className="md-p">
-                {block.lines.map((line, li) => (
-                  <Fragment key={`${key}-p-${li}`}>
-                    {li > 0 && <br />}
-                    {renderInline(line, `${key}-p-${li}`)}
-                  </Fragment>
-                ))}
-              </p>
-            );
-        }
+        return <MarkdownBlockView key={key} block={block} blockKey={key} />;
       })}
     </div>
   );
-}
+});
