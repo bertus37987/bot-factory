@@ -9,6 +9,100 @@ See also:
 
 ---
 
+## 0. Operator Delivery Rules — read first
+
+These are the operator's standing instructions for the spec-conformance program. They override
+convenience defaults. Section 1 onward is the original architecture guide and remains authoritative
+for *how the system works*; this section is authoritative for *how work is delivered*.
+
+### 0.1 Mission
+
+Implement **100%** of the Bot Factory v2.5 product spec plus the operator's dark-glass UI direction —
+every feature, verified — in small, precise, triple-checked steps. Completion in one session is not
+expected. Steady, resumable progress is.
+
+**Rewrite stance:** do not trust any established code or architecture. Judge every module against the
+spec. Rewrite what diverges, delete what the spec never asked for, keep only what is provably correct
+*and* required. A nearby abstraction is not a reason to preserve a missing feature.
+
+### 0.2 The mandatory check loop
+
+Every change passes through this loop. There is no "edited, therefore done".
+
+```
+CHECKED -> ISSUE FOUND -> ISSUE FIXED -> ISSUE FIX CHECKED
+```
+
+Then a **falsification check**: revert the fix (or run against the pre-fix revision) and confirm the
+new test **fails**. A test that has never failed is not evidence.
+
+**Three checks minimum per change** means three independent observations of real behaviour, e.g.
+typecheck + a behavioural test + the falsification run. "It compiles" is not a check.
+
+### 0.3 Independent review is extra, never a substitute
+
+Every change lands as a **pull request**, reviewed by **multiple subagents**. Those reviews are an
+**additional** check and do **not** count toward the 3x loop.
+
+### 0.4 Model roles
+
+| Role | Model |
+|---|---|
+| Primary implementation + first double-check | `deepseek-v4-1-flash-1017`, thinking `high` |
+| Independent opinions, second and third double-check | `mistral-large-4-0`, `zai-glm-5-3-flash` (diversity by intent) |
+
+Where a provider exposes no reasoning-level setting, run it at its default and record that in the
+report. Do not claim a "high" level the provider does not have.
+
+### 0.5 Concurrency
+
+Spawn as many subagents as the work needs (500+ over the program is expected). Simultaneity is bounded
+by the provider at roughly **40–70 running children**; past that, spawn calls stall and wave units
+drop. Batch **about 12 per spawn call** and drain between waves.
+
+### 0.6 Runtime verification is required, not optional
+
+Code-side checks alone do not close a UI or feature change. Exercise the real interface:
+
+- **Browser runtime** — the `agent-browser` / `browser-use` skills against a locally running app.
+- **Native computer use** — the `agent-desktop` + `agent-desktop-windows` skills for desktop flows.
+
+Record what was exercised, the navigation path, the expected result, and where evidence lives. Match
+evidence to claim: a screenshot shows appearance, not interaction.
+
+### 0.7 Skills are distributed, not assumed
+
+Every subagent kickoff names the skills it must read, by absolute path, under
+`C:\Users\willy\.vibe\skills\`. Standing set for this program: `poteto-mode`,
+`lauren-poteto-rules`, `ui-ux-pro-max`, `create-verification-skill`,
+`create-formal-verification-skill`, `agent-desktop`, `agent-desktop-windows`, `browser-use`,
+`agent-browser`.
+
+A `poteto-agent` kickoff begins with:
+`Read C:\Users\willy\.vibe\skills\poteto-mode\worker.md before anything else.`
+
+### 0.8 Pausability is a hard requirement
+
+The program must be stoppable and resumable at any moment. Therefore:
+
+- One concern per PR. No half-finished migration merged.
+- `docs/PROGRAM.md` holds live phase state and is updated as work lands.
+- `.botfactory/decisions.json` holds locked operator decisions — we dogfood the ledger the spec asks for.
+- A turn may end at any phase boundary without leaving `main` broken.
+- Never leave the working tree dirty across turns.
+
+### 0.9 Research is documented
+
+If a step needs a fact you lack, research it and write it under `docs/research/` before building on it.
+Mark unverified claims `UNVERIFIED`.
+
+### 0.10 Performance is a loop, not a pass
+
+After correctness, optimise in a measured loop: measure, change one thing, re-measure, keep or revert.
+Record the numbers. A performance claim without a before/after measurement is a hypothesis.
+
+---
+
 ## 1. Monorepo Architecture & Entry Points
 
 Bot-Factory is a Bun + TypeScript monorepo (`packages/*`, `apps/*`) with strict separation between **source code** and **runtime state (`BOT_FACTORY_ROOT`, default `~/bot-factory`)**.
