@@ -93,7 +93,9 @@ describe("Bot-Factory Studio Playwright UI E2E", () => {
       if (!playwrightProbe.available) {
         throw new Error(`Python Playwright + Chromium unavailable: ${playwrightProbe.reason ?? "unknown"}`);
       }
-      expect(existsSync(WEB_DIST_INDEX)).toBe(true);
+      if (!existsSync(WEB_DIST_INDEX)) {
+        throw new Error("apps/web/dist/index.html missing — run `bun run build:web` before `bun test tests`");
+      }
       expect(existsSync(PLAYWRIGHT_SCRIPT)).toBe(true);
 
       process.env.BOT_FACTORY_OFFLINE_MOCK = "1";

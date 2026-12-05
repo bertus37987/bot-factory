@@ -375,6 +375,12 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
     // that legitimately falls through to the SPA fallback, so asserting 403 there tests nothing and
     // fails CI. Same guard convention as the junction/symlink blocks below.
     if (process.platform === "win32") {
+      // The 403s below only mean anything when the SPA fallback can serve apps/web/dist/index.html:
+      // without a build, an unknown path never reaches the static handler and this reads as a
+      // security regression. Assert the build precondition so a missing build reports itself.
+      if (!existsSync(join(import.meta.dir, "..", "apps", "web", "dist", "index.html"))) {
+        throw new Error("apps/web/dist/index.html missing — run `bun run build:web` before `bun test tests`");
+      }
       for (const crossDrivePath of ["/D:/secret.txt", "/C:/Windows/win.ini", "/%43%3a/Windows/win.ini"]) {
         const res = await fetch(`${app.url}${crossDrivePath}`);
         expect(res.status).toBe(403);
