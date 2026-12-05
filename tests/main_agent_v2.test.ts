@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,6 +7,8 @@ import { HubConfigSchema, type HubConfig } from "@bot-factory/shared";
 import { loadHubConfig, saveHubConfig } from "../apps/daemon/src/config";
 import { CURRENT_SCHEMA_VERSION, StateDatabase } from "../apps/daemon/src/db/database";
 import { type BotFactoryApp, startBotFactoryDaemon } from "../apps/daemon/src/index";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];

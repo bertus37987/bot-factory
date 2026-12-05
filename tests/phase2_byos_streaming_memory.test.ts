@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,8 @@ import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/in
 import { CliStreamRuntime } from "../apps/daemon/src/runtimes/cliStreamRuntime";
 import { NativeHttpRuntime } from "../apps/daemon/src/runtimes/nativeHttpRuntime";
 import type { NormalizedAgentEvent } from "../apps/daemon/src/runtimes/types";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];

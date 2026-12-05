@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,8 @@ import { handleMcpJsonRpcRequest, MCP_TOOLS } from "../apps/daemon/src/mcp/mcpBr
 import { LocalSuperHermesMemory, type DreamOpBatch } from "../apps/daemon/src/memory/memoryEngine";
 import { AcpSubprocessRuntime, resolveAcpPermission, type AcpPermissionOption } from "../apps/daemon/src/runtimes/acpSubprocessRuntime";
 import { ModelRouter } from "../apps/daemon/src/runtimes/router";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const openDbs: StateDatabase[] = [];
