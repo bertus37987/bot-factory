@@ -154,6 +154,32 @@ export const TaskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
+/**
+ * Task statuses an agent may write through its own tools (`bf_task_update`).
+ *
+ * `verified` and `merged` are deliberately excluded. They are gate outcomes: only
+ * `IndependentVerifier` (a fresh cross-family session with no author history) may
+ * produce `verified`, and only the merge handler may produce `merged`. Leaving them
+ * agent-writable let a worker certify its own work, which defeats the review gate
+ * entirely and makes the board claim merges that never ran.
+ *
+ * Reading and filtering by any `TaskStatus` stays legal, so `bf_task_list` keeps the
+ * full enum.
+ */
+export const AgentWritableTaskStatusSchema = z.enum([
+  "backlog",
+  "ready",
+  "claimed",
+  "in_review",
+  "blocked",
+]);
+export type AgentWritableTaskStatus = z.infer<typeof AgentWritableTaskStatusSchema>;
+
+/** True when an agent may set `status` itself. Gate outcomes return false. */
+export function isAgentWritableTaskStatus(status: TaskStatus): status is AgentWritableTaskStatus {
+  return AgentWritableTaskStatusSchema.safeParse(status).success;
+}
+
 export const AnnotationStatusSchema = z.enum([
   "open",
   "in_progress",

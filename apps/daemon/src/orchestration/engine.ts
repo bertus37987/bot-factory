@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   HubConfigSchema,
+  isAgentWritableTaskStatus,
   newId,
   RpcCommandSchema,
   slugify,
@@ -2402,6 +2403,9 @@ export class OrchestrationEngine {
           const parsedStatus = TaskStatusSchema.safeParse(args.status);
           if (!parsedStatus.success) {
             return { error: "invalid_task_status" };
+          }
+          if (!isAgentWritableTaskStatus(parsedStatus.data)) {
+            return { error: "task_status_gate_outcome_not_agent_writable" };
           }
         }
         const updateResult = this.db.runAtomicWrite(() => {

@@ -108,8 +108,9 @@ export const MCP_TOOLS: McpToolDef[] = [
         taskId: { type: "string", description: "ID of the task to update." },
         status: {
           type: "string",
-          enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"],
-          description: "New TaskStatus value.",
+          enum: ["backlog", "ready", "claimed", "in_review", "blocked"],
+          description:
+            "Agent-writable status. `verified`/`merged` are gate outcomes set by the independent verifier and the merge handler, so they are not writable through this tool.",
         },
       },
       required: ["taskId"],

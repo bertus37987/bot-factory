@@ -3,6 +3,7 @@ import { join, relative, resolve, sep } from "node:path";
 import {
   AgentScopeSchema,
   AutonomyLevelSchema,
+  isAgentWritableTaskStatus,
   MemoryKindSchema,
   MemoryL1TargetSchema,
   newId,
@@ -371,7 +372,9 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
         projectId: { type: "string", description: "Optional project ID or slug guard." },
         status: {
           type: "string",
-          enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"],
+          enum: ["backlog", "ready", "claimed", "in_review", "blocked"],
+          description:
+            "Agent-writable status. `verified`/`merged` are gate outcomes set by the independent verifier and the merge handler, and are rejected here.",
         },
         specMd: { type: "string" },
         priority: { type: "number" },
@@ -523,7 +526,12 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
       type: "object",
       properties: {
         taskId: { type: "string" },
-        status: { type: "string", enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"] },
+        status: {
+          type: "string",
+          enum: ["backlog", "ready", "claimed", "in_review", "blocked"],
+          description:
+            "Agent-writable status. `verified`/`merged` are gate outcomes and are rejected here.",
+        },
         specMd: { type: "string" },
         priority: { type: "number" },
       },
@@ -672,6 +680,12 @@ function commitTaskUpdate(
   allowAssign: boolean,
 ) {
   const nextStatus = args.status !== undefined ? TaskStatusSchema.parse(args.status) : existing.status;
+  // `verified`/`merged` are gate outcomes (independent verifier, merge handler). A worker
+  // writing them would certify its own work, so reject an explicit attempt here and leave
+  // non-status updates on an already-gated task untouched.
+  if (args.status !== undefined && !isAgentWritableTaskStatus(nextStatus)) {
+    throw new Error(`task_status_gate_outcome_not_agent_writable:${nextStatus}`);
+  }
   const nextSpecMd = typeof args.specMd === "string" ? ctx.scrubber.scrub(args.specMd) : existing.specMd;
   const nextPriority =
     typeof args.priority === "number" && Number.isFinite(args.priority)
