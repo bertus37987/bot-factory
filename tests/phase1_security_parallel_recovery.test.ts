@@ -370,10 +370,15 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
     expect(pongMsg.kind).toBe("pong");
     cookieWs.close();
 
-    // 4. Windows cross-drive static traversal must be rejected (403), never reading outside apps/web/dist
-    for (const crossDrivePath of ["/D:/secret.txt", "/C:/Windows/win.ini", "/%43%3a/Windows/win.ini"]) {
-      const res = await fetch(`${app.url}${crossDrivePath}`);
-      expect(res.status).toBe(403);
+    // 4. Windows cross-drive static traversal must be rejected (403), never reading outside apps/web/dist.
+    // Cross-drive paths only exist on win32. Off Windows, "/D:/secret.txt" is an ordinary unknown path
+    // that legitimately falls through to the SPA fallback, so asserting 403 there tests nothing and
+    // fails CI. Same guard convention as the junction/symlink blocks below.
+    if (process.platform === "win32") {
+      for (const crossDrivePath of ["/D:/secret.txt", "/C:/Windows/win.ini", "/%43%3a/Windows/win.ini"]) {
+        const res = await fetch(`${app.url}${crossDrivePath}`);
+        expect(res.status).toBe(403);
+      }
     }
 
     // 5. Artifact endpoint carries sandbox CSP + nosniff
@@ -1117,10 +1122,15 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
     expect(gitRef1.stdout.toString().trim()).toBe(turn1Sha);
   });
 
-  it("cleanly migrates an isolated copy of C:\\Users\\willy\\bot-factory\\system\\state.db* to current schema (v3) and recovers 'verifying' self-mod proposals", () => {
-    const realSystemDir = "C:\\Users\\willy\\bot-factory\\system";
+  // Operator-specific fixture. This test exercises migration against the author's real state.db
+  // shape, so off that machine (and on CI) the file does not exist and the test must skip rather
+  // than fail. The platform-independent check is the committed v1 fixture migration test above.
+  const REAL_STATE_DB_DIR = "C:\\Users\\willy\\bot-factory\\system";
+  const HAS_REAL_STATE_DB = existsSync(join(REAL_STATE_DB_DIR, "state.db"));
+
+  it.skipIf(!HAS_REAL_STATE_DB)("cleanly migrates an isolated copy of a real local state.db to current schema (v3) and recovers 'verifying' self-mod proposals", () => {
+    const realSystemDir = REAL_STATE_DB_DIR;
     const realDbPath = join(realSystemDir, "state.db");
-    expect(existsSync(realDbPath)).toBe(true);
 
     const beforeStat = statSync(realDbPath);
     const realWalPath = join(realSystemDir, "state.db-wal");
