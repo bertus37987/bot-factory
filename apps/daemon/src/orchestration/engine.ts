@@ -55,6 +55,21 @@ import { getMainManagerTools, getTeamLeadTools } from "./agentTools";
 import { AutonomyLoop } from "./autonomyLoop";
 import { SubagentManager } from "./subagentManager";
 
+// A spawned runtime must never receive runtimeCfg.sessionToken. That token is the daemon master
+// token, and /api/mcp/ treats a master-token caller as unscoped: it may name any projectId and any
+// agentId on each call (rpc/server.ts:295-345), which defeats the per-agent 403 mcp_scope_forbidden
+// scoping. Agents without a project act globally, so they get a minted, revocable token bound to the
+// same "global" sentinel their bridge already sends as --project.
+export function resolveBridgeToken(
+  agent: Pick<AgentRecord, "id" | "projectId" | "runtimeType">,
+  sessionId: string,
+  mint: (projectId: string, agentId: string, sessionId: string) => string,
+): string | null {
+  const supportsMcp = agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream";
+  if (!supportsMcp) return null;
+  return mint(agent.projectId ?? "global", agent.id, sessionId);
+}
+
 export class OrchestrationEngine {
   public readonly metaAgentId = "agent_meta_orchestrator";
   private readonly sessionHandles = new Map<string, RuntimeSessionHandle>();
@@ -1955,11 +1970,10 @@ export class OrchestrationEngine {
     try {
       if (!handle) {
         this.revokeMcpTokensForAgent(agent.id);
-        const supportsMcp = agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream";
-        const mcpToken =
-          supportsMcp && agent.projectId
-            ? this.mintMcpToken(agent.projectId, agent.id, session.id)
-            : this.runtimeCfg.sessionToken;
+        const mcpToken = resolveBridgeToken(agent, session.id, (projectId, agentId, sessionId) =>
+          this.mintMcpToken(projectId, agentId, sessionId),
+        );
+        const supportsMcp = mcpToken !== null;
         const mcpBridgeScript = resolve(import.meta.dir, "../mcp/mcpBridge.ts");
         const mcpServers = supportsMcp
           ? [
@@ -1977,7 +1991,7 @@ export class OrchestrationEngine {
                   agent.id,
                 ],
                 env: {
-                  BOT_FACTORY_TOKEN: mcpToken,
+                  BOT_FACTORY_TOKEN: mcpToken ?? "",
                 },
               },
             ]
