@@ -721,6 +721,57 @@ export const ChoiceCardRecordSchema = z.object({
 });
 export type ChoiceCardRecord = z.infer<typeof ChoiceCardRecordSchema>;
 
+// --- Phase P13: Boundary Tracing & Reusable Persistent Bot Teams ---
+
+export const BoundaryTraceKindSchema = z.enum([
+  "acp",
+  "cli",
+  "mcp",
+  "git",
+  "browser",
+  "desktop",
+  "handoff",
+  "codemode",
+  "team",
+]);
+export type BoundaryTraceKind = z.infer<typeof BoundaryTraceKindSchema>;
+
+export const BoundaryTraceRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string().nullable(),
+  agentId: z.string().nullable(),
+  boundary: BoundaryTraceKindSchema,
+  action: z.string(),
+  status: z.enum(["ok", "error"]),
+  durationMs: z.number(),
+  detailJson: z.string(),
+  createdAt: z.number(),
+});
+export type BoundaryTraceRecord = z.infer<typeof BoundaryTraceRecordSchema>;
+
+export const TeamTemplateMemberSchema = z.object({
+  name: z.string().min(1).max(80),
+  scope: z.enum(["peer", "verifier"]).default("peer"),
+  roleHint: z.string().max(120).optional(),
+  provider: z.string().max(80).optional(),
+  model: z.string().max(120).optional(),
+  autonomyLevel: AutonomyLevelSchema.optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  skills: z.array(z.string().max(64)).max(12).optional(),
+});
+export type TeamTemplateMember = z.infer<typeof TeamTemplateMemberSchema>;
+
+export const TeamTemplateRecordSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1).max(120),
+  description: z.string().max(600).default(""),
+  sourceProjectId: z.string().nullable().default(null),
+  members: z.array(TeamTemplateMemberSchema).min(1).max(8),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type TeamTemplateRecord = z.infer<typeof TeamTemplateRecordSchema>;
+
 // --- Typed WebSocket RPC & Scoped Subscriptions ---
 
 export type SubscriptionTopic =
@@ -1095,6 +1146,26 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
   z.object({
     commandId: z.string(),
     type: z.literal("system.profile.apply_recommended"),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("team_template.save"),
+    name: z.string().min(1).max(120),
+    description: z.string().max(600).optional(),
+    sourceProjectId: z.string().optional(),
+    members: z.array(TeamTemplateMemberSchema).min(1).max(8).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("team_template.instantiate"),
+    templateId: z.string().min(1),
+    projectId: z.string().min(1),
+    namePrefix: z.string().max(32).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("team_template.delete"),
+    templateId: z.string().min(1),
   }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;

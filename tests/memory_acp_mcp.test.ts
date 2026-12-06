@@ -468,6 +468,7 @@ describe("6. MCP Bridge (handleMcpJsonRpcRequest)", () => {
       "bf_subagent_message",
       "bf_subagent_kill",
       "bf_subagent_apply_patch",
+      "bf_codemode_eval",
     ]);
   });
 

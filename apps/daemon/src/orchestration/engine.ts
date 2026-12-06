@@ -32,6 +32,8 @@ import {
   type SubscriptionTopic,
   type TaskRecord,
   type TeamGoalRecord,
+  type TeamTemplateMember,
+  type TeamTemplateRecord,
   type TimelineItem,
   type VerificationReportRecord,
 } from "@bot-factory/shared";
@@ -64,7 +66,9 @@ import {
 } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { PersonaSelfReviewLoop } from "../memory/selfReviewLoop";
+import { runCodeModeEval } from "../mcp/codeModeSandbox";
 import { probeMachineProfile } from "../system/machineProfile";
+import { BoundaryTracer } from "../tracing/boundaryTracer";
 import { runDynamicIdeaBrainstorm } from "./ideaPipeline";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
 import {
@@ -109,6 +113,7 @@ export class OrchestrationEngine {
   private readonly selfMod: SelfModManager;
   private readonly subagentManager: SubagentManager;
   private readonly autonomyLoop: AutonomyLoop;
+  private readonly tracer: BoundaryTracer;
   private boundPort: number | null = null;
 
   constructor(
@@ -122,6 +127,7 @@ export class OrchestrationEngine {
     private readonly scrubber: SecretScrubber,
     private readonly cliRuntime?: CliStreamRuntime,
   ) {
+    this.tracer = new BoundaryTracer(db, scrubber);
     this.verifier = new IndependentVerifier(runtimeCfg, db, memory, router, nativeRuntime, acpRuntime, scrubber, cliRuntime);
     this.selfMod = new SelfModManager(runtimeCfg, scrubber);
     this.subagentManager = new SubagentManager(runtimeCfg, db, core, memory, router, scrubber, {
@@ -1083,6 +1089,12 @@ export class OrchestrationEngine {
         return this.handleIdeaBrainstorm(cmd);
       case "system.profile.apply_recommended":
         return this.handleSystemProfileApplyRecommended(cmd);
+      case "team_template.save":
+        return this.handleTeamTemplateSave(cmd);
+      case "team_template.instantiate":
+        return this.handleTeamTemplateInstantiate(cmd);
+      case "team_template.delete":
+        return this.handleTeamTemplateDelete(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -2590,6 +2602,25 @@ export class OrchestrationEngine {
     toolName: string,
     body: { projectId: string; agentId: string; args?: Record<string, unknown>; scoped?: boolean },
   ) {
+    const start = Date.now();
+    const res = await this.dispatchMcpToolCall(toolName, body);
+    const hasErr = Boolean(res && typeof res === "object" && "error" in res && (res as { error?: unknown }).error);
+    this.tracer.recordSpan({
+      projectId: body.projectId || null,
+      agentId: body.agentId || null,
+      boundary: toolName === "bf_codemode_eval" ? "codemode" : "mcp",
+      action: toolName,
+      status: hasErr ? "error" : "ok",
+      durationMs: Date.now() - start,
+      detail: hasErr ? { error: String((res as { error?: unknown }).error) } : { ok: true },
+    });
+    return res;
+  }
+
+  private async dispatchMcpToolCall(
+    toolName: string,
+    body: { projectId: string; agentId: string; args?: Record<string, unknown>; scoped?: boolean },
+  ): Promise<unknown> {
     const args = body.args ?? {};
     const project = this.db.getProject(body.projectId);
     if (!project) return { error: "project_not_found" };
@@ -2832,6 +2863,26 @@ export class OrchestrationEngine {
         if (!subagentId) return { error: "subagent_id_required" };
         try {
           return await this.subagentManager.applySubagentPatch(agent.id, subagentId);
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
+      case "bf_codemode_eval": {
+        const code = typeof args.code === "string" ? args.code : "";
+        const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+        try {
+          return await runCodeModeEval({
+            code,
+            timeoutMs,
+            scrubber: this.scrubber,
+            callTool: async (nestedName, nestedArgs) =>
+              this.handleMcpToolCall(nestedName, {
+                projectId: project.id,
+                agentId: agent.id,
+                args: nestedArgs,
+                scoped: body.scoped,
+              }),
+          });
         } catch (err) {
           return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
         }
@@ -4399,6 +4450,147 @@ export class OrchestrationEngine {
     };
   }
 
+  private handleTeamTemplateSave(cmd: Extract<RpcCommand, { type: "team_template.save" }>) {
+    const start = Date.now();
+    let members: TeamTemplateMember[] = cmd.members ? [...cmd.members] : [];
+    const sourceProject = cmd.sourceProjectId ? this.db.getProject(cmd.sourceProjectId) : null;
+    if (cmd.sourceProjectId && !sourceProject) {
+      throw new Error(`project_not_found:${cmd.sourceProjectId}`);
+    }
+    if (members.length === 0 && sourceProject) {
+      const existingBots = this.db
+        .listAgents(sourceProject.id)
+        .filter((a) => (a.scope === "peer" || a.scope === "verifier") && a.status !== "stopped");
+      members = existingBots.slice(0, 8).map((a) => ({
+        name: a.name,
+        scope: a.scope === "verifier" ? "verifier" : "peer",
+        provider: a.provider,
+        model: a.model,
+      }));
+    }
+    if (members.length === 0) {
+      throw new Error("team_template_members_required");
+    }
+
+    const now = Date.now();
+    const template: TeamTemplateRecord = {
+      id: newId("team"),
+      name: this.scrubber.scrub(cmd.name.trim()),
+      description: this.scrubber.scrub((cmd.description ?? "").trim()),
+      sourceProjectId: sourceProject?.id ?? null,
+      members,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const resObj = { template };
+    const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.upsertTeamTemplate(template);
+      },
+      events: [{ topic: "global:status" as SubscriptionTopic, eventType: "team_template.saved", payload: template }],
+      effects: [],
+    }));
+    this.tracer.recordSpan({
+      projectId: sourceProject?.id ?? null,
+      agentId: this.metaAgentId,
+      boundary: "team",
+      action: "team_template.save",
+      status: "ok",
+      durationMs: Date.now() - start,
+      detail: { templateId: template.id, memberCount: members.length },
+    });
+    return committed;
+  }
+
+  private handleTeamTemplateInstantiate(cmd: Extract<RpcCommand, { type: "team_template.instantiate" }>) {
+    const start = Date.now();
+    const existingReceipt = this.db.getCommandReceipt(cmd.commandId);
+    if (existingReceipt !== null) {
+      return existingReceipt;
+    }
+
+    const template = this.db.getTeamTemplate(cmd.templateId);
+    if (!template) throw new Error(`team_template_not_found:${cmd.templateId}`);
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+
+    const existingActivePeers = this.db
+      .listAgents(project.id)
+      .filter((a) => a.scope === "peer" && a.status !== "stopped");
+    const peerMembersToSpawn = template.members.filter((m) => m.scope === "peer").length;
+    const maxBots = this.runtimeCfg.config.guardrails.maxConcurrentBotsPerProject;
+    if (existingActivePeers.length + peerMembersToSpawn > maxBots) {
+      throw new Error(
+        `max_concurrent_bots_reached:${existingActivePeers.length}+${peerMembersToSpawn}>${maxBots}`,
+      );
+    }
+    for (const m of template.members) {
+      const intent = m.scope === "verifier" ? "verifier_default" : "coding_parallel";
+      if (m.provider && m.model) {
+        this.router.resolveTarget({ provider: m.provider, model: m.model });
+      } else {
+        this.router.resolveIntent(intent, { projectOverrides: project.routingOverrides });
+      }
+    }
+
+    const prefix = cmd.namePrefix?.trim() ? `${cmd.namePrefix.trim()}-` : "";
+    const spawned: AgentRecord[] = [];
+    for (let i = 0; i < template.members.length; i++) {
+      const m = template.members[i];
+      if (!m) continue;
+      const res = this.handleBotSpawn({
+        commandId: `${cmd.commandId}_m${i}`,
+        type: "bot.spawn",
+        projectId: project.id,
+        name: `${prefix}${m.name}`.slice(0, 80),
+        scope: m.scope,
+        provider: m.provider,
+        model: m.model,
+        autonomyLevel: m.autonomyLevel,
+        reasoningEffort: m.reasoningEffort,
+      }) as { agent: AgentRecord };
+      if (res?.agent) spawned.push(res.agent);
+    }
+
+    const resObj = { template, projectId: project.id, spawned };
+    const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {},
+      events: [
+        {
+          topic: "global:status" as SubscriptionTopic,
+          eventType: "team_template.instantiated",
+          payload: { templateId: template.id, projectId: project.id, spawnedIds: spawned.map((a) => a.id) },
+        },
+      ],
+      effects: [],
+    }));
+
+    this.tracer.recordSpan({
+      projectId: project.id,
+      agentId: this.metaAgentId,
+      boundary: "team",
+      action: "team_template.instantiate",
+      status: "ok",
+      durationMs: Date.now() - start,
+      detail: { templateId: template.id, spawnedCount: spawned.length },
+    });
+    return committed;
+  }
+
+  private handleTeamTemplateDelete(cmd: Extract<RpcCommand, { type: "team_template.delete" }>) {
+    const resObj = { templateId: cmd.templateId, deleted: false };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        resObj.deleted = this.db.deleteTeamTemplate(cmd.templateId);
+      },
+      events: [{ topic: "global:status" as SubscriptionTopic, eventType: "team_template.deleted", payload: resObj }],
+      effects: [],
+    }));
+  }
   private buildConciseProjectSummary(projectId: string): string {
     const project = this.db.getProject(projectId);
     if (!project) return "";

@@ -521,6 +521,20 @@ export class DaemonServer {
           }
         }
 
+        if (url.pathname === "/api/traces" && req.method === "GET") {
+          const projectId = url.searchParams.get("projectId") || undefined;
+          const boundary = url.searchParams.get("boundary") || undefined;
+          const limitParam = Number(url.searchParams.get("limit") ?? "60");
+          const limit = Number.isFinite(limitParam) ? limitParam : 60;
+          const traces = this.db.listBoundaryTraces({ projectId, boundary, limit });
+          return Response.json({ traces });
+        }
+
+        if (url.pathname === "/api/team-templates" && req.method === "GET") {
+          const templates = this.db.listTeamTemplates(50);
+          return Response.json({ templates });
+        }
+
         if (url.pathname === "/api/secrets" && req.method === "GET") {
           const keys = listSecretPresence(this.runtimeCfg.secretsPath, this.runtimeCfg.config).filter(
             (entry) => entry.key !== "BOT_FACTORY_TOKEN",
