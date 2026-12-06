@@ -67,6 +67,10 @@ export interface AdmissionRow {
   updatedAt: number;
 }
 
+function escapeLikePattern(input: string): string {
+  return input.replace(/[\\%_]/g, "\\$&");
+}
+
 function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   if (pid === process.pid) return true;
@@ -683,27 +687,57 @@ export class StateDatabase {
     return nextEpoch;
   }
 
+  private dropFtsVirtualTables(): void {
+    this.db.exec(`
+      DROP TABLE IF EXISTS messages_fts;
+      DROP TABLE IF EXISTS chunks_fts;
+      DROP TABLE IF EXISTS facts_fts;
+    `);
+  }
+
   private checkAndRecoverFtsOnBoot(): void {
     if (!this.ftsStale) return;
-    try {
+    const attemptRebuild = () => {
       this.installFtsObjects();
       this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO facts_fts(facts_fts) VALUES('rebuild');");
       this.db.query("UPDATE runtime_meta SET fts_stale = 0 WHERE id = 1").run();
       this.ftsStale = false;
+    };
+    try {
+      attemptRebuild();
     } catch {
-      this.detachFtsTriggers();
+      // A corrupt FTS5 shadow b-tree cannot be rebuilt in place; drop and recreate from canonical tables.
+      try {
+        this.dropFtsTriggers();
+        this.dropFtsVirtualTables();
+        attemptRebuild();
+      } catch {
+        this.detachFtsTriggers();
+      }
     }
   }
 
   public detachFtsTriggers(): void {
     this.ftsStale = true;
     try {
-      this.dropFtsTriggers();
-      this.db.query("UPDATE runtime_meta SET fts_stale = 1 WHERE id = 1").run();
+      const detachTx = this.db.transaction(() => {
+        this.dropFtsTriggers();
+        this.db.query("UPDATE runtime_meta SET fts_stale = 1 WHERE id = 1").run();
+      });
+      detachTx();
     } catch {
-      // Best-effort detach
+      try {
+        this.dropFtsTriggers();
+      } catch {
+        // Best-effort detach
+      }
+      try {
+        this.db.query("UPDATE runtime_meta SET fts_stale = 1 WHERE id = 1").run();
+      } catch {
+        // Best-effort persist
+      }
     }
   }
 
@@ -711,15 +745,30 @@ export class StateDatabase {
     return this.ftsStale;
   }
 
+  public isQuarantined(): boolean {
+    return this.quarantined;
+  }
+
   public isClosed(): boolean {
     return this.closed;
   }
 
-  private isFtsError(msg: string): boolean {
+  private isFtsError(msg: string, code?: unknown): boolean {
+    if (code === "SQLITE_CORRUPT_VTAB") {
+      return true;
+    }
     if (/\b(fts5|vtable|messages_fts|chunks_fts|facts_fts)\b/i.test(msg)) {
       return true;
     }
     return /malformed/i.test(msg) && /fts/i.test(msg);
+  }
+
+  private isSqliteCorruptError(msg: string, code?: unknown): boolean {
+    return (
+      code === "SQLITE_CORRUPT" ||
+      code === "SQLITE_CORRUPT_VTAB" ||
+      /SQLITE_CORRUPT|database disk image is malformed|file is not a database/i.test(msg)
+    );
   }
 
   public runAtomicWrite<T>(fn: () => T): T {
@@ -730,14 +779,27 @@ export class StateDatabase {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const code = (err as { code?: unknown })?.code;
-      if (this.isFtsError(msg)) {
+      const ftsError = this.isFtsError(msg, code);
+      const corruptError = this.isSqliteCorruptError(msg, code);
+
+      // Invariant 5: FTS5 is derived and detachable. Real FTS shadow-table corruption often
+      // surfaces as generic SQLITE_CORRUPT ("database disk image is malformed"), so while FTS
+      // triggers are attached we detach them and retry once before quarantining the whole DB.
+      if (ftsError || (corruptError && !this.ftsStale)) {
         this.detachFtsTriggers();
-        return tx();
+        try {
+          return tx();
+        } catch (retryErr) {
+          const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          const retryCode = (retryErr as { code?: unknown })?.code;
+          if (this.isSqliteCorruptError(retryMsg, retryCode)) {
+            this.quarantined = true;
+          }
+          throw retryErr;
+        }
       }
-      if (
-        code === "SQLITE_CORRUPT" ||
-        /SQLITE_CORRUPT|database disk image is malformed|file is not a database/i.test(msg)
-      ) {
+
+      if (corruptError) {
         this.quarantined = true;
       }
       throw err;
@@ -1292,6 +1354,7 @@ export class StateDatabase {
   }
 
   public appendMessage(item: TimelineItem): void {
+    this.assertWritable();
     const seq = item.seq > 0 ? item.seq : this.nextMessageSeq(item.sessionId);
     item.seq = seq;
     this.db
@@ -1398,9 +1461,8 @@ export class StateDatabase {
     const q = query.trim();
     if (!q) return [];
     if (!this.ftsStale) {
-      try {
-        const ftsQuery = q.replace(/["'*]/g, " ").trim();
-        if (ftsQuery) {
+      for (const ftsQuery of this.buildFtsMatchQueries(q)) {
+        try {
           const rows = this.db
             .query(
               `SELECT m.id, m.agent_id, m.content, m.created_at
@@ -1410,20 +1472,28 @@ export class StateDatabase {
                ORDER BY bm25(messages_fts) LIMIT ?`,
             )
             .all(ftsQuery, limit) as Array<Record<string, unknown>>;
-          return rows.map((r) => ({
-            id: String(r.id),
-            agentId: String(r.agent_id),
-            content: String(r.content),
-            createdAt: Number(r.created_at),
-          }));
+          if (rows.length > 0) {
+            return rows.map((r) => ({
+              id: String(r.id),
+              agentId: String(r.agent_id),
+              content: String(r.content),
+              createdAt: Number(r.created_at),
+            }));
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = (err as { code?: unknown })?.code;
+          if (this.isFtsError(msg, code) || this.isSqliteCorruptError(msg, code)) {
+            this.detachFtsTriggers();
+            break;
+          }
         }
-      } catch {
-        // Fall through to LIKE fallback without mutating live index
       }
     }
+    const like = `%${escapeLikePattern(q)}%`;
     const rows = this.db
-      .query("SELECT id, agent_id, content, created_at FROM messages WHERE content LIKE ? ORDER BY created_at DESC LIMIT ?")
-      .all(`%${q}%`, limit) as Array<Record<string, unknown>>;
+      .query("SELECT id, agent_id, content, created_at FROM messages WHERE content LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT ?")
+      .all(like, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       agentId: String(r.agent_id),
@@ -1740,22 +1810,28 @@ export class StateDatabase {
                 )
                 .all(ftsQuery, limit) as Array<Record<string, unknown>>);
           if (rows.length > 0) return rows.map((r) => this.mapMemoryFact(r));
-        } catch {
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = (err as { code?: unknown })?.code;
+          if (this.isFtsError(msg, code) || this.isSqliteCorruptError(msg, code)) {
+            this.detachFtsTriggers();
+            break;
+          }
           // Fallback to next query / LIKE
         }
       }
     }
 
-    const like = `%${q}%`;
+    const like = `%${escapeLikePattern(q)}%`;
     const rows = ns
       ? (this.db
           .query(
-            "SELECT * FROM live_memory_facts WHERE namespace = ? AND (fact_text LIKE ? OR entity LIKE ?) ORDER BY updated_at DESC LIMIT ?",
+            "SELECT * FROM live_memory_facts WHERE namespace = ? AND (fact_text LIKE ? ESCAPE '\\' OR entity LIKE ? ESCAPE '\\') ORDER BY updated_at DESC LIMIT ?",
           )
           .all(ns, like, like, limit) as Array<Record<string, unknown>>)
       : (this.db
           .query(
-            "SELECT * FROM live_memory_facts WHERE (fact_text LIKE ? OR entity LIKE ?) ORDER BY updated_at DESC LIMIT ?",
+            "SELECT * FROM live_memory_facts WHERE (fact_text LIKE ? ESCAPE '\\' OR entity LIKE ? ESCAPE '\\') ORDER BY updated_at DESC LIMIT ?",
           )
           .all(like, like, limit) as Array<Record<string, unknown>>);
     return rows.map((r) => this.mapMemoryFact(r));

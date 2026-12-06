@@ -57,28 +57,26 @@ export class CommandCore {
       return existing as TResult;
     }
 
-    const committedEvents: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown; seq: number }> = [];
-    const enqueuedEffects: Array<{ id: string; effectType: string; payload: Record<string, unknown>; createdAt: number }> =
-      [];
-
-    const result = this.db.runAtomicWrite(() => {
+    const committed = this.db.runAtomicWrite(() => {
+      const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown; seq: number }> = [];
+      const effects: Array<{ id: string; effectType: string; payload: Record<string, unknown>; createdAt: number }> = [];
       const action = decide();
       action.applyProjections();
 
       for (const evt of action.events) {
         const { seq } = this.db.appendEvent(evt.topic, evt.eventType, evt.payload);
-        committedEvents.push({ ...evt, seq });
+        events.push({ ...evt, seq });
       }
       for (const eff of action.effects) {
         const id = this.db.enqueueOutboxEffect(eff.effectType, eff.payload);
-        enqueuedEffects.push({ id, effectType: eff.effectType, payload: eff.payload, createdAt: Date.now() });
+        effects.push({ id, effectType: eff.effectType, payload: eff.payload, createdAt: Date.now() });
       }
 
       this.db.saveCommandReceipt(commandId, commandType, action.result);
-      return action.result;
+      return { result: action.result, events, effects };
     });
 
-    for (const evt of committedEvents) {
+    for (const evt of committed.events) {
       for (const listener of this.listeners) {
         try {
           listener(evt.topic, evt.eventType, evt.payload, evt.seq);
@@ -89,7 +87,7 @@ export class CommandCore {
     }
 
     // Immediate out-of-band dispatch for control-lane effects (e.g. bot.abort, permission.respond)
-    for (const eff of enqueuedEffects) {
+    for (const eff of committed.effects) {
       const reg = this.handlers.get(eff.effectType);
       if (reg?.lane === "control") {
         this.tryDispatchImmediateControl(eff, reg);
@@ -97,7 +95,7 @@ export class CommandCore {
     }
 
     this.dispatchReadyEffects();
-    return result;
+    return committed.result;
   }
 
   public emitDirectEvent(topic: SubscriptionTopic, eventType: string, payload: unknown): number {
