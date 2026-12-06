@@ -39,7 +39,45 @@ export interface SettingsViewProps {
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
 }
 
-type SettingsTab = "providers" | "secrets" | "routing" | "guardrails";
+type SettingsTab = "providers" | "secrets" | "routing" | "guardrails" | "profile";
+
+interface MachineProfilePayload {
+  probedAt: string;
+  host: {
+    platform: string;
+    arch: string;
+    osRelease: string;
+    cpuCount: number;
+    totalRamGb: number;
+  };
+  recommendations: {
+    maxConcurrentPeers: number;
+    maxSubagentsPerPeer: number;
+    tier: "compact" | "standard" | "workstation";
+  };
+  harnesses: Array<{
+    id: string;
+    label: string;
+    command: string;
+    category: "acp_cli" | "toolchain";
+    installed: boolean;
+    resolvedPath: string | null;
+  }>;
+}
+
+interface ProviderQuotaPayload {
+  provider: string;
+  exposed: boolean;
+  statusLabel: string;
+  requestsLimit: number | null;
+  requestsRemaining: number | null;
+  requestsPercentRemaining: number | null;
+  tokensLimit: number | null;
+  tokensRemaining: number | null;
+  tokensPercentRemaining: number | null;
+  resetAt: string | null;
+  updatedAt: number | null;
+}
 
 const STANDARD_INTENTS = [
   "meta_orchestrator",
@@ -114,12 +152,40 @@ export function SettingsView({
   const [autoMergeOnPass, setAutoMergeOnPass] = useState(false);
   const [selfReviews, setSelfReviews] = useState<BotSelfReviewRecord[]>([]);
 
+  // Machine profile & honest provider quota telemetry
+  const [machineProfile, setMachineProfile] = useState<MachineProfilePayload | null>(null);
+  const [providerQuotas, setProviderQuotas] = useState<ProviderQuotaPayload[]>([]);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+
+  const fetchSystemDiagnostics = async (forceRefresh = false) => {
+    setLoadingProfile(true);
+    try {
+      const [profRes, quotaRes] = await Promise.all([
+        fetch(`/api/system/profile${forceRefresh ? "?refresh=1" : ""}`),
+        fetch("/api/system/quotas"),
+      ]);
+      if (profRes.ok) {
+        const data = (await profRes.json()) as { profile?: MachineProfilePayload };
+        if (data.profile) setMachineProfile(data.profile);
+      }
+      if (quotaRes.ok) {
+        const data = (await quotaRes.json()) as { quotas?: ProviderQuotaPayload[] };
+        if (Array.isArray(data.quotas)) setProviderQuotas(data.quotas);
+      }
+    } finally {
+      setLoadingProfile(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
     setStatusMsg(null);
     void onRefresh().catch((err) => {
       setErrorMsg(err instanceof Error ? err.message : String(err));
+    });
+    void fetchSystemDiagnostics(false).catch(() => {
+      // ignore initial telemetry error
     });
   }, [open, onRefresh]);
 
@@ -454,6 +520,17 @@ export function SettingsView({
             >
               <Shield size={12} strokeWidth={1.6} />
               <span>Guardrails</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "profile" ? "active" : ""}`}
+              onClick={() => {
+                setTab("profile");
+                void fetchSystemDiagnostics(false).catch(() => {});
+              }}
+            >
+              <Cpu size={12} strokeWidth={1.6} />
+              <span>Setup &amp; Quotas</span>
             </button>
           </div>
 
@@ -1409,6 +1486,132 @@ export function SettingsView({
                     )}
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {tab === "profile" && (
+            <div className="settings-profile-stack" data-testid="settings-profile-tab">
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <h3 className="settings-card-title">Auto-Detect Setup Wizard &amp; Machine Profile</h3>
+                    <p className="settings-card-sub">
+                      Persisted to <code>system/profile.json</code>. Probes installed CLI/ACP harnesses and host hardware without touching secrets.
+                    </p>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn xs"
+                      disabled={busy || loadingProfile}
+                      onClick={() => void fetchSystemDiagnostics(true)}
+                    >
+                      <RefreshCw size={11} strokeWidth={1.6} />
+                      <span>Re-scan</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn xs primary"
+                      disabled={busy || !machineProfile}
+                      onClick={() =>
+                        void runSafe(async () => {
+                          await onSendCommand({ type: "system.profile.apply_recommended" });
+                          await onRefresh();
+                        }, "Recommended concurrency profile applied.")
+                      }
+                    >
+                      Apply Recommended Concurrency
+                    </button>
+                  </div>
+                </div>
+
+                {machineProfile ? (
+                  <>
+                    <div className="profile-metrics-strip">
+                      <span className="mono-tag">
+                        Host: {machineProfile.host.platform}/{machineProfile.host.arch}
+                      </span>
+                      <span className="mono-tag">{machineProfile.host.cpuCount} CPU cores</span>
+                      <span className="mono-tag">{machineProfile.host.totalRamGb} GB RAM</span>
+                      <span className="mono-tag">Tier: {machineProfile.recommendations.tier}</span>
+                      <span className="mono-tag">
+                        Rec. Peers: {machineProfile.recommendations.maxConcurrentPeers} · Subagents:{" "}
+                        {machineProfile.recommendations.maxSubagentsPerPeer}
+                      </span>
+                    </div>
+
+                    <div className="profile-harness-grid">
+                      {machineProfile.harnesses.map((h) => (
+                        <div
+                          key={h.id}
+                          className={`profile-harness-chip ${h.installed ? "installed" : "missing"}`}
+                          data-harness-id={h.id}
+                        >
+                          <strong>{h.label}</strong>
+                          <span className="mono-tag">{h.installed ? "Installed" : "Not found"}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                    {loadingProfile ? "Probing local harnesses and hardware..." : "Machine profile unavailable."}
+                  </div>
+                )}
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <h3 className="settings-card-title">Provider Quota Telemetry</h3>
+                    <p className="settings-card-sub">
+                      Shows live remaining quota meters strictly when exposed by provider HTTP rate-limit headers.
+                    </p>
+                  </div>
+                </div>
+                <div className="quota-telemetry-grid">
+                  {providerQuotas.map((q) => (
+                    <div key={q.provider} className="quota-card" data-quota-provider={q.provider}>
+                      <div className="quota-card-head">
+                        <strong>{q.provider}</strong>
+                        <span className="mono-tag">{q.statusLabel}</span>
+                      </div>
+                      {q.exposed ? (
+                        <div className="quota-bars">
+                          {q.requestsPercentRemaining !== null && (
+                            <div className="quota-meter-row">
+                              <span>
+                                Requests: {q.requestsRemaining}/{q.requestsLimit} ({q.requestsPercentRemaining}%)
+                              </span>
+                              <div className="quota-meter-track">
+                                <div
+                                  className="quota-meter-fill"
+                                  style={{ width: `${q.requestsPercentRemaining}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                          {q.tokensPercentRemaining !== null && (
+                            <div className="quota-meter-row">
+                              <span>
+                                Tokens: {q.tokensRemaining}/{q.tokensLimit} ({q.tokensPercentRemaining}%)
+                              </span>
+                              <div className="quota-meter-track">
+                                <div
+                                  className="quota-meter-fill"
+                                  style={{ width: `${q.tokensPercentRemaining}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="quota-not-exposed">Quota not exposed by provider</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}

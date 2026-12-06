@@ -535,8 +535,9 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     await app.core.drainOutboxOnce();
     await syncWs(ws);
     const pmTl = app.db.listAgentTimeline(projectManager.id);
-    expect(pmTl[0]?.senderRole).toBe("orchestrator");
-    expect(pmTl[1]?.content).toContain("Reply from alpha-pro via /alpha/chat/completions");
+    const orchIdx = pmTl.findIndex((m) => m.senderRole === "orchestrator" && m.content === "Direct PM check");
+    expect(orchIdx).toBeGreaterThanOrEqual(0);
+    expect(pmTl[orchIdx + 1]?.content).toContain("Reply from alpha-pro via /alpha/chat/completions");
 
     ws.close();
   });

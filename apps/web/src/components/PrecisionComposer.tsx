@@ -12,6 +12,7 @@ import {
 } from "./BotFactoryIcons";
 import { BotThinkingOrb } from "./BotThinkingOrb";
 import { ReasoningEffortControl, type ReasoningEffort } from "./ReasoningEffortSlider";
+import { SmartTokenChips } from "./SmartTokenChips";
 import "./PrecisionComposer.css";
 
 export type { ComposerAttachment };
@@ -60,6 +61,7 @@ const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
   { cmd: "/spawn-bot", desc: "Spawn a new peer bot in the team" },
   { cmd: "/diff", desc: "Inspect current Git diff" },
   { cmd: "/sprint", desc: "Start 5-round Guided Design System Sprint" },
+  { cmd: "/idea", desc: "Convene 3 dynamic specialist bots to brainstorm a spec" },
 ];
 
 const AUTONOMY_OPTIONS: { value: AutonomyLevel; label: string; desc: string }[] = [
@@ -470,6 +472,16 @@ export function PrecisionComposer({
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void submit();
+            }
+          }}
+        />
+
+        <SmartTokenChips
+          text={text}
+          compact
+          onActivateToken={(tok) => {
+            if (tok.kind === "command" && onSlashAction) {
+              onSlashAction(tok.value);
             }
           }}
         />

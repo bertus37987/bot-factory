@@ -64,6 +64,8 @@ import {
 } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { PersonaSelfReviewLoop } from "../memory/selfReviewLoop";
+import { probeMachineProfile } from "../system/machineProfile";
+import { runDynamicIdeaBrainstorm } from "./ideaPipeline";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
 import {
   applyAdjustedDecisionToLedgerFile,
@@ -855,6 +857,7 @@ export class OrchestrationEngine {
         const projectId = String(eff.payload.projectId ?? "");
         const agentId = String(eff.payload.agentId ?? "");
         const message = String(eff.payload.message ?? "");
+        const senderRole = typeof eff.payload.senderRole === "string" ? eff.payload.senderRole : "";
         const project = this.db.getProject(projectId);
         const agent = this.db.getAgent(agentId);
         if (!project || !agent || agent.status === "stopped" || agent.status === "paused") return;
@@ -875,6 +878,28 @@ export class OrchestrationEngine {
             noticeLevel: "warn",
             noticePrefix: `${agent.name} turn error`,
           });
+        } else if (senderRole === "user" && agent.scope !== "project" && turn.text.trim().length > 0) {
+          // Dual-Delivery PM Sync (Spec §3 & §7): mirror worker's direct DM reply into PM context
+          const pm = this.db
+            .listAgents(project.id)
+            .find((a) => a.scope === "project" && a.id !== agent.id && a.activeSessionId);
+          if (pm && pm.activeSessionId) {
+            const pmCopy: TimelineItem = {
+              id: newId("msg"),
+              agentId: pm.id,
+              sessionId: pm.activeSessionId,
+              seq: 0,
+              kind: "message",
+              role: "user",
+              senderAgentId: agent.id,
+              senderRole: "bot",
+              title: `Dual-Delivery DM Reply from ${agent.name}`,
+              content: `[Dual-Delivery DM Reply from ${agent.name}]: ${this.scrubber.scrub(turn.text)}`,
+              createdAt: Date.now(),
+            };
+            this.db.appendMessage(pmCopy);
+            this.core.emitDirectEvent(`bot:${pm.id}:timeline`, "timeline.item", pmCopy);
+          }
         }
 
         this.core.emitDirectEvent(`project:${projectId}:board`, "board.updated", this.getProjectBoardSnapshot(projectId));
@@ -1054,6 +1079,10 @@ export class OrchestrationEngine {
         return this.handleChoiceCardRespond(cmd);
       case "design_sprint.start":
         return this.handleDesignSprintStart(cmd);
+      case "idea.brainstorm":
+        return this.handleIdeaBrainstorm(cmd);
+      case "system.profile.apply_recommended":
+        return this.handleSystemProfileApplyRecommended(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -3521,25 +3550,62 @@ export class OrchestrationEngine {
     };
     const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
 
+    // Dual-Delivery PM Sync (Spec §3 & §7): direct user DM to a worker also mirrors into PM context
+    const pmAgent =
+      agent.scope !== "project" && senderRole === "user"
+        ? this.db.listAgents(project.id).find((a) => a.scope === "project" && a.id !== agent.id && a.activeSessionId) ?? null
+        : null;
+    const pmMirrorItem: TimelineItem | null =
+      pmAgent && pmAgent.activeSessionId
+        ? {
+            id: newId("msg"),
+            agentId: pmAgent.id,
+            sessionId: pmAgent.activeSessionId,
+            seq: 0,
+            kind: "message",
+            role: "user",
+            senderAgentId: null,
+            senderRole: "user",
+            title: `Dual-Delivery DM -> ${agent.name}`,
+            content: `[Dual-Delivery DM to ${agent.name}]: ${cleanMsg}`,
+            createdAt: now,
+          }
+        : null;
+
+    const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
+      { topic: `bot:${agent.id}:timeline`, eventType: "timeline.item", payload: item },
+      boardEvt,
+      statusEvt,
+    ];
+    if (pmAgent && pmMirrorItem) {
+      events.push({ topic: `bot:${pmAgent.id}:timeline`, eventType: "timeline.item", payload: pmMirrorItem });
+    }
+
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-      result: { queued: true, projectId: project.id, agentId: agent.id, messageId: item.id, item },
+      result: {
+        queued: true,
+        projectId: project.id,
+        agentId: agent.id,
+        messageId: item.id,
+        item,
+        pmSyncedAgentId: pmAgent?.id ?? null,
+      },
       applyProjections: () => {
         this.db.appendMessage(item);
+        if (pmMirrorItem) {
+          this.db.appendMessage(pmMirrorItem);
+        }
         this.db.updateAgentStatus(agent.id, "working", {
           lastSummary: `${senderRole === "orchestrator" ? "Manager message" : "Message"}: ${cleanMsg.slice(0, 60)}`,
         });
         boardEvt.payload = this.getProjectBoardSnapshot(project.id);
         statusEvt.payload = this.getQuietStatusProjection();
       },
-      events: [
-        { topic: `bot:${agent.id}:timeline`, eventType: "timeline.item", payload: item },
-        boardEvt,
-        statusEvt,
-      ],
+      events,
       effects: [
         {
           effectType: "bot.message.turn",
-          payload: { projectId: project.id, agentId: agent.id, message: cleanMsg },
+          payload: { projectId: project.id, agentId: agent.id, message: cleanMsg, senderRole },
         },
       ],
     }));
@@ -4236,6 +4302,101 @@ export class OrchestrationEngine {
       events: [{ topic: "chat:meta" as SubscriptionTopic, eventType: "choice_card.created", payload: card }],
       effects: [],
     }));
+  }
+
+  private handleIdeaBrainstorm(cmd: Extract<RpcCommand, { type: "idea.brainstorm" }>) {
+    const meta = this.ensureMetaOrchestrator();
+    const sessionId = meta.activeSessionId ?? newId("sess");
+    const project = cmd.projectId ? this.db.getProject(cmd.projectId) : null;
+    if (cmd.projectId && !project) {
+      throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+
+    const cleanPrompt = this.scrubber.scrub(cmd.prompt.trim());
+    const brainstorm = runDynamicIdeaBrainstorm({
+      prompt: cleanPrompt,
+      repoPath: project?.repoPath ?? null,
+    });
+    const now = Date.now();
+    const userMsg: TimelineItem = {
+      id: newId("msg"),
+      agentId: meta.id,
+      sessionId,
+      seq: 0,
+      kind: "message",
+      role: "user",
+      senderAgentId: null,
+      senderRole: "user",
+      content: cleanPrompt.startsWith("/idea") ? cleanPrompt : `/idea ${cleanPrompt}`,
+      createdAt: now,
+    };
+    const assistantMsg: TimelineItem = {
+      id: newId("msg"),
+      agentId: meta.id,
+      sessionId,
+      seq: 0,
+      kind: "message",
+      role: "assistant",
+      senderAgentId: meta.id,
+      senderRole: "orchestrator",
+      title: `Dynamic /idea 3-Bot Panel: ${brainstorm.title}`,
+      content: brainstorm.planMarkdown,
+      createdAt: now + 1,
+    };
+
+    const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
+      { topic: "chat:meta", eventType: "chat.message", payload: userMsg },
+      { topic: "chat:meta", eventType: "chat.message", payload: assistantMsg },
+    ];
+    if (project && brainstorm.savedDraftPath) {
+      events.push({
+        topic: "chat:meta",
+        eventType: "chat.artifact_card",
+        payload: {
+          id: newId("card"),
+          projectId: project.id,
+          title: `Idea Brief: ${brainstorm.title}`,
+          subtitle: `3 dynamic specialists (${brainstorm.specialists.map((s) => s.handle).join(", ")}) -> ${brainstorm.savedDraftPath}`,
+          artifactPath: brainstorm.savedDraftPath,
+          createdAt: now + 2,
+        },
+      });
+    }
+
+    const resObj = { brainstorm };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.appendMessage(userMsg);
+        this.db.appendMessage(assistantMsg);
+      },
+      events,
+      effects: [],
+    }));
+  }
+
+  private handleSystemProfileApplyRecommended(cmd: Extract<RpcCommand, { type: "system.profile.apply_recommended" }>) {
+    const profile = probeMachineProfile({
+      rootDir: this.runtimeCfg.rootDir,
+      config: this.runtimeCfg.config,
+      forceRefresh: true,
+    });
+    const patchJson = JSON.stringify({
+      guardrails: {
+        maxConcurrentBotsPerProject: profile.recommendations.maxConcurrentPeers,
+        maxSubagentsPerBot: profile.recommendations.maxSubagentsPerPeer,
+      },
+    });
+    const updated = this.handleConfigUpdate({
+      commandId: cmd.commandId,
+      type: "config.update",
+      patchJson,
+    });
+    return {
+      profile,
+      applied: profile.recommendations,
+      configUpdate: updated,
+    };
   }
 
   private buildConciseProjectSummary(projectId: string): string {

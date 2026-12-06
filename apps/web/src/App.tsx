@@ -1558,6 +1558,13 @@ export function App() {
                     projectId: projectId ?? activeProject?.id ?? bf.projects[0]?.id,
                   });
                 }}
+                onIdeaBrainstorm={async (prompt, projectId) => {
+                  await bf.sendCommand({
+                    type: "idea.brainstorm",
+                    prompt,
+                    projectId: projectId ?? activeProject?.id,
+                  });
+                }}
                 onOpenProjectPreview={(projectId, artifactPath) => {
                   setSelectedProjectId(projectId);
                   const path = artifactPath ?? "plans/roadmap.md";
