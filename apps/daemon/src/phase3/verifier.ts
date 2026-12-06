@@ -51,6 +51,139 @@ const VERDICT_INSTRUCTIONS =
 
 const FINDING_LINE_PATTERN = /^\s*[-*]?\s*FINDING:\s*(.*)$/i;
 
+/**
+ * Strict positional verdict line: 0-3 leading ASCII spaces (never a tab or a 4-space
+ * CommonMark indented code block), optional markdown emphasis, ASCII `VERDICT:`,
+ * exactly one token from the closed set, optional emphasis/punctuation, trailing
+ * horizontal whitespace only. Blockquotes (`>`), list bullets, diff prefixes, table
+ * cells, mid-sentence mentions, and non-ASCII homoglyphs never match.
+ */
+const VERDICT_LINE_PATTERN =
+  /^ {0,3}(?:(?:\*\*|__|\*|_) *)?VERDICT: *(?:(?:\*\*|__|\*|_) *)?(PASS|FAIL|NEEDS_HUMAN)(?![A-Z0-9_]) *(?:\*\*|__|\*|_)? *[.!]?[ \t]*$/i;
+
+const FENCE_OPEN_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_PATTERN = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const DIFF_HEADER_PATTERN = /^(?:diff --git |index [0-9a-f]{7,}\.\.[0-9a-f]{7,} |--- a\/|\+\+\+ b\/|@@ )/;
+
+interface ParsedVerdictLines {
+  lastNonEmptyIndex: number;
+  lastLineToken: string | null;
+  topLevelTokens: string[];
+}
+
+/**
+ * Walk lines once to locate the last non-empty line and record whether each line is
+ * outside unclosed fenced code blocks (CommonMark char + >= length rules), unclosed
+ * HTML comments, and active diff hunks (ended only by a blank line).
+ */
+function inspectVerdictLines(rawText: string): ParsedVerdictLines {
+  const lines = rawText.replace(/\r\n?/g, "\n").split("\n");
+  let lastNonEmptyIndex = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if ((lines[i] ?? "").trim().length > 0) {
+      lastNonEmptyIndex = i;
+      break;
+    }
+  }
+  if (lastNonEmptyIndex === -1) {
+    return { lastNonEmptyIndex: -1, lastLineToken: null, topLevelTokens: [] };
+  }
+
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  let inHtmlComment = false;
+  let inDiff = false;
+  let lastLineToken: string | null = null;
+  const topLevelTokens: string[] = [];
+
+  for (let i = 0; i <= lastNonEmptyIndex; i += 1) {
+    const line = lines[i] ?? "";
+
+    if (fenceChar !== null) {
+      const close = FENCE_CLOSE_PATTERN.exec(line);
+      if (close?.[1] && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (inHtmlComment) {
+      let cursor = 0;
+      while (cursor < line.length) {
+        if (inHtmlComment) {
+          const endIdx = line.indexOf("-->", cursor);
+          if (endIdx === -1) break;
+          inHtmlComment = false;
+          cursor = endIdx + 3;
+        } else {
+          const startIdx = line.indexOf("<!--", cursor);
+          if (startIdx === -1) break;
+          inHtmlComment = true;
+          cursor = startIdx + 4;
+        }
+      }
+      continue;
+    }
+
+    const open = FENCE_OPEN_PATTERN.exec(line);
+    if (open?.[1]) {
+      const marker = open[1];
+      const info = open[2] ?? "";
+      // CommonMark §4.5: backtick fence info strings cannot contain backticks (rules out inline ```code```).
+      if (marker[0] === "~" || !info.includes("`")) {
+        fenceChar = marker[0] as "`" | "~";
+        fenceLen = marker.length;
+        inDiff = false;
+        continue;
+      }
+    }
+
+    const commentStart = line.indexOf("<!--");
+    if (commentStart !== -1) {
+      let cursor = commentStart + 4;
+      inHtmlComment = true;
+      while (cursor < line.length) {
+        if (inHtmlComment) {
+          const endIdx = line.indexOf("-->", cursor);
+          if (endIdx === -1) break;
+          inHtmlComment = false;
+          cursor = endIdx + 3;
+        } else {
+          const nextStart = line.indexOf("<!--", cursor);
+          if (nextStart === -1) break;
+          inHtmlComment = true;
+          cursor = nextStart + 4;
+        }
+      }
+      continue;
+    }
+
+    if (line.trim().length === 0) {
+      inDiff = false;
+      continue;
+    }
+    if (DIFF_HEADER_PATTERN.test(line)) {
+      inDiff = true;
+      continue;
+    }
+    if (inDiff) {
+      continue;
+    }
+
+    const match = VERDICT_LINE_PATTERN.exec(line);
+    if (match?.[1]) {
+      const token = match[1].toUpperCase();
+      topLevelTokens.push(token);
+      if (i === lastNonEmptyIndex) {
+        lastLineToken = token;
+      }
+    }
+  }
+
+  return { lastNonEmptyIndex, lastLineToken, topLevelTokens };
+}
+
 export function parseVerifierVerdict(
   rawText: string,
   objectiveChecksPassed: boolean,
@@ -67,10 +200,15 @@ export function parseVerifierVerdict(
     return { verdict: "fail", findings };
   }
 
-  const explicit = /VERDICT:\s*(PASS|FAIL|NEEDS_HUMAN)/i.exec(rawText)?.[1]?.toUpperCase();
-  // Fail-closed: missing or ambiguous VERDICT line defaults to needs_human, never pass.
+  // Fail-closed positional allowlist: the last non-empty line must itself be a strict
+  // top-level verdict line (not inside an open fence, HTML comment, or diff hunk), and
+  // no earlier top-level verdict line may contradict it.
+  const { lastLineToken, topLevelTokens } = inspectVerdictLines(rawText);
+  if (!lastLineToken || new Set(topLevelTokens).size !== 1) {
+    return { verdict: "needs_human", findings };
+  }
   const verdict: VerificationVerdict =
-    explicit === "PASS" ? "pass" : explicit === "FAIL" ? "fail" : "needs_human";
+    lastLineToken === "PASS" ? "pass" : lastLineToken === "FAIL" ? "fail" : "needs_human";
   return { verdict, findings };
 }
 
