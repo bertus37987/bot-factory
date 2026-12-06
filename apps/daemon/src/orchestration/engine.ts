@@ -761,7 +761,7 @@ export class OrchestrationEngine {
         const projectId = String(eff.payload.projectId ?? "");
         const agentId = String(eff.payload.agentId ?? "");
         const message = String(eff.payload.message ?? "");
-        const senderRole = String(eff.payload.senderRole ?? "user");
+        const senderRole = typeof eff.payload.senderRole === "string" ? eff.payload.senderRole : "";
         const project = this.db.getProject(projectId);
         const agent = this.db.getAgent(agentId);
         if (!project || !agent || agent.status === "stopped" || agent.status === "paused") return;

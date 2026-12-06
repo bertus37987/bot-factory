@@ -1431,7 +1431,7 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
           effects: [
             {
               effectType: "bot.message.turn",
-              payload: { projectId: project.id, agentId: bot.id, message: cleanMessage },
+              payload: { projectId: project.id, agentId: bot.id, message: cleanMessage, senderRole: "bot" },
             },
           ],
         }));
