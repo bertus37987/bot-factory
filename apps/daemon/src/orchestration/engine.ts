@@ -3863,12 +3863,12 @@ export class OrchestrationEngine {
           category: cleanCategory,
           tags: cleanTags,
           sourceKind: cmd.sourceKind ?? "manual",
-          sourceMessageId: cmd.sourceMessageId ?? null,
-          sourceWidgetId: cmd.sourceWidgetId ?? null,
-          sourceAnnotationId: cmd.sourceAnnotationId ?? null,
+          sourceMessageId: cmd.sourceMessageId ? this.scrubber.scrub(cmd.sourceMessageId) : null,
+          sourceWidgetId: cmd.sourceWidgetId ? this.scrubber.scrub(cmd.sourceWidgetId) : null,
+          sourceAnnotationId: cmd.sourceAnnotationId ? this.scrubber.scrub(cmd.sourceAnnotationId) : null,
           artifactSnippet: cleanSnippet,
           userComments: cleanComments,
-          createdBy: "user",
+          createdBy: cmd.createdBy ? this.scrubber.scrub(cmd.createdBy.trim()) : "user",
         });
         resultPayload.decision = locked;
         allDecisions = this.db.listDecisions(project.id);
@@ -3883,8 +3883,15 @@ export class OrchestrationEngine {
       effects: [],
     }));
 
-    if (allDecisions.length > 0) {
-      syncDecisionLedgerToRepo(project.repoPath, project, allDecisions);
+    const toSync = allDecisions.length > 0 ? allDecisions : this.db.listDecisions(project.id);
+    if (toSync.length > 0) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, toSync);
+      } catch (err) {
+        console.warn(
+          `[bot-factory] Decision ledger repo sync warning (${project.slug}): ${this.scrubber.scrub(err instanceof Error ? err.message : String(err))}`,
+        );
+      }
     }
 
     return result;
@@ -3946,7 +3953,7 @@ export class OrchestrationEngine {
           tags: cleanTags,
           artifactSnippet: cleanSnippet,
           userComments: cleanComments,
-          createdBy: "user",
+          createdBy: cmd.createdBy ? this.scrubber.scrub(cmd.createdBy.trim()) : "user",
         });
         resultPayload.superseded = pair.superseded;
         resultPayload.replacement = pair.replacement;
@@ -3964,8 +3971,15 @@ export class OrchestrationEngine {
       effects: [],
     }));
 
-    if (allDecisions.length > 0) {
-      syncDecisionLedgerToRepo(project.repoPath, project, allDecisions);
+    const toSync = allDecisions.length > 0 ? allDecisions : this.db.listDecisions(project.id);
+    if (toSync.length > 0) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, toSync);
+      } catch (err) {
+        console.warn(
+          `[bot-factory] Decision ledger repo sync warning (${project.slug}): ${this.scrubber.scrub(err instanceof Error ? err.message : String(err))}`,
+        );
+      }
     }
 
     return result;

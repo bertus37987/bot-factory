@@ -662,8 +662,11 @@ export class DaemonServer {
           const relPath = url.searchParams.get("path") ?? "";
           if (!project || !relPath) return new Response("Not found", { status: 404 });
           const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
+          const normalizedRel = relPath.replace(/\\/g, "/");
+          const isManagedLedger = normalizedRel === "Plan.md" || normalizedRel === ".botfactory/decisions.json";
           try {
-            const result = readSafeRepoFile(codeRoot, relPath, (text) => this.scrubber.scrub(text));
+            const effectiveRoot = isManagedLedger ? project.repoPath : codeRoot;
+            const result = readSafeRepoFile(effectiveRoot, relPath, (text) => this.scrubber.scrub(text));
             return Response.json({
               path: result.relativePath,
               content: result.content,

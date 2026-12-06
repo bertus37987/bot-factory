@@ -1216,8 +1216,7 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
             args.sourceKind === "idea" ||
             args.sourceKind === "choice_card" ||
             args.sourceKind === "variant_picker" ||
-            args.sourceKind === "annotation" ||
-            args.sourceKind === "manual"
+            args.sourceKind === "annotation"
               ? args.sourceKind
               : "chat",
           sourceMessageId: typeof args.sourceMessageId === "string" ? args.sourceMessageId : undefined,
@@ -1225,6 +1224,7 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           sourceAnnotationId: typeof args.sourceAnnotationId === "string" ? args.sourceAnnotationId : undefined,
           artifactSnippet: typeof args.artifactSnippet === "string" ? args.artifactSnippet : undefined,
           userComments: typeof args.userComments === "string" ? args.userComments : undefined,
+          createdBy: ctx.metaAgentId,
         });
       }
       case "bf_decision_supersede": {
@@ -1243,6 +1243,7 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
           artifactSnippet: typeof args.artifactSnippet === "string" ? args.artifactSnippet : undefined,
           userComments: typeof args.userComments === "string" ? args.userComments : undefined,
+          createdBy: ctx.metaAgentId,
         });
       }
       case "bf_decision_list": {

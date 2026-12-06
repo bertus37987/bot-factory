@@ -806,9 +806,10 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     sourceKind: DecisionSourceKindSchema.optional(),
     sourceMessageId: z.string().optional(),
     sourceWidgetId: z.string().optional(),
-    sourceAnnotationId: z.string().optional(),
+    sourceAnnotationId: z.string().max(128).optional(),
     artifactSnippet: z.string().max(12000).optional(),
     userComments: z.string().max(4000).optional(),
+    createdBy: z.string().min(1).max(128).optional(),
   }),
   z.object({
     commandId: z.string(),
@@ -821,6 +822,7 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     tags: z.array(z.string().min(1).max(48)).max(16).optional(),
     artifactSnippet: z.string().max(12000).optional(),
     userComments: z.string().max(4000).optional(),
+    createdBy: z.string().min(1).max(128).optional(),
   }),
   z.object({
     commandId: z.string(),

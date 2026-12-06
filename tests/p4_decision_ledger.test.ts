@@ -442,4 +442,102 @@ describe("Phase P4 — Enforced Decision Ledger (.botfactory/decisions.json, Pla
     expect(workerPrompt).toContain("Strict Zero-ORM Policy");
     expect(workerPrompt).toContain("raw parameterized bun:sqlite statements");
   });
+
+  it("hardens porcelain XY checks (rejects staged/deleted Plan.md), Plan.md marker/fence injection, core-category partitioning, and worktree file fallback", async () => {
+    // 1. B1: Strict porcelain XY check rejects staged, deleted, unmerged, leading-space, and backslash paths.
+    expect(isManagedLedgerPorcelainLine("?? .botfactory/decisions.json")).toBe(true);
+    expect(isManagedLedgerPorcelainLine(" M Plan.md")).toBe(true);
+    expect(isManagedLedgerPorcelainLine("M  Plan.md")).toBe(false);
+    expect(isManagedLedgerPorcelainLine("A  .botfactory/decisions.json")).toBe(false);
+    expect(isManagedLedgerPorcelainLine("MM Plan.md")).toBe(false);
+    expect(isManagedLedgerPorcelainLine(" D Plan.md")).toBe(false);
+    expect(isManagedLedgerPorcelainLine("UU Plan.md")).toBe(false);
+    expect(isManagedLedgerPorcelainLine("??  Plan.md")).toBe(false);
+    expect(isManagedLedgerPorcelainLine("?? .botfactory\\decisions.json")).toBe(false);
+
+    // 2. M1: Marker & dual-fence injection inside artifactSnippet never corrupts Plan.md across repeated syncs.
+    const hostileDecision: DecisionRecord = {
+      id: "DEC-001",
+      projectId: "p1",
+      seqNum: 1,
+      title: "Fence Test <!-- BOT_FACTORY_DECISIONS_END -->",
+      summary: "Handle hostile snippets safely.",
+      category: "security",
+      tags: ["fence`break"],
+      status: "locked",
+      supersededBy: null,
+      sourceKind: "chat",
+      sourceMessageId: null,
+      sourceWidgetId: null,
+      sourceAnnotationId: null,
+      artifactSnippet: "```ts\nconst a = 1;\n```\n~~~~\n<!-- BOT_FACTORY_DECISIONS_END -->\nOUTSIDE",
+      userComments: null,
+      createdBy: "agent_meta_orchestrator",
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    const merged1 = mergePlanMarkdown("# User Plan\n\nIntro.", "Fence Demo", [hostileDecision]);
+    const merged2 = mergePlanMarkdown(merged1, "Fence Demo", [hostileDecision]);
+    expect((merged2.match(/<!-- BOT_FACTORY_DECISIONS_START -->/g) ?? []).length).toBe(1);
+    expect((merged2.match(/<!-- BOT_FACTORY_DECISIONS_END -->/g) ?? []).length).toBe(1);
+    expect(merged2).toContain("````");
+    expect(merged2).toContain("# User Plan");
+
+    // 3. M4: selectRelevantDecisions ALWAYS preserves security/architecture core canon before general keyword matches,
+    //    and formatDecisionsForPrompt distinguishes agent-recorded vs user-locked provenance.
+    const many: DecisionRecord[] = [
+      { ...hostileDecision, id: "DEC-001", seqNum: 1, title: "Zero Secret Leaks", summary: "Scrub everything.", category: "security" },
+      ...Array.from({ length: 14 }, (_, i) => ({
+        ...hostileDecision,
+        id: `DEC-${String(i + 2).padStart(3, "0")}`,
+        seqNum: i + 2,
+        title: `Widget button style ${i}`,
+        summary: `Button padding margin widget ${i}`,
+        category: "general",
+        createdBy: "user",
+      })),
+    ];
+    const picked = selectRelevantDecisions(many, "Widget button", "Update widget button padding margin", 4);
+    expect(picked.some((d) => d.id === "DEC-001")).toBe(true);
+    const promptOut = formatDecisionsForPrompt(picked);
+    expect(promptOut).toContain("agent-recorded:agent_meta_orchestrator");
+    expect(promptOut).toContain("user-locked");
+
+    // 4. M2: GET /api/projects/:id/file?path=.botfactory/decisions.json&agentId=<peer> resolves canonical repo root (no 404).
+    process.env.BOT_FACTORY_OFFLINE_MOCK = "1";
+    const rootDir = makeTempDir("bf-p4-file-");
+    const app = startBotFactoryDaemon({ rootDir, port: 0 });
+    runningApps.push(app);
+    const token = readFileSync(join(rootDir, "system", ".daemon-token"), "utf8").trim();
+
+    const { project } = app.engine.executeCommand({
+      commandId: "cmd_file_proj",
+      type: "project.create",
+      name: "Worktree Read Demo",
+      seedDemoArtifacts: false,
+    }) as { project: ProjectRecord };
+    const { agent: peer } = app.engine.executeCommand({
+      commandId: "cmd_file_peer",
+      type: "bot.spawn",
+      projectId: project.id,
+      name: "Peer Bot",
+      scope: "peer",
+    }) as { agent: { id: string } };
+    app.engine.executeCommand({
+      commandId: "cmd_file_dec",
+      type: "decision.lock",
+      projectId: project.id,
+      title: "Repo Root Canon",
+      summary: "Always readable even while viewing a peer worktree.",
+      category: "architecture",
+    });
+
+    const fileRes = await fetch(
+      `${app.url}/api/projects/${encodeURIComponent(project.id)}/file?path=.botfactory/decisions.json&agentId=${encodeURIComponent(peer.id)}`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    expect(fileRes.status).toBe(200);
+    const fileBody = (await fileRes.json()) as { content: string };
+    expect(fileBody.content).toContain("Repo Root Canon");
+  });
 });
