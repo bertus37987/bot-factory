@@ -8,6 +8,7 @@ import {
   MemoryL1TargetSchema,
   newId,
   ReasoningEffortSchema,
+  RpcCommandSchema,
   TaskStatusSchema,
   VerifyCheckSchema,
   type AgentRecord,
@@ -274,6 +275,52 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
           },
           required: ["projectId", "intent", "provider", "model"],
         },
+      },
+    },
+  },
+  {
+    name: "bf_choice_card_present",
+    description:
+      "Present a visual & interactive multiple-choice decision card in Main Chat (text, image, or sandboxed HTML/CSS/JS widgets). User selection locks a DEC-NNN entry into .botfactory/decisions.json and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug to bind the decision ledger." },
+        title: { type: "string", description: "Card title." },
+        prompt: { type: "string", description: "Question or guidance shown to the user." },
+        category: { type: "string", description: "Category such as design, architecture, ux, or security." },
+        multiSelect: { type: "boolean", description: "Allow selecting multiple options." },
+        options: {
+          type: "array",
+          description: "2 to 6 selectable options.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              description: { type: "string" },
+              kind: { type: "string", enum: ["text", "image", "widget"] },
+              imageDataUrl: { type: "string" },
+              widgetHtml: { type: "string" },
+              tokens: { type: "object" },
+              codeSnippet: { type: "string" },
+            },
+            required: ["id", "label"],
+          },
+        },
+      },
+      required: ["title", "prompt", "options"],
+    },
+  },
+  {
+    name: "bf_design_sprint_start",
+    description:
+      "Start a 5-round Guided Design System Sprint (Layout, Typography, Surfaces/Borders, Buttons/Inputs, Data/Cards) that compiles winning tokens into .botfactory/design-tokens.css, design-tokens.json, decisions.json, and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug." },
+        title: { type: "string", description: "Optional sprint prefix title." },
       },
     },
   },
@@ -635,6 +682,52 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
         priority: { type: "number" },
       },
       required: ["taskId"],
+    },
+  },
+  {
+    name: "bf_choice_card_present",
+    description:
+      "Present a visual & interactive multiple-choice decision card in Main Chat (text, image, or sandboxed HTML/CSS/JS widgets). User selection locks a DEC-NNN entry into .botfactory/decisions.json and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug to bind the decision ledger." },
+        title: { type: "string", description: "Card title." },
+        prompt: { type: "string", description: "Question or guidance shown to the user." },
+        category: { type: "string", description: "Category such as design, architecture, ux, or security." },
+        multiSelect: { type: "boolean", description: "Allow selecting multiple options." },
+        options: {
+          type: "array",
+          description: "2 to 6 selectable options.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              description: { type: "string" },
+              kind: { type: "string", enum: ["text", "image", "widget"] },
+              imageDataUrl: { type: "string" },
+              widgetHtml: { type: "string" },
+              tokens: { type: "object" },
+              codeSnippet: { type: "string" },
+            },
+            required: ["id", "label"],
+          },
+        },
+      },
+      required: ["title", "prompt", "options"],
+    },
+  },
+  {
+    name: "bf_design_sprint_start",
+    description:
+      "Start a 5-round Guided Design System Sprint (Layout, Typography, Surfaces/Borders, Buttons/Inputs, Data/Cards) that compiles winning tokens into .botfactory/design-tokens.css, design-tokens.json, decisions.json, and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug." },
+        title: { type: "string", description: "Optional sprint prefix title." },
+      },
     },
   },
   {
@@ -1085,6 +1178,42 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           ...(routingOverride !== undefined ? { routingOverride } : {}),
         };
       }
+      case "bf_choice_card_present": {
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+        const rawOptions = Array.isArray(args.options) ? args.options : [];
+        if (!title || !prompt || rawOptions.length < 2) {
+          throw new Error("invalid_choice_card_args");
+        }
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId.trim()).id
+            : undefined;
+        const parsed = RpcCommandSchema.parse({
+          commandId: newId("cmd"),
+          type: "choice_card.create",
+          projectId,
+          agentId: ctx.metaAgentId,
+          title,
+          prompt,
+          category: typeof args.category === "string" && args.category.trim() ? args.category.trim() : "design",
+          multiSelect: Boolean(args.multiSelect),
+          options: rawOptions,
+        });
+        return ctx.executeCommand(parsed);
+      }
+      case "bf_design_sprint_start": {
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId.trim()).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "design_sprint.start",
+          projectId,
+          title: typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined,
+        });
+      }
       case "bf_bot_spawn": {
         const project = resolveProjectOrThrow(ctx.db, args.projectId);
         const botName = typeof args.name === "string" ? args.name.trim() : "";
@@ -1532,6 +1661,34 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
         if (!existing) throw new Error(`Task not found: ${taskId}`);
         if (existing.projectId !== project.id) throw new Error("task_project_mismatch");
         return commitTaskUpdate(ctx, existing, args, false);
+      }
+      case "bf_choice_card_present": {
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+        const rawOptions = Array.isArray(args.options) ? args.options : [];
+        if (!title || !prompt || rawOptions.length < 2) {
+          throw new Error("invalid_choice_card_args");
+        }
+        const parsed = RpcCommandSchema.parse({
+          commandId: newId("cmd"),
+          type: "choice_card.create",
+          projectId: project.id,
+          agentId: pmAgent.id,
+          title,
+          prompt,
+          category: typeof args.category === "string" && args.category.trim() ? args.category.trim() : "design",
+          multiSelect: Boolean(args.multiSelect),
+          options: rawOptions,
+        });
+        return ctx.executeCommand(parsed);
+      }
+      case "bf_design_sprint_start": {
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "design_sprint.start",
+          projectId: project.id,
+          title: typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined,
+        });
       }
       case "bf_bot_spawn": {
         const botName = typeof args.name === "string" ? args.name.trim() : "";

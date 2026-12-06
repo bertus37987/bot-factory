@@ -13,6 +13,8 @@ import {
   type AutonomyLevel,
   type BotSelfReviewRecord,
   type CheckpointRecord,
+  type ChoiceCardRecord,
+  type ChoiceCardResponsePayload,
   type CostApprovalRecord,
   type DebateMessageRecord,
   type DebateRecord,
@@ -43,6 +45,11 @@ import {
   selectRelevantDecisions,
   syncDecisionLedgerToRepo,
 } from "../decisions/decisionLedger";
+import {
+  compileDesignSprintTokensToRepo,
+  getDesignSprintRoundTemplate,
+  persistChoiceDecisionToRepo,
+} from "../decisions/designSprint";
 import {
   captureCheckpoint,
   createBotWorktree,
@@ -1041,6 +1048,12 @@ export class OrchestrationEngine {
         return this.handleBotSelfReviewRecord(cmd);
       case "bot.self_review.prune":
         return this.handleBotSelfReviewPrune(cmd);
+      case "choice_card.create":
+        return this.handleChoiceCardCreate(cmd);
+      case "choice_card.respond":
+        return this.handleChoiceCardRespond(cmd);
+      case "design_sprint.start":
+        return this.handleDesignSprintStart(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -3943,6 +3956,288 @@ export class OrchestrationEngine {
     }));
   }
 
+  private handleChoiceCardCreate(cmd: Extract<RpcCommand, { type: "choice_card.create" }>) {
+    const projectId = cmd.projectId ? (this.db.getProject(cmd.projectId)?.id ?? null) : null;
+    if (cmd.projectId && !projectId) {
+      throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+    const seenIds = new Set<string>();
+    for (const opt of cmd.options) {
+      if (seenIds.has(opt.id)) {
+        throw new Error(`duplicate_choice_option_id:${opt.id}`);
+      }
+      seenIds.add(opt.id);
+    }
+
+    const card: ChoiceCardRecord = {
+      id: newId("choice"),
+      projectId,
+      agentId: cmd.agentId ?? this.metaAgentId,
+      title: this.scrubber.scrub(cmd.title.trim()),
+      prompt: this.scrubber.scrub(cmd.prompt.trim()),
+      category: (cmd.category ?? "design").trim() || "design",
+      multiSelect: Boolean(cmd.multiSelect),
+      sprintId: cmd.sprintId ?? null,
+      sprintStep: cmd.sprintStep ?? null,
+      sprintStepIndex: cmd.sprintStepIndex ?? null,
+      sprintTotalSteps: cmd.sprintTotalSteps ?? null,
+      options: cmd.options.map((o) => ({
+        ...o,
+        label: this.scrubber.scrub(o.label.trim()),
+        description: o.description ? this.scrubber.scrub(o.description) : undefined,
+      })),
+      status: "open",
+      response: null,
+      createdAt: Date.now(),
+      answeredAt: null,
+    };
+
+    const resObj = { card };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.upsertChoiceCard(card);
+      },
+      events: [{ topic: "chat:meta" as SubscriptionTopic, eventType: "choice_card.created", payload: card }],
+      effects: [],
+    }));
+  }
+
+  private handleChoiceCardRespond(cmd: Extract<RpcCommand, { type: "choice_card.respond" }>) {
+    const existing = this.db.getChoiceCard(cmd.cardId);
+    if (!existing) {
+      throw new Error(`choice_card_not_found:${cmd.cardId}`);
+    }
+    if (existing.status !== "open") {
+      throw new Error(`choice_card_already_answered:${cmd.cardId}`);
+    }
+
+    const optionById = new Map(existing.options.map((o) => [o.id, o]));
+    const uniqueSelected = [...new Set(cmd.selectedOptionIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueSelected.length === 0) {
+      throw new Error("choice_card_selection_required");
+    }
+    if (!existing.multiSelect && uniqueSelected.length > 1) {
+      throw new Error("choice_card_single_select_only");
+    }
+    for (const id of uniqueSelected) {
+      if (!optionById.has(id)) {
+        throw new Error(`invalid_choice_option_id:${id}`);
+      }
+    }
+
+    const cleanComments: Record<string, string> = {};
+    for (const [optId, rawText] of Object.entries(cmd.commentsByOption ?? {})) {
+      if (!optionById.has(optId)) continue;
+      const scrubbed = this.scrubber.scrub(String(rawText ?? "").trim());
+      if (scrubbed.length > 0) {
+        cleanComments[optId] = scrubbed.slice(0, 2000);
+      }
+    }
+
+    const extractedTokens: Record<string, string> = {};
+    const codeSnippets: string[] = [];
+    for (const id of uniqueSelected) {
+      const opt = optionById.get(id)!;
+      if (opt.tokens) {
+        for (const [k, v] of Object.entries(opt.tokens)) {
+          extractedTokens[k] = v;
+        }
+      }
+      if (opt.codeSnippet?.trim()) {
+        codeSnippets.push(opt.codeSnippet.trim());
+      }
+    }
+
+    const cleanSnapshots: Record<string, string> = {};
+    for (const [optId, snap] of Object.entries(cmd.frozenSnapshots ?? {})) {
+      if (!optionById.has(optId)) continue;
+      const text = this.scrubber.scrub(String(snap ?? "").trim());
+      if (text.length > 0) {
+        cleanSnapshots[optId] = text.slice(0, 24_000);
+      }
+    }
+    // Guarantee every option has a frozen static summary even if iframe did not post one
+    for (const opt of existing.options) {
+      if (!cleanSnapshots[opt.id]) {
+        cleanSnapshots[opt.id] = `${opt.label}${opt.description ? ` — ${opt.description}` : ""}`;
+      }
+    }
+
+    const cleanCustomReply = cmd.customReply?.trim()
+      ? this.scrubber.scrub(cmd.customReply.trim()).slice(0, 4000)
+      : undefined;
+
+    const extractedCode = codeSnippets.length > 0 ? codeSnippets.join("\n").slice(0, 16_000) : undefined;
+    const now = Date.now();
+
+    const response: ChoiceCardResponsePayload = {
+      selectedOptionIds: uniqueSelected,
+      commentsByOption: cleanComments,
+      ...(cleanCustomReply ? { customReply: cleanCustomReply } : {}),
+      extractedTokens,
+      ...(extractedCode ? { extractedCode } : {}),
+      frozenSnapshots: cleanSnapshots,
+    };
+
+    const project = existing.projectId ? this.db.getProject(existing.projectId) : null;
+    if (project?.repoPath) {
+      try {
+        const persisted = persistChoiceDecisionToRepo({
+          repoPath: project.repoPath,
+          card: existing,
+          selectedOptionIds: uniqueSelected,
+          commentsByOption: cleanComments,
+          customReply: cleanCustomReply,
+          extractedTokens,
+          extractedCode,
+        });
+        response.decisionId = persisted.decisionId;
+      } catch (err) {
+        console.warn(
+          "[bot-factory] choice_card ledger persist warning:",
+          this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        );
+      }
+    }
+
+    const updatedCard: ChoiceCardRecord = {
+      ...existing,
+      status: "answered",
+      response,
+      answeredAt: now,
+    };
+
+    let nextSprintCard: ChoiceCardRecord | null = null;
+    if (
+      existing.sprintId &&
+      existing.sprintStepIndex !== null &&
+      existing.sprintTotalSteps !== null &&
+      existing.sprintStepIndex + 1 < existing.sprintTotalSteps
+    ) {
+      const nextTpl = getDesignSprintRoundTemplate(existing.sprintStepIndex + 1);
+      if (nextTpl) {
+        nextSprintCard = {
+          id: newId("choice"),
+          projectId: existing.projectId,
+          agentId: existing.agentId ?? this.metaAgentId,
+          title: nextTpl.title,
+          prompt: nextTpl.prompt,
+          category: nextTpl.category,
+          multiSelect: false,
+          sprintId: existing.sprintId,
+          sprintStep: nextTpl.step,
+          sprintStepIndex: nextTpl.stepIndex,
+          sprintTotalSteps: nextTpl.totalSteps,
+          options: nextTpl.options,
+          status: "open",
+          response: null,
+          createdAt: now + 1,
+          answeredAt: null,
+        };
+      }
+    }
+
+    const resObj: {
+      card: ChoiceCardRecord;
+      nextCard: ChoiceCardRecord | null;
+      compiledTokens: { cssPath: string; jsonPath: string; tokenCount: number } | null;
+    } = {
+      card: updatedCard,
+      nextCard: nextSprintCard,
+      compiledTokens: null,
+    };
+
+    const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
+      { topic: "chat:meta", eventType: "choice_card.updated", payload: updatedCard },
+    ];
+    if (nextSprintCard) {
+      events.push({ topic: "chat:meta", eventType: "choice_card.created", payload: nextSprintCard });
+    }
+
+    const commitRes = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        const fresh = this.db.getChoiceCard(cmd.cardId);
+        if (!fresh || fresh.status !== "open") {
+          throw new Error(`choice_card_already_answered:${cmd.cardId}`);
+        }
+        this.db.upsertChoiceCard(updatedCard);
+        if (nextSprintCard) {
+          this.db.upsertChoiceCard(nextSprintCard);
+        }
+      },
+      events,
+      effects: [],
+    }));
+
+    // If this was the final sprint round, compile all 5 rounds into repo-native design tokens
+    if (
+      existing.sprintId &&
+      existing.sprintStepIndex !== null &&
+      existing.sprintTotalSteps !== null &&
+      existing.sprintStepIndex + 1 >= existing.sprintTotalSteps &&
+      project?.repoPath
+    ) {
+      try {
+        const sprintCards = this.db.listSprintChoiceCards(existing.sprintId);
+        const compiled = compileDesignSprintTokensToRepo({
+          repoPath: project.repoPath,
+          sprintId: existing.sprintId,
+          cards: sprintCards,
+        });
+        resObj.compiledTokens = compiled;
+      } catch (err) {
+        console.warn(
+          "[bot-factory] design sprint token compile warning:",
+          this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        );
+      }
+    }
+
+    return commitRes;
+  }
+
+  private handleDesignSprintStart(cmd: Extract<RpcCommand, { type: "design_sprint.start" }>) {
+    const projectId = cmd.projectId ? (this.db.getProject(cmd.projectId)?.id ?? null) : null;
+    if (cmd.projectId && !projectId) {
+      throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+    const tpl = getDesignSprintRoundTemplate(0);
+    if (!tpl) {
+      throw new Error("design_sprint_template_missing");
+    }
+    const sprintId = newId("sprint");
+    const card: ChoiceCardRecord = {
+      id: newId("choice"),
+      projectId,
+      agentId: this.metaAgentId,
+      title: cmd.title?.trim() ? `${this.scrubber.scrub(cmd.title.trim())} — ${tpl.title}` : tpl.title,
+      prompt: tpl.prompt,
+      category: tpl.category,
+      multiSelect: false,
+      sprintId,
+      sprintStep: tpl.step,
+      sprintStepIndex: tpl.stepIndex,
+      sprintTotalSteps: tpl.totalSteps,
+      options: tpl.options,
+      status: "open",
+      response: null,
+      createdAt: Date.now(),
+      answeredAt: null,
+    };
+
+    const resObj = { sprintId, card };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.upsertChoiceCard(card);
+      },
+      events: [{ topic: "chat:meta" as SubscriptionTopic, eventType: "choice_card.created", payload: card }],
+      effects: [],
+    }));
+  }
+
   private buildConciseProjectSummary(projectId: string): string {
     const project = this.db.getProject(projectId);
     if (!project) return "";
@@ -4405,6 +4700,7 @@ export class OrchestrationEngine {
       agent: this.db.getAgent(this.metaAgentId),
       messages: this.db.listAgentTimeline(this.metaAgentId, 80).filter((m) => m.kind === "message"),
       cards: this.db.listRecentEvents("chat:meta", "chat.artifact_card", 20),
+      choiceCards: this.db.listChoiceCards(30),
     };
   }
 

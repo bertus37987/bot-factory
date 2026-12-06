@@ -59,6 +59,7 @@ const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
   { cmd: "/preview", desc: "Open project preview in In-App Browser" },
   { cmd: "/spawn-bot", desc: "Spawn a new peer bot in the team" },
   { cmd: "/diff", desc: "Inspect current Git diff" },
+  { cmd: "/sprint", desc: "Start 5-round Guided Design System Sprint" },
 ];
 
 const AUTONOMY_OPTIONS: { value: AutonomyLevel; label: string; desc: string }[] = [

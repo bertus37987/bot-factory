@@ -22,6 +22,9 @@ import {
   type AnnotationRecord,
   type AnnotationStatus,
   type BotSelfReviewRecord,
+  type ChoiceCardOption,
+  type ChoiceCardRecord,
+  type ChoiceCardResponsePayload,
   type ConflictResolutionChoice,
   type ConflictStatus,
   type CostApprovalKind,
@@ -34,6 +37,7 @@ import {
   type DecisionRecord,
   type DecisionSourceKind,
   type DecisionStatus,
+  type DesignSprintStep,
   type MemoryFactRecord,
   type MemoryKind,
   type MemoryRelation,
@@ -844,6 +848,27 @@ export class StateDatabase {
         dismissed INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS choice_cards (
+        id TEXT PRIMARY KEY,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        agent_id TEXT,
+        title TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'design',
+        multi_select INTEGER NOT NULL DEFAULT 0,
+        sprint_id TEXT,
+        sprint_step TEXT,
+        sprint_step_index INTEGER,
+        sprint_total_steps INTEGER,
+        options_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('open','answered','dismissed')) DEFAULT 'open',
+        response_json TEXT,
+        created_at INTEGER NOT NULL,
+        answered_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_choice_cards_created ON choice_cards(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_choice_cards_sprint ON choice_cards(sprint_id, sprint_step_index);
 
       CREATE TABLE IF NOT EXISTS debates (
         id TEXT PRIMARY KEY,
@@ -3168,6 +3193,81 @@ export class StateDatabase {
       pruneReason: r.prune_reason ? String(r.prune_reason) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertChoiceCard(card: ChoiceCardRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO choice_cards (
+           id, project_id, agent_id, title, prompt, category, multi_select,
+           sprint_id, sprint_step, sprint_step_index, sprint_total_steps,
+           options_json, status, response_json, created_at, answered_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           response_json = excluded.response_json,
+           answered_at = excluded.answered_at`,
+      )
+      .run(
+        card.id,
+        card.projectId,
+        card.agentId,
+        card.title,
+        card.prompt,
+        card.category,
+        card.multiSelect ? 1 : 0,
+        card.sprintId,
+        card.sprintStep,
+        card.sprintStepIndex,
+        card.sprintTotalSteps,
+        JSON.stringify(card.options),
+        card.status,
+        card.response ? JSON.stringify(card.response) : null,
+        card.createdAt,
+        card.answeredAt,
+      );
+  }
+
+  public getChoiceCard(id: string): ChoiceCardRecord | null {
+    const row = this.db.query("SELECT * FROM choice_cards WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? this.mapChoiceCard(row) : null;
+  }
+
+  public listChoiceCards(limit = 30): ChoiceCardRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM choice_cards ORDER BY created_at DESC, rowid DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((r) => this.mapChoiceCard(r));
+  }
+
+  public listSprintChoiceCards(sprintId: string): ChoiceCardRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM choice_cards WHERE sprint_id = ? ORDER BY sprint_step_index ASC, created_at ASC")
+      .all(sprintId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapChoiceCard(r));
+  }
+
+  private mapChoiceCard(r: Record<string, unknown>): ChoiceCardRecord {
+    return {
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      title: String(r.title),
+      prompt: String(r.prompt),
+      category: String(r.category ?? "design"),
+      multiSelect: Boolean(Number(r.multi_select ?? 0)),
+      sprintId: r.sprint_id ? String(r.sprint_id) : null,
+      sprintStep: r.sprint_step ? (String(r.sprint_step) as DesignSprintStep) : null,
+      sprintStepIndex: r.sprint_step_index !== null && r.sprint_step_index !== undefined ? Number(r.sprint_step_index) : null,
+      sprintTotalSteps:
+        r.sprint_total_steps !== null && r.sprint_total_steps !== undefined ? Number(r.sprint_total_steps) : null,
+      options: JSON.parse(String(r.options_json ?? "[]")) as ChoiceCardOption[],
+      status: String(r.status ?? "open") as ChoiceCardRecord["status"],
+      response: r.response_json ? (JSON.parse(String(r.response_json)) as ChoiceCardResponsePayload) : null,
+      createdAt: Number(r.created_at),
+      answeredAt: r.answered_at !== null && r.answered_at !== undefined ? Number(r.answered_at) : null,
     };
   }
 

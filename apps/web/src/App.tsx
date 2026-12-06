@@ -1503,6 +1503,8 @@ export function App() {
               <ChatTab
                 messages={bf.chatMessages}
                 cards={bf.chatCards}
+                choiceCards={bf.choiceCards}
+                theme={theme === "light" ? "light" : "dark"}
                 streamingText={bf.streamingChatText}
                 streamingThought={bf.streamingChatThought}
                 projects={bf.projects}
@@ -1540,6 +1542,22 @@ export function App() {
                   });
                 }}
                 onOpenNewProjectModal={() => setProjectModalOpen(true)}
+                onRespondChoiceCard={async (input) => {
+                  await bf.sendCommand({
+                    type: "choice_card.respond",
+                    cardId: input.cardId,
+                    selectedOptionIds: input.selectedOptionIds,
+                    commentsByOption: input.commentsByOption,
+                    customReply: input.customReply,
+                    frozenSnapshots: input.frozenSnapshots,
+                  });
+                }}
+                onStartDesignSprint={async (projectId) => {
+                  await bf.sendCommand({
+                    type: "design_sprint.start",
+                    projectId: projectId ?? activeProject?.id ?? bf.projects[0]?.id,
+                  });
+                }}
                 onOpenProjectPreview={(projectId, artifactPath) => {
                   setSelectedProjectId(projectId);
                   const path = artifactPath ?? "plans/roadmap.md";
