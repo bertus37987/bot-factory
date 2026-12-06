@@ -233,7 +233,7 @@ export function startBotFactoryDaemon(overrides?: {
 }): BotFactoryApp {
   const runtimeCfg = loadHubConfig(overrides);
   const scrubber = new SecretScrubber(runtimeCfg.secrets);
-  const db = new StateDatabase(runtimeCfg.dbPath);
+  const db = new StateDatabase(runtimeCfg.dbPath, { backupsDir: runtimeCfg.backupsDir });
   const recovery = db.recoverAfterRestart();
 
   const core = new CommandCore(db);

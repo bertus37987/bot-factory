@@ -1,6 +1,18 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import {
   newId,
   type AgentRecord,
@@ -71,6 +83,37 @@ function escapeLikePattern(input: string): string {
   return input.replace(/[\\%_]/g, "\\$&");
 }
 
+export interface StateDatabaseOptions {
+  backupsDir?: string;
+  maxBackups?: number;
+  backupOnClose?: boolean;
+}
+
+export interface DatabaseRecoveryInfo {
+  quarantinedCorruptPath: string;
+  restoredFromBackupPath: string | null;
+  reason: string;
+}
+
+const BACKUP_FILE_PATTERN = /^db-\d+-\d+\.sqlite$/;
+let backupSequenceCounter = 0;
+
+function isFtsOnlyIntegrityError(details: string[]): boolean {
+  return (
+    details.length > 0 &&
+    details.every((line) => /(?:messages|chunks|facts)_fts(?:_[a-z]+)?/i.test(line))
+  );
+}
+
+function isCorruptionOpenError(reason: string, code: unknown): boolean {
+  return (
+    code === "SQLITE_NOTADB" ||
+    code === "SQLITE_CORRUPT" ||
+    code === "SQLITE_CORRUPT_VTAB" ||
+    /SQLITE_NOTADB|SQLITE_CORRUPT|file is not a database|database disk image is malformed/i.test(reason)
+  );
+}
+
 function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   if (pid === process.pid) return true;
@@ -87,27 +130,298 @@ export class StateDatabase {
   public readonly db: Database;
   public readonly epoch: number;
   public readonly instanceId: string;
+  public readonly recoveryInfo: DatabaseRecoveryInfo | null = null;
   private readonly lockPath: string;
+  private readonly backupsDir: string | null;
+  private readonly maxBackups: number;
+  private readonly backupOnClose: boolean;
   private ownsLock = false;
   private ftsStale = false;
   private quarantined = false;
   private closed = false;
 
-  constructor(private readonly dbPath: string) {
-    mkdirSync(dirname(dbPath), { recursive: true });
+  constructor(
+    private readonly dbPath: string,
+    options?: StateDatabaseOptions,
+  ) {
+    this.backupsDir = options?.backupsDir ?? null;
+    this.maxBackups = Math.max(1, Math.trunc(options?.maxBackups ?? 5));
+    this.backupOnClose = options?.backupOnClose ?? Boolean(this.backupsDir);
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
     this.lockPath = `${dbPath}.writer.lock`;
     this.acquireWriterLock();
 
-    this.db = new Database(dbPath, { create: true, strict: false });
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA synchronous = NORMAL;");
-    this.db.exec("PRAGMA foreign_keys = ON;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
+    let openedDb: Database | null = null;
+    try {
+      const opened = this.openOrRecoverDatabase();
+      openedDb = opened.db;
+      this.db = opened.db;
+      this.recoveryInfo = opened.recoveryInfo;
 
-    this.instanceId = newId("inst");
-    this.migrate();
-    this.epoch = this.bumpRuntimeEpoch();
-    this.checkAndRecoverFtsOnBoot();
+      this.instanceId = newId("inst");
+      this.migrate();
+      this.epoch = this.bumpRuntimeEpoch();
+      this.checkAndRecoverFtsOnBoot();
+      if (this.backupsDir && this.backupOnClose && !this.hasAnyBackupFile(this.backupsDir)) {
+        try {
+          this.createBackupSnapshot(this.backupsDir);
+        } catch {
+          // Best-effort baseline snapshot on first boot
+        }
+      }
+    } catch (err) {
+      if (openedDb) {
+        try {
+          openedDb.close(false);
+        } catch {
+          // ignore
+        }
+      }
+      this.releaseWriterLock();
+      throw err;
+    }
+  }
+
+  private hasAnyBackupFile(dir: string): boolean {
+    if (!existsSync(dir)) return false;
+    try {
+      return readdirSync(dir).some((name) => BACKUP_FILE_PATTERN.test(name));
+    } catch {
+      return false;
+    }
+  }
+
+  private releaseWriterLock(): void {
+    if (this.ownsLock && existsSync(this.lockPath)) {
+      try {
+        unlinkSync(this.lockPath);
+      } catch {
+        // ignore
+      }
+      this.ownsLock = false;
+    }
+  }
+
+  private tryOpenAndVerify(
+    targetPath: string,
+  ): { ok: true; db: Database } | { ok: false; reason: string; isCorruption: boolean } {
+    let candidate: Database | null = null;
+    try {
+      candidate = new Database(targetPath, { create: true, strict: false });
+      candidate.exec("PRAGMA journal_mode = WAL;");
+      candidate.exec("PRAGMA synchronous = NORMAL;");
+      candidate.exec("PRAGMA foreign_keys = ON;");
+      candidate.exec("PRAGMA busy_timeout = 5000;");
+
+      const rows = candidate.query("PRAGMA integrity_check(10)").all() as Array<{ integrity_check?: unknown }>;
+      const details = rows.map((r) => String(r.integrity_check ?? "")).filter(Boolean);
+      const healthy =
+        (details.length === 1 && details[0]?.toLowerCase() === "ok") || isFtsOnlyIntegrityError(details);
+      if (!healthy) {
+        const reason = details.join("; ") || "integrity_check_failed";
+        candidate.close(false);
+        return { ok: false, reason, isCorruption: true };
+      }
+      return { ok: true, db: candidate };
+    } catch (err) {
+      if (candidate) {
+        try {
+          candidate.close(false);
+        } catch {
+          // ignore
+        }
+      }
+      const reason = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: unknown })?.code;
+      return { ok: false, reason, isCorruption: isCorruptionOpenError(reason, code) };
+    }
+  }
+
+  private quarantineCorruptDatabaseFile(): string {
+    const stamp = `${Date.now()}-${process.pid}-${++backupSequenceCounter}`;
+    const quarantinedPath = `${this.dbPath}.corrupt-${stamp}`;
+    if (existsSync(this.dbPath)) {
+      renameSync(this.dbPath, quarantinedPath);
+    }
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = `${this.dbPath}${suffix}`;
+      if (existsSync(sidecar)) {
+        try {
+          renameSync(sidecar, `${quarantinedPath}${suffix}`);
+        } catch {
+          try {
+            unlinkSync(sidecar);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    return quarantinedPath;
+  }
+
+  private findNewestValidBackup(): string | null {
+    const backupsDir = this.backupsDir;
+    if (!backupsDir || !existsSync(backupsDir)) return null;
+    let candidates: string[];
+    try {
+      candidates = readdirSync(backupsDir)
+        .filter((name) => BACKUP_FILE_PATTERN.test(name))
+        .sort()
+        .reverse()
+        .map((name) => join(backupsDir, name));
+    } catch {
+      return null;
+    }
+
+    for (const candidatePath of candidates) {
+      let probe: Database | null = null;
+      try {
+        if (statSync(candidatePath).size === 0) continue;
+        probe = new Database(candidatePath, { readonly: true });
+        const rows = probe.query("PRAGMA integrity_check(1)").all() as Array<{ integrity_check?: unknown }>;
+        const first = String(rows[0]?.integrity_check ?? "").toLowerCase();
+        if (first !== "ok") continue;
+        const metaTable = probe
+          .query("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'runtime_meta'")
+          .get() as { ok: number } | null;
+        if (!metaTable) continue;
+        return candidatePath;
+      } catch {
+        // Skip corrupt or unreadable backup candidate
+      } finally {
+        if (probe) {
+          try {
+            probe.close(false);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  private openOrRecoverDatabase(): { db: Database; recoveryInfo: DatabaseRecoveryInfo | null } {
+    const initial = this.tryOpenAndVerify(this.dbPath);
+    if (initial.ok) {
+      return { db: initial.db, recoveryInfo: null };
+    }
+
+    if (this.dbPath === ":memory:" || !initial.isCorruption) {
+      throw new Error(`database_open_failed: ${initial.reason}`);
+    }
+
+    const quarantinedCorruptPath = this.quarantineCorruptDatabaseFile();
+    const validBackup = this.findNewestValidBackup();
+
+    if (validBackup) {
+      copyFileSync(validBackup, this.dbPath);
+      const restored = this.tryOpenAndVerify(this.dbPath);
+      if (restored.ok) {
+        process.stderr.write(
+          `[bot-factory] warning: corrupt state.db (${initial.reason}) quarantined to ${quarantinedCorruptPath}; restored from ${validBackup}\n`,
+        );
+        return {
+          db: restored.db,
+          recoveryInfo: {
+            quarantinedCorruptPath,
+            restoredFromBackupPath: validBackup,
+            reason: initial.reason,
+          },
+        };
+      }
+      // Restored copy unexpectedly failed verification; remove and fall through to fresh DB.
+      try {
+        unlinkSync(this.dbPath);
+      } catch {
+        // ignore
+      }
+    }
+
+    const fresh = this.tryOpenAndVerify(this.dbPath);
+    if (!fresh.ok) {
+      throw new Error(`database_recovery_failed: ${fresh.reason} (original: ${initial.reason})`);
+    }
+    process.stderr.write(
+      `[bot-factory] warning: corrupt state.db (${initial.reason}) quarantined to ${quarantinedCorruptPath}; started fresh database (no valid backup found)\n`,
+    );
+    return {
+      db: fresh.db,
+      recoveryInfo: {
+        quarantinedCorruptPath,
+        restoredFromBackupPath: null,
+        reason: initial.reason,
+      },
+    };
+  }
+
+  public checkIntegrity(maxErrors = 10): { ok: boolean; details: string[] } {
+    if (this.closed) {
+      return { ok: false, details: ["database_closed"] };
+    }
+    try {
+      const limit = Math.max(1, Math.trunc(maxErrors));
+      const rows = this.db.query(`PRAGMA integrity_check(${limit})`).all() as Array<{ integrity_check?: unknown }>;
+      const details = rows.map((r) => String(r.integrity_check ?? "")).filter(Boolean);
+      return {
+        ok: details.length === 1 && details[0]?.toLowerCase() === "ok",
+        details,
+      };
+    } catch (err) {
+      return { ok: false, details: [err instanceof Error ? err.message : String(err)] };
+    }
+  }
+
+  public createBackupSnapshot(targetDir?: string): string | null {
+    const dir = targetDir ?? this.backupsDir;
+    if (!dir || this.closed || this.quarantined || this.dbPath === ":memory:") {
+      return null;
+    }
+    const integrity = this.checkIntegrity(1);
+    if (!integrity.ok) {
+      return null;
+    }
+    mkdirSync(dir, { recursive: true });
+    const stamp = String(Date.now()).padStart(15, "0");
+    const seq = String(++backupSequenceCounter).padStart(4, "0");
+    const snapshotPath = join(dir, `db-${stamp}-${seq}.sqlite`);
+    const tempPath = `${snapshotPath}.tmp`;
+    try {
+      this.db.query("VACUUM INTO ?").run(tempPath);
+      renameSync(tempPath, snapshotPath);
+    } catch (err) {
+      try {
+        if (existsSync(tempPath)) unlinkSync(tempPath);
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+    this.pruneOldBackups(dir);
+    return snapshotPath;
+  }
+
+  private pruneOldBackups(dir: string): void {
+    try {
+      const files = readdirSync(dir)
+        .filter((name) => BACKUP_FILE_PATTERN.test(name))
+        .sort()
+        .reverse();
+      for (let i = this.maxBackups; i < files.length; i += 1) {
+        const name = files[i];
+        if (!name) continue;
+        try {
+          unlinkSync(join(dir, name));
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   private tryCreateExclusiveLock(): boolean {
@@ -2265,19 +2579,22 @@ export class StateDatabase {
 
   public close(): void {
     if (this.closed) return;
-    this.closed = true;
     try {
-      if (!this.quarantined) {
-        this.db.close(false);
+      if (!this.quarantined && this.backupOnClose && this.backupsDir) {
+        try {
+          this.createBackupSnapshot(this.backupsDir);
+        } catch {
+          // Best-effort snapshot must never block clean DB shutdown or lock release
+        }
       }
     } finally {
-      if (this.ownsLock && existsSync(this.lockPath)) {
-        try {
-          unlinkSync(this.lockPath);
-        } catch {
-          // ignore
+      this.closed = true;
+      try {
+        if (!this.quarantined) {
+          this.db.close(false);
         }
-        this.ownsLock = false;
+      } finally {
+        this.releaseWriterLock();
       }
     }
   }
