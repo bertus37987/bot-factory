@@ -15,8 +15,8 @@ Bot Factory integrates native desktop testing and interaction through `apps/daem
 - Desktop Computer Use defaults to **disabled (`enabled: false`)** on every daemon startup.
 - Calling `GET /api/desktop/snapshot` or `POST /api/desktop/action` without explicit consent returns `403 desktop_computer_use_consent_required`.
 - Operators toggle consent explicitly in **Studio Settings -> Desktop & Tauri** (`POST /api/desktop/consent`) and can revoke it at any time.
-- Actions are restricted to an explicit headless semantic allowlist matching the real `agent-desktop` v2 CLI (never passing `--headed`): `snapshot`, `list_windows`, `click` (qualified `@<snapshot_id>:eN` ref), `type` (qualified `@ref` + max 1000 chars, no NUL bytes), `press` (strict key combo regex), and `focus_window` (max 256 chars, single line).
-- When `agent-desktop` is not installed on `PATH`, status and snapshots honestly report `installed: false` / `simulated_unavailable`, and live actions return `503 agent_desktop_not_installed`. When installed inside a non-interactive Windows session where `EnumWindows` is restricted, snapshots honestly report `session_unavailable` with the structured `agent-desktop` diagnostic message.
+- Actions are restricted to an explicit headless semantic allowlist matching the real `agent-desktop` v2 CLI (never passing `--headed`): `snapshot` (`-i --compact --max-depth 6`, recursively normalizing `ref_id` nodes into `actionableRefs`), `list_windows`, `click` (qualified `@<snapshot_id>:eN` ref), `type` (qualified `@ref` + max 1000 chars, no NUL bytes), and `press` (strict key combo regex + required `targetApp` since headless key press requires `--app`).
+- When `agent-desktop` is not installed on `PATH`, status and snapshots honestly report `installed: false` / `simulated_unavailable`, and live actions return `503 agent_desktop_not_installed`. When installed inside a non-interactive Windows session where `EnumWindows` is restricted or stdout is not a valid `ok: true` envelope, snapshots honestly report `session_unavailable` with the structured `agent-desktop` diagnostic message.
 
 ### Low-FPS Desktop Surveillance Tile
 

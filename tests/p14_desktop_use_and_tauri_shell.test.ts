@@ -62,7 +62,7 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
       accessibilityBackend: string;
       agentDesktop: { installed: boolean; binaryPath: string | null };
       isolation: { vmRequired: boolean };
-      tauriShell: { scaffoldPresent: boolean; cratePath: string };
+      tauriShell: { scaffoldPresent: boolean; cratePath: string; daemonBoundary: string };
     };
     expect(status.consent.enabled).toBe(false);
     expect(status.platform).toBe("win32");
@@ -72,6 +72,7 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
     expect(status.isolation.vmRequired).toBe(false);
     expect(status.tauriShell.scaffoldPresent).toBe(true);
     expect(status.tauriShell.cratePath).toBe("apps/desktop/src-tauri");
+    expect(status.tauriShell.daemonBoundary).toContain("127.0.0.1:4310");
 
     // Snapshot & action fail closed with 403 before explicit operator consent
     const deniedSnap = await fetch(`${url}/api/desktop/snapshot`, { headers });
@@ -112,6 +113,7 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
       snapshot: {
         mode: string;
         fpsBudget: number;
+        actionableRefs: unknown[];
         surveillanceFrameDataUrl: string;
         tree: { role: string; children?: unknown[] };
       };
@@ -119,6 +121,7 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
     expect(snapBody.ok).toBe(true);
     expect(snapBody.snapshot.mode).toBe("simulated_unavailable");
     expect(snapBody.snapshot.fpsBudget).toBe(1);
+    expect(snapBody.snapshot.actionableRefs).toEqual([]);
     expect(snapBody.snapshot.surveillanceFrameDataUrl.startsWith("data:image/svg+xml;base64,")).toBe(true);
     const decodedSvg = Buffer.from(
       snapBody.snapshot.surveillanceFrameDataUrl.slice("data:image/svg+xml;base64,".length),
@@ -147,16 +150,17 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
     expect(deniedAgain.status).toBe(403);
   });
 
-  test("validates agent-desktop v2 @ref arguments strictly, strips secret env vars, handles session isolation, and scrubs output", async () => {
+  test("extracts nested agent-desktop v2 ref_id trees recursively, validates actions strictly, strips secret env vars, and scrubs output/data", async () => {
     expect(() => validateDesktopAction({ action: "shell_exec" })).toThrow("desktop_action_invalid");
+    expect(() => validateDesktopAction({ action: "focus_window", windowTitle: "X" })).toThrow("desktop_action_invalid");
     expect(() => validateDesktopAction({ action: "click", ref: "@e1" })).toThrow("desktop_ref_invalid");
     expect(() => validateDesktopAction({ action: "click", ref: "--headed" })).toThrow("desktop_ref_invalid");
     expect(() => validateDesktopAction({ action: "type", ref: "@s8f3k2p9:e1", text: "bad\0nul" })).toThrow(
       "desktop_text_invalid",
     );
-    expect(() => validateDesktopAction({ action: "press", key: "--flag" })).toThrow("desktop_key_invalid");
-    expect(() => validateDesktopAction({ action: "focus_window", windowTitle: "line1\nline2" })).toThrow(
-      "desktop_window_title_invalid",
+    expect(() => validateDesktopAction({ action: "press", key: "ctrl+s" })).toThrow("desktop_target_app_required");
+    expect(() => validateDesktopAction({ action: "press", key: "--flag", targetApp: "Finder" })).toThrow(
+      "desktop_key_invalid",
     );
     expect(() => validateDesktopAction({ action: "snapshot", targetApp: "-evil" })).toThrow("desktop_target_app_invalid");
 
@@ -172,6 +176,7 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
       commandRunner: async (bin, args, env) => {
         seenCalls.push({ bin, args, env });
         if (args[0] === "snapshot") {
+          // Authentic agent-desktop v2.7 nested JSON using `ref_id` at depth 4
           return {
             exitCode: 0,
             stdout: JSON.stringify({
@@ -180,10 +185,24 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
               command: "snapshot",
               data: {
                 tree: {
-                  id: "win-1",
                   role: "Window",
                   name: "Finder token sk-desktop-super-secret-value-9999",
-                  children: [{ id: "btn-1", ref: "@s8f3k2p9:e1", role: "Button", name: "Open" }],
+                  children: [
+                    {
+                      role: "Group",
+                      name: "Toolbar",
+                      children: [
+                        {
+                          role: "Group",
+                          name: "Actions",
+                          children: [
+                            { ref_id: "@s8f3k2p9:e1", role: "Button", name: "Open Project" },
+                            { ref_id: "@s8f3k2p9:e2", role: "TextField", name: "Search" },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
                 },
               },
             }),
@@ -219,20 +238,35 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
       expect(snapRes.status).toBe(200);
       const snapData = (await snapRes.json()) as {
         ok: boolean;
-        snapshot: { mode: string; tree: { name: string }; surveillanceFrameDataUrl: string };
+        snapshot: {
+          mode: string;
+          tree: { name: string };
+          actionableRefs: Array<{ ref: string; role: string; name: string }>;
+          surveillanceFrameDataUrl: string;
+        };
       };
       expect(snapData.snapshot.mode).toBe("live_accessibility");
       expect(snapData.snapshot.tree.name).not.toContain("sk-desktop-super-secret-value-9999");
+      expect(snapData.snapshot.actionableRefs).toEqual([
+        { ref: "@s8f3k2p9:e1", role: "Button", name: "Open Project" },
+        { ref: "@s8f3k2p9:e2", role: "TextField", name: "Search" },
+      ]);
+      const svgText = Buffer.from(
+        snapData.snapshot.surveillanceFrameDataUrl.slice("data:image/svg+xml;base64,".length),
+        "base64",
+      ).toString("utf8");
+      expect(svgText).toContain("[@s8f3k2p9:e1] Button: Open Project");
 
       const clickRes = await fetch(`${url}/api/desktop/action`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ action: "click", ref: "@s8f3k2p9:e1" }),
+        body: JSON.stringify({ action: "click", ref: snapData.snapshot.actionableRefs[0]?.ref }),
       });
       expect(clickRes.status).toBe(200);
-      const clickData = (await clickRes.json()) as { ok: boolean; output: string };
+      const clickData = (await clickRes.json()) as { ok: boolean; output: string; data?: { detail?: string } };
       expect(clickData.ok).toBe(true);
       expect(clickData.output).not.toContain("sk-desktop-super-secret-value-9999");
+      expect(clickData.data?.detail).not.toContain("sk-desktop-super-secret-value-9999");
 
       const invalidRes = await fetch(`${url}/api/desktop/action`, {
         method: "POST",
@@ -242,9 +276,8 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
       expect(invalidRes.status).toBe(400);
 
       expect(seenCalls.length).toBe(2);
-      expect(seenCalls[0]?.args).toEqual(["snapshot", "--compact", "--skeleton", "--max-depth", "4", "--app=Finder"]);
+      expect(seenCalls[0]?.args).toEqual(["snapshot", "-i", "--compact", "--max-depth", "6", "--app=Finder"]);
       expect(seenCalls[1]?.args).toEqual(["click", "--", "@s8f3k2p9:e1"]);
-      // Verify --headed is never passed
       expect(seenCalls[0]?.args.includes("--headed")).toBe(false);
       expect(seenCalls[1]?.args.includes("--headed")).toBe(false);
       expect(seenCalls[0]?.env.OPENAI_API_KEY).toBeUndefined();
@@ -257,63 +290,76 @@ describe("Phase P14 — Headless Desktop Computer Use & Rust/Tauri v2 Shell", ()
       else process.env.BOT_FACTORY_TOKEN = prevToken;
     }
 
-    // Verify graceful session_unavailable handling when Windows EnumWindows fails in non-interactive sessions
-    const isolatedAdapter = new AgentDesktopAdapter({
-      scrubber,
-      platform: "win32",
-      binaryResolver: () => "C:\\npm\\agent-desktop.cmd",
-      commandRunner: async () => ({
-        exitCode: 0,
-        stdout: JSON.stringify({
-          version: "2.7",
-          ok: false,
-          command: "snapshot",
-          error: { code: "INTERNAL", message: "EnumWindows failed to enumerate top-level windows" },
-        }),
-        stderr: "",
+    // Verify graceful session_unavailable handling on structured error AND non-JSON stdout
+    for (const stdout of [
+      JSON.stringify({
+        version: "2.7",
+        ok: false,
+        command: "snapshot",
+        error: { code: "INTERNAL", message: "EnumWindows failed to enumerate top-level windows" },
       }),
-    });
-    isolatedAdapter.setConsent(true, "test");
-    const isoSnap = await isolatedAdapter.captureSnapshot();
-    expect(isoSnap.mode).toBe("session_unavailable");
-    expect(isoSnap.surveillanceFrameDataUrl.startsWith("data:image/svg+xml;base64,")).toBe(true);
+      "non-json garbage output",
+    ]) {
+      const isolatedAdapter = new AgentDesktopAdapter({
+        scrubber,
+        platform: "win32",
+        binaryResolver: () => "C:\\npm\\agent-desktop.cmd",
+        commandRunner: async () => ({ exitCode: 0, stdout, stderr: "" }),
+      });
+      isolatedAdapter.setConsent(true, "test");
+      const isoSnap = await isolatedAdapter.captureSnapshot();
+      expect(isoSnap.mode).toBe("session_unavailable");
+      expect(isoSnap.surveillanceFrameDataUrl.startsWith("data:image/svg+xml;base64,")).toBe(true);
+    }
   });
 
-  test("scaffolds Rust/Tauri v2 desktop shell with loopback CSP, dark window, and daemon cleanup", () => {
+  test("scaffolds Rust/Tauri v2 desktop shell with loopback CSP, capabilities, port 4310, and daemon cleanup", () => {
     const root = resolve(import.meta.dir, "..");
     const pkgPath = join(root, "apps/desktop/package.json");
     const cargoPath = join(root, "apps/desktop/src-tauri/Cargo.toml");
     const buildRsPath = join(root, "apps/desktop/src-tauri/build.rs");
     const tauriConfPath = join(root, "apps/desktop/src-tauri/tauri.conf.json");
+    const capPath = join(root, "apps/desktop/src-tauri/capabilities/default.json");
     const mainRsPath = join(root, "apps/desktop/src-tauri/src/main.rs");
     const docPath = join(root, "docs/architecture/desktop-use-and-tauri.md");
 
-    for (const p of [pkgPath, cargoPath, buildRsPath, tauriConfPath, mainRsPath, docPath]) {
+    for (const p of [pkgPath, cargoPath, buildRsPath, tauriConfPath, capPath, mainRsPath, docPath]) {
       expect(existsSync(p)).toBe(true);
     }
 
     const cargo = readFileSync(cargoPath, "utf8");
     expect(cargo).toContain('name = "bot-factory-desktop"');
+    expect(cargo).toContain('rust-version = "1.77"');
     expect(cargo).toContain('tauri = { version = "2"');
     expect(cargo).toContain('tauri-build = { version = "2"');
 
     const conf = JSON.parse(readFileSync(tauriConfPath, "utf8")) as {
       productName: string;
       identifier: string;
-      build: { devUrl: string; frontendDist: string };
+      build: { beforeDevCommand: string; beforeBuildCommand: string; devUrl: string; frontendDist: string };
       app: { windows: Array<{ backgroundColor: string; titleBarStyle: string }>; security: { csp: string } };
-      bundle: { externalBin: string[] };
+      bundle: { active: boolean };
     };
     expect(conf.productName).toBe("Bot Factory Studio");
+    expect(conf.build.beforeDevCommand).toContain("--cwd ../..");
+    expect(conf.build.beforeBuildCommand).toContain("--cwd ../..");
     expect(conf.build.devUrl).toBe("http://127.0.0.1:5173");
     expect(conf.build.frontendDist).toBe("../../web/dist");
     expect(conf.app.windows[0]?.backgroundColor).toBe("#0B0D12");
     expect(conf.app.security.csp).toContain("127.0.0.1");
+    expect(conf.app.security.csp).toContain("localhost");
     expect(conf.app.security.csp).not.toContain("0.0.0.0");
-    expect(conf.bundle.externalBin).toContain("binaries/bot-factory-daemon");
+    expect(conf.bundle.active).toBe(false);
+
+    const cap = JSON.parse(readFileSync(capPath, "utf8")) as { windows: string[]; permissions: string[] };
+    expect(cap.windows).toContain("main");
+    expect(cap.permissions).toContain("core:default");
 
     const mainRs = readFileSync(mainRsPath, "utf8");
-    expect(mainRs).toContain("is_loopback_url");
+    expect(mainRs).toContain("DEFAULT_DAEMON_PORT: u16 = 4310");
+    expect(mainRs).toContain("http://127.0.0.1:4310");
+    expect(mainRs).toContain("rest.contains('@')");
+    expect(mainRs).toContain("BOT_FACTORY_PORT");
     expect(mainRs).toContain("daemon_status");
     expect(mainRs).toContain("stop_daemon");
     expect(mainRs).toContain("RunEvent::Exit");

@@ -1377,7 +1377,8 @@ export function SettingsView({
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   <span className="mono-tag">crate: {desktopStatus?.tauriShell.cratePath ?? "apps/desktop/src-tauri"}</span>
                   <span className="mono-tag">
-                    scaffold: {desktopStatus?.tauriShell.scaffoldPresent ? "PRESENT" : "CHECKING"}
+                    scaffold:{" "}
+                    {desktopStatus ? (desktopStatus.tauriShell.scaffoldPresent ? "PRESENT" : "MISSING") : "CHECKING"}
                   </span>
                   <span className="mono-tag">
                     boundary: {desktopStatus?.tauriShell.daemonBoundary ?? "http://127.0.0.1"}

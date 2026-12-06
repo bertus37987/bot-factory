@@ -18,6 +18,10 @@
         "zod": "3.24.4",
       },
     },
+    "apps/desktop": {
+      "name": "@bot-factory/desktop",
+      "version": "0.1.0",
+    },
     "apps/web": {
       "name": "@bot-factory/web",
       "version": "0.1.0",
@@ -110,6 +114,8 @@
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.6.8", "", { "os": "win32", "cpu": "x64" }, "sha512-cD6HvGczZUiAYsY8s2TxxXj2AHFzEdMomvVJfEjzOjBM45nGqIDfBpbtvwGQzDCN8X2yKKk9u1jnDZisT2nxIg=="],
 
     "@bot-factory/daemon": ["@bot-factory/daemon@workspace:apps/daemon"],
+
+    "@bot-factory/desktop": ["@bot-factory/desktop@workspace:apps/desktop"],
 
     "@bot-factory/shared": ["@bot-factory/shared@workspace:packages/shared"],
 

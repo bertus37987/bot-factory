@@ -2,11 +2,13 @@
 
 use serde::Serialize;
 use std::env;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{Manager, RunEvent, State};
 
-const DEFAULT_DAEMON_URL: &str = "http://127.0.0.1:43111";
+const DEFAULT_DAEMON_PORT: u16 = 4310;
+const DEFAULT_DAEMON_URL: &str = "http://127.0.0.1:4310";
 
 struct DaemonState {
     url: String,
@@ -23,10 +25,36 @@ struct DaemonStatus {
     platform: &'static str,
 }
 
+/// Strictly validates `http://<loopback-host>:<port>` with zero userinfo (`@`),
+/// path, query, fragment, or whitespace so crafted URLs like
+/// `http://127.0.0.1:9@evil.example` are rejected.
 fn is_loopback_url(candidate: &str) -> bool {
-    candidate.starts_with("http://127.0.0.1:")
-        || candidate.starts_with("http://localhost:")
-        || candidate.starts_with("http://[::1]:")
+    let Some(rest) = candidate.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest.contains('@')
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+
+    let (host, port_str) = if let Some(after_v6) = rest.strip_prefix("[::1]:") {
+        ("[::1]", after_v6)
+    } else if let Some((h, p)) = rest.split_once(':') {
+        (h, p)
+    } else {
+        return false;
+    };
+
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return false;
+    }
+
+    matches!(port_str.parse::<u16>(), Ok(port) if port > 0)
 }
 
 fn resolve_daemon_url() -> String {
@@ -36,14 +64,26 @@ fn resolve_daemon_url() -> String {
     }
 }
 
+fn resolve_repo_root() -> Option<PathBuf> {
+    let cwd = env::current_dir().ok()?;
+    for candidate in [cwd.clone(), cwd.join(".."), cwd.join("../..")] {
+        if candidate.join("apps/daemon/src/index.ts").is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn spawn_local_daemon() -> Option<Child> {
     if env::var("BOT_FACTORY_EXTERNAL_DAEMON").ok().as_deref() == Some("1") {
         return None;
     }
 
+    let repo_root = resolve_repo_root()?;
     let mut cmd = Command::new("bun");
-    cmd.args(["apps/daemon/src/index.ts"])
-        .env("BOT_FACTORY_HOST", "127.0.0.1")
+    cmd.current_dir(repo_root)
+        .args(["apps/daemon/src/index.ts"])
+        .env("BOT_FACTORY_PORT", DEFAULT_DAEMON_PORT.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
