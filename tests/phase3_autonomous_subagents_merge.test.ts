@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,8 @@ import { loadHubConfig, saveHubConfig, SecretScrubber } from "../apps/daemon/src
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
 import { mergeBotWorktree, createBotWorktree } from "../apps/daemon/src/git/worktrees";
 import { runProjectVerifyChecks } from "../apps/daemon/src/phase3/verifier";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];

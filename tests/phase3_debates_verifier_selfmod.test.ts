@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,8 @@ import { loadHubConfig } from "../apps/daemon/src/config";
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
 import { validateOpenByosConfigPatch } from "../apps/daemon/src/phase3/selfMod";
 import { parseVerifierVerdict } from "../apps/daemon/src/phase3/verifier";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];

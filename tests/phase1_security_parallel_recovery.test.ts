@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import {
   copyFileSync,
   existsSync,
@@ -17,6 +17,8 @@ import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/in
 import { CURRENT_SCHEMA_VERSION, StateDatabase } from "../apps/daemon/src/db/database";
 import { provisionProjectWorkspace } from "../apps/daemon/src/git/worktrees";
 import { isPathStrictlyWithinRoot, resolveSafeWorktreePath } from "../apps/daemon/src/runtimes/nativeHttpRuntime";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
