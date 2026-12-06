@@ -1,0 +1,169 @@
+import { ChevronLeft, ChevronRight, ExternalLink, Pause, Play } from "lucide-react";
+import { useEffect, useRef, useState, type JSX } from "react";
+import { inferBrowserTabKind } from "../browser/types";
+import { stepArtifactVersion, type InlineViewportState } from "./inlineArtifactLifecycle";
+
+export interface InlineArtifactVersion {
+  id: string;
+  title: string;
+  subtitle: string;
+  artifactPath: string;
+  createdAt: number;
+}
+
+export interface InlineArtifactCardProps {
+  projectId: string;
+  versions: InlineArtifactVersion[];
+  lifecycleState: InlineViewportState;
+  onVisibilityChange?: (visible: boolean) => void;
+  onTogglePause?: () => void;
+  onDockToBrowser: (projectId: string, artifactPath: string) => void;
+}
+
+export function InlineArtifactCard({
+  projectId,
+  versions,
+  lifecycleState,
+  onVisibilityChange,
+  onTogglePause,
+  onDockToBrowser,
+}: InlineArtifactCardProps): JSX.Element | null {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [versionIdx, setVersionIdx] = useState(() => Math.max(0, versions.length - 1));
+
+  useEffect(() => {
+    setVersionIdx((prev) => Math.max(0, Math.min(versions.length - 1, prev)));
+  }, [versions.length]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !onVisibilityChange || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) onVisibilityChange(entry.isIntersecting);
+      },
+      { threshold: 0.15 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onVisibilityChange]);
+
+  const step = stepArtifactVersion(versions, versionIdx, 0);
+  const active = step.current;
+  if (!active) return null;
+
+  const kind = inferBrowserTabKind(active.artifactPath);
+  const src = `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(active.artifactPath)}`;
+  const isLive = lifecycleState === "live";
+
+  return (
+    <div
+      ref={containerRef}
+      className="delivery-card inline-artifact-card"
+      style={{ display: "flex", flexDirection: "column", gap: 8 }}
+    >
+      <div className="delivery-card-top" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+        <div className="inline-preview-copy">
+          <span className="inline-preview-title">{active.title}</span>
+          <span className="inline-preview-sub">{active.subtitle || active.artifactPath}</span>
+        </div>
+
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          {step.total > 1 && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+              <button
+                type="button"
+                className="btn xs ghost"
+                disabled={!step.hasPrev}
+                aria-label="Previous version"
+                onClick={() => setVersionIdx((idx) => Math.max(0, idx - 1))}
+              >
+                <ChevronLeft size={12} strokeWidth={1.6} />
+              </button>
+              <span className="mono-tag">{step.label}</span>
+              <button
+                type="button"
+                className="btn xs ghost"
+                disabled={!step.hasNext}
+                aria-label="Next version"
+                onClick={() => setVersionIdx((idx) => Math.min(versions.length - 1, idx + 1))}
+              >
+                <ChevronRight size={12} strokeWidth={1.6} />
+              </button>
+            </div>
+          )}
+
+          <span className={`pill ${isLive ? "active" : ""}`}>
+            {lifecycleState === "live"
+              ? "Live Inline"
+              : lifecycleState === "docked"
+                ? "Docked"
+                : "Frozen Snapshot"}
+          </span>
+
+          {onTogglePause && lifecycleState !== "docked" && (
+            <button
+              type="button"
+              className="btn xs ghost"
+              onClick={onTogglePause}
+              title={isLive ? "Pause inline viewport to save resources" : "Resume live inline preview"}
+            >
+              {isLive ? <Pause size={12} strokeWidth={1.6} /> : <Play size={12} strokeWidth={1.6} />}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn xs"
+            onClick={() => onDockToBrowser(projectId, active.artifactPath)}
+          >
+            <span>Dock in Browser</span>
+            <ExternalLink size={12} strokeWidth={1.6} />
+          </button>
+        </div>
+      </div>
+
+      {isLive && (
+        <div
+          style={{
+            borderRadius: "var(--radius-sm)",
+            border: "var(--hairline)",
+            overflow: "hidden",
+            background: "var(--bg-canvas)",
+          }}
+        >
+          {kind === "image" && (
+            <img
+              src={src}
+              alt={active.title}
+              style={{ display: "block", maxWidth: "100%", maxHeight: 280, objectFit: "contain", margin: "0 auto" }}
+            />
+          )}
+          {kind === "video" && (
+            <video
+              src={src}
+              controls
+              preload="metadata"
+              style={{ display: "block", width: "100%", maxHeight: 280, background: "#000000" }}
+            >
+              <track kind="captions" />
+            </video>
+          )}
+          {kind === "pdf" && (
+            <iframe
+              title={`Inline PDF: ${active.title}`}
+              src={src}
+              style={{ width: "100%", height: 260, border: "none", display: "block" }}
+            />
+          )}
+          {kind !== "image" && kind !== "video" && kind !== "pdf" && (
+            <div style={{ padding: "8px 10px", fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+              Inline {kind} artifact ready: <code>{active.artifactPath}</code>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

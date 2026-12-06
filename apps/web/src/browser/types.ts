@@ -9,7 +9,27 @@ import type {
 } from "@bot-factory/shared";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
-export type BrowserTabKind = "doc" | "image" | "model_3d" | "code" | "diff" | "web";
+export type BrowserTabKind = "doc" | "image" | "model_3d" | "code" | "diff" | "web" | "pdf" | "video";
+
+export type WebViewportPreset = "desktop" | "tablet" | "mobile";
+
+export function inferBrowserTabKind(filePath: string): BrowserTabKind {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")) return "video";
+  if (lower.endsWith(".glb") || lower.endsWith(".gltf")) return "model_3d";
+  if (
+    lower.endsWith(".png") ||
+    lower.endsWith(".jpg") ||
+    lower.endsWith(".jpeg") ||
+    lower.endsWith(".webp") ||
+    lower.endsWith(".svg")
+  ) {
+    return "image";
+  }
+  if (lower.endsWith(".md") || lower.endsWith(".txt")) return "doc";
+  return "code";
+}
 
 export type BrowserDockMode = "right" | "bottom" | "float" | "fullscreen";
 

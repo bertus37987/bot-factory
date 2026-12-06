@@ -16,6 +16,11 @@ import {
   writeSecretToEnvFile,
   type LoadedRuntimeConfig,
 } from "../config";
+import {
+  detectBrowserRuntime,
+  runAutonomousBrowserProbe,
+  toVerificationChecks,
+} from "../browser/autonomousBrowserBridge";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
 import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "../git/worktrees";
@@ -40,6 +45,9 @@ const CONTENT_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
 };
@@ -387,6 +395,39 @@ export class DaemonServer {
 
         if (url.pathname === "/api/config" && req.method === "GET") {
           return Response.json({ config: this.runtimeCfg.config });
+        }
+
+        if (url.pathname === "/api/browser/runtime-status" && req.method === "GET") {
+          return Response.json({ ok: true, runtime: detectBrowserRuntime() });
+        }
+
+        if (url.pathname === "/api/browser/cdp-probe" && req.method === "POST") {
+          let body: { url?: unknown; timeoutMs?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_cdp_probe_body" }, { status: 400 });
+            }
+            body = raw as { url?: unknown; timeoutMs?: unknown };
+          } catch {
+            return Response.json({ ok: false, error: "invalid_cdp_probe_json" }, { status: 400 });
+          }
+          if (typeof body.url !== "string" || !body.url.trim()) {
+            return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
+          }
+          try {
+            const report = await runAutonomousBrowserProbe({
+              url: body.url,
+              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+              scrubber: this.scrubber,
+            });
+            return Response.json({ ok: true, report, checks: toVerificationChecks(report) });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
         }
 
         if (url.pathname === "/api/secrets" && req.method === "GET") {

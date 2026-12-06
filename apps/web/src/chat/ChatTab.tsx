@@ -20,6 +20,8 @@ import { BotAvatar, JobTitlePill } from "../components/BotAvatars";
 import { BrowserPaneIcon, DiffBranchIcon, DocTabIcon } from "../components/BotFactoryIcons";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
+import { InlineArtifactCard } from "./InlineArtifactCard";
+import { computeInlineViewportStates, type InlineViewportEntry } from "./inlineArtifactLifecycle";
 import {
   PrecisionComposer,
   type AutonomyLevel,
@@ -118,7 +120,23 @@ export function ChatTab({
   const [busy, setBusy] = useState(false);
   const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [inlineVisibleById, setInlineVisibleById] = useState<Record<string, boolean>>({});
+  const [inlinePausedById, setInlinePausedById] = useState<Record<string, boolean>>({});
+  const [inlineDockedById, setInlineDockedById] = useState<Record<string, boolean>>({});
   const streamRef = useRef<HTMLDivElement | null>(null);
+
+  const inlineViewportStates = useMemo(() => {
+    const entries: InlineViewportEntry[] = cards
+      .filter((c) => Boolean(c.artifactPath) && (!c.kind || c.kind === "artifact"))
+      .map((c) => ({
+        id: c.id,
+        visible: inlineVisibleById[c.id] ?? true,
+        pausedByUser: inlinePausedById[c.id] ?? false,
+        docked: inlineDockedById[c.id] ?? false,
+        lastActivatedAt: c.createdAt,
+      }));
+    return computeInlineViewportStates(entries);
+  }, [cards, inlineVisibleById, inlinePausedById, inlineDockedById]);
 
   const isStreaming = streamingText.length > 0 || streamingThought.length > 0;
 
@@ -372,6 +390,35 @@ export function ChatTab({
                     </button>
                   </div>
                 </div>
+              );
+            }
+
+            if (c.artifactPath) {
+              return (
+                <InlineArtifactCard
+                  key={c.id}
+                  projectId={c.projectId}
+                  versions={[
+                    {
+                      id: c.id,
+                      title: c.title,
+                      subtitle: c.subtitle,
+                      artifactPath: c.artifactPath,
+                      createdAt: c.createdAt,
+                    },
+                  ]}
+                  lifecycleState={inlineViewportStates[c.id] ?? "frozen_snapshot"}
+                  onVisibilityChange={(visible) =>
+                    setInlineVisibleById((prev) => (prev[c.id] === visible ? prev : { ...prev, [c.id]: visible }))
+                  }
+                  onTogglePause={() =>
+                    setInlinePausedById((prev) => ({ ...prev, [c.id]: !(prev[c.id] ?? false) }))
+                  }
+                  onDockToBrowser={(pid, path) => {
+                    setInlineDockedById((prev) => ({ ...prev, [c.id]: true }));
+                    onOpenProjectPreview(pid, path);
+                  }}
+                />
               );
             }
 

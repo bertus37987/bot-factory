@@ -18,6 +18,8 @@ import { CodeViewer } from "./CodeViewer";
 import { DiffViewer } from "./DiffViewer";
 import { DocViewer } from "./DocViewer";
 import { ImageViewer } from "./ImageViewer";
+import { PdfViewer } from "./PdfViewer";
+import { VideoViewer } from "./VideoViewer";
 import type {
   BrowserDockMode,
   BrowserTab,
@@ -409,6 +411,22 @@ export function InAppBrowser({
         {activeTab?.kind === "diff" && <DiffViewer gitDiff={gitDiff} onRefreshDiff={onRefreshContext} />}
 
         {activeTab?.kind === "web" && <WebViewer key={`${activeTab.id}:${reloadNonce}`} url={activeTab.target} />}
+
+        {activeTab?.kind === "pdf" && effectiveProjectId && (
+          <PdfViewer
+            key={`${activeTab.id}:${reloadNonce}`}
+            projectId={effectiveProjectId}
+            filePath={activeTab.target}
+          />
+        )}
+
+        {activeTab?.kind === "video" && effectiveProjectId && (
+          <VideoViewer
+            key={`${activeTab.id}:${reloadNonce}`}
+            projectId={effectiveProjectId}
+            filePath={activeTab.target}
+          />
+        )}
 
         {activeTab && !effectiveProjectId && activeTab.kind !== "diff" && activeTab.kind !== "web" && (
           <div
