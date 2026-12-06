@@ -306,6 +306,36 @@ export const MCP_TOOLS: McpToolDef[] = [
       required: ["code"],
     },
   },
+  {
+    name: "bf_desktop_snapshot",
+    description:
+      "Capture a headless OS accessibility-tree snapshot via agent-desktop. Strictly fail-closed unless the operator explicitly enabled Desktop Computer Use consent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetApp: {
+          type: "string",
+          description: "Optional target application name to scope the accessibility tree snapshot.",
+        },
+      },
+    },
+  },
+  {
+    name: "bf_desktop_action",
+    description:
+      "Execute a headless native desktop action (click, type, press, snapshot) via agent-desktop using an accessibility ref. Strictly fail-closed unless Desktop Computer Use consent is enabled.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["snapshot", "click", "type", "press"], description: "Action kind." },
+        ref: { type: "string", description: "Accessibility ref_id (e.g. @e1) for click/type." },
+        text: { type: "string", description: "Text to type for action='type'." },
+        key: { type: "string", description: "Key combo for action='press' (e.g. Enter, Ctrl+S)." },
+        targetApp: { type: "string", description: "Target application name (required for action='press')." },
+      },
+      required: ["action"],
+    },
+  },
 ];
 
 const TOOL_NAMES = new Set(MCP_TOOLS.map((t) => t.name));

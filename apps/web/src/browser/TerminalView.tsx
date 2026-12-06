@@ -1,14 +1,24 @@
-import { Play, Terminal, Trash2 } from "lucide-react";
-import { useState, type FormEvent, type JSX } from "react";
+import { Play, RotateCcw, Square, Terminal, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from "react";
 
-interface TerminalEntry {
+interface PtySessionView {
   id: string;
-  command: string;
-  ok: boolean;
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  durationMs: number;
+  projectId: string;
+  cwd: string;
+  shell: string;
+  status: "running" | "exited" | "closed";
+  pid: number | null;
+  cols: number;
+  rows: number;
+  seq: number;
+  exitCode: number | null;
+}
+
+interface PtyChunk {
+  seq: number;
+  stream: "stdout" | "stderr" | "system";
+  data: string;
+  ts: number;
 }
 
 export interface TerminalViewProps {
@@ -19,93 +29,228 @@ const PRESET_COMMANDS = ["git status --short", "git log -n 5 --oneline", "bun --
 
 export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
   const [command, setCommand] = useState("");
-  const [entries, setEntries] = useState<TerminalEntry[]>([]);
-  const [running, setRunning] = useState(false);
+  const [session, setSession] = useState<PtySessionView | null>(null);
+  const [chunks, setChunks] = useState<PtyChunk[]>([]);
+  const [connecting, setConnecting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const runCommand = async (rawCmd: string) => {
-    const clean = rawCmd.trim();
-    if (!clean || running) return;
-    setRunning(true);
+  const sessionIdRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const lastSeqRef = useRef(0);
+
+  const closeActiveSession = useCallback(async () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    const sid = sessionIdRef.current;
+    sessionIdRef.current = null;
+    if (sid) {
+      await fetch(`/api/projects/${encodeURIComponent(projectId)}/terminal/sessions/${encodeURIComponent(sid)}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
+  }, [projectId]);
+
+  const startSession = useCallback(async () => {
+    await closeActiveSession();
+    setConnecting(true);
+    setErrorMsg(null);
+    setChunks([]);
+    lastSeqRef.current = 0;
+
     try {
-      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/terminal/exec`, {
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/terminal/sessions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ command: clean }),
+        body: JSON.stringify({ cols: 100, rows: 28 }),
       });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        exitCode?: number;
-        stdout?: string;
-        stderr?: string;
-        durationMs?: number;
-        error?: string;
-      };
-      setEntries((prev) => [
-        ...prev,
-        {
-          id: `term_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          command: clean,
-          ok: Boolean(data.ok),
-          exitCode: typeof data.exitCode === "number" ? data.exitCode : res.ok ? 0 : 1,
-          stdout: data.stdout ?? "",
-          stderr: data.stderr ?? data.error ?? "",
-          durationMs: data.durationMs ?? 1,
-        },
-      ]);
-      setCommand("");
+      const data = (await res.json()) as { ok?: boolean; session?: PtySessionView; error?: string };
+      if (!res.ok || !data.ok || !data.session) {
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+      const opened = data.session;
+      sessionIdRef.current = opened.id;
+      setSession(opened);
+
+      // Subscribe to live SSE output stream with sequence resume
+      const controller = new AbortController();
+      abortRef.current = controller;
+      void (async () => {
+        try {
+          const streamRes = await fetch(
+            `/api/projects/${encodeURIComponent(projectId)}/terminal/sessions/${encodeURIComponent(opened.id)}/stream?afterSeq=${lastSeqRef.current}`,
+            { signal: controller.signal },
+          );
+          if (!streamRes.ok || !streamRes.body) return;
+          const reader = streamRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const frames = buf.split("\n\n");
+            buf = frames.pop() ?? "";
+            for (const frame of frames) {
+              const dataLine = frame
+                .split("\n")
+                .find((l) => l.startsWith("data: "));
+              if (!dataLine) continue;
+              try {
+                const payload = JSON.parse(dataLine.slice(6)) as {
+                  kind?: string;
+                  session?: PtySessionView;
+                  chunk?: PtyChunk;
+                  chunks?: PtyChunk[];
+                };
+                if (payload.session) setSession(payload.session);
+                if (payload.kind === "snapshot" && Array.isArray(payload.chunks)) {
+                  const fresh = payload.chunks.filter((c) => c.seq > lastSeqRef.current);
+                  if (fresh.length > 0) {
+                    lastSeqRef.current = fresh[fresh.length - 1]!.seq;
+                    setChunks((prev) => [...prev, ...fresh].slice(-300));
+                  }
+                } else if (payload.kind === "chunk" && payload.chunk) {
+                  if (payload.chunk.seq > lastSeqRef.current) {
+                    lastSeqRef.current = payload.chunk.seq;
+                    setChunks((prev) => [...prev, payload.chunk!].slice(-300));
+                  }
+                }
+              } catch {
+                // ignore malformed SSE frame
+              }
+            }
+          }
+        } catch {
+          // aborted or stream closed
+        }
+      })();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      setRunning(false);
+      setConnecting(false);
+    }
+  }, [closeActiveSession, projectId]);
+
+  useEffect(() => {
+    void startSession();
+    return () => {
+      void closeActiveSession();
+    };
+  }, [startSession, closeActiveSession]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chunks.length]);
+
+  const sendLine = async (rawCmd: string) => {
+    const sid = sessionIdRef.current;
+    if (!sid || !rawCmd.trim()) return;
+    setErrorMsg(null);
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/terminal/sessions/${encodeURIComponent(sid)}/write`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ data: `${rawCmd}\n` }),
+        },
+      );
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `HTTP ${res.status}`);
+      }
+      setCommand("");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void runCommand(command);
+    void sendLine(command);
   };
 
+  const isRunning = session?.status === "running";
+
   return (
-    <div className="p12-view-root p12-terminal-root" data-testid="integrated-terminal-view">
+    <div className="p12-view-root p12-terminal-root" data-testid="integrated-terminal-view" data-terminal-owner="true">
       <div className="p12-toolbar">
         <div className="p12-tool-group">
           <Terminal size={13} strokeWidth={1.7} />
-          <strong>Scoped Project Terminal</strong>
+          <strong>Interactive Project Shell</strong>
+          {session && (
+            <span className={`mono-tag ${isRunning ? "ok" : "err"}`}>
+              {session.shell} · {session.status}
+              {session.pid ? ` · pid ${session.pid}` : ""}
+            </span>
+          )}
           {PRESET_COMMANDS.map((preset) => (
             <button
               key={preset}
               type="button"
               className="btn xs ghost"
-              disabled={running}
-              onClick={() => void runCommand(preset)}
+              disabled={!isRunning || connecting}
+              onClick={() => void sendLine(preset)}
             >
               {preset}
             </button>
           ))}
         </div>
-        <button type="button" className="btn xs ghost" onClick={() => setEntries([])} title="Clear terminal output">
-          <Trash2 size={11} strokeWidth={1.6} />
-          <span>Clear</span>
-        </button>
+        <div className="p12-tool-group">
+          <button
+            type="button"
+            className="btn xs ghost"
+            onClick={() => void startSession()}
+            title="Restart persistent shell session"
+          >
+            <RotateCcw size={11} strokeWidth={1.6} />
+            <span>Restart</span>
+          </button>
+          {isRunning && (
+            <button
+              type="button"
+              className="btn xs ghost"
+              onClick={() => {
+                void closeActiveSession().then(() =>
+                  setSession((prev) => (prev ? { ...prev, status: "closed" } : prev)),
+                );
+              }}
+              title="Terminate shell process tree"
+            >
+              <Square size={11} strokeWidth={1.6} />
+              <span>Kill</span>
+            </button>
+          )}
+          <button type="button" className="btn xs ghost" onClick={() => setChunks([])} title="Clear terminal output">
+            <Trash2 size={11} strokeWidth={1.6} />
+            <span>Clear</span>
+          </button>
+        </div>
       </div>
 
-      <div className="p12-terminal-scroll">
-        {entries.length === 0 ? (
+      {errorMsg && (
+        <div className="inline-error" role="alert" style={{ margin: "6px 12px 0" }}>
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      <div className="p12-terminal-scroll" ref={scrollRef}>
+        {chunks.length === 0 ? (
           <div className="p12-terminal-empty">
-            Commands execute strictly inside the active project repository with secret scrubbing and 15s timeout protection.
+            {connecting
+              ? "Starting persistent project-scoped shell..."
+              : "Persistent interactive shell scoped to the project repository (env scrubbed, secret-redacted output, stateful working directory)."}
           </div>
         ) : (
-          entries.map((entry) => (
-            <div key={entry.id} className="p12-terminal-entry" data-exit-code={entry.exitCode}>
-              <div className="p12-terminal-cmd-line">
-                <span className="p12-term-prompt">$</span>
-                <code>{entry.command}</code>
-                <span className={`mono-tag ${entry.ok ? "ok" : "err"}`}>
-                  exit {entry.exitCode} · {entry.durationMs}ms
-                </span>
-              </div>
-              {entry.stdout && <pre className="p12-terminal-out">{entry.stdout}</pre>}
-              {entry.stderr && <pre className="p12-terminal-err">{entry.stderr}</pre>}
-            </div>
-          ))
+          <pre className="p12-terminal-out" data-testid="pty-terminal-output">
+            {chunks.map((c) => (
+              <span key={c.seq} className={c.stream === "stderr" ? "p12-terminal-err" : undefined}>
+                {c.data}
+              </span>
+            ))}
+          </pre>
         )}
       </div>
 
@@ -116,13 +261,13 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
           className="p12-terminal-input"
           value={command}
           onChange={(e) => setCommand(e.target.value)}
-          placeholder="Run a scoped project command (e.g. git status --short)..."
+          placeholder={isRunning ? "Send interactive stdin line to persistent shell..." : "Session closed — click Restart"}
           aria-label="Scoped terminal command"
-          disabled={running}
+          disabled={!isRunning || connecting}
         />
-        <button type="submit" className="btn xs primary" disabled={running || !command.trim()}>
+        <button type="submit" className="btn xs primary" disabled={!isRunning || connecting || !command.trim()}>
           <Play size={11} strokeWidth={1.8} />
-          <span>{running ? "Running..." : "Run"}</span>
+          <span>Send</span>
         </button>
       </form>
     </div>

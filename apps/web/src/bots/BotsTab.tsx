@@ -42,6 +42,7 @@ import {
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 import { SelfModPanel } from "../phase3/Phase3Panels";
 import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
+import { inferBrowserTabKind, type BrowserTabKind } from "../browser/types";
 import { BotChatStream } from "./BotChatStream";
 import { DecisionLedgerPanel } from "./DecisionLedgerPanel";
 import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
@@ -82,7 +83,7 @@ export interface BotsTabProps {
   onOpenBotSpawnModal: () => void;
   onOpenBrowserItem: (
     projectId: string,
-    kind: "doc" | "image" | "model_3d" | "code" | "diff",
+    kind: BrowserTabKind,
     target: string,
     label?: string,
   ) => void;
@@ -282,7 +283,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     } else if (command === "/preview" || command === "/plan") {
       const doc = artifacts.find((a) => a.kind === "doc") ?? artifacts[0];
       if (doc) {
-        const kind = doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc";
+        const inferred = inferBrowserTabKind(doc.relativePath);
+        const kind: BrowserTabKind = inferred === "code" ? (doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc") : inferred;
         onOpenBrowserItem(activeProject.id, kind, doc.relativePath, doc.name);
       } else {
         onOpenBrowserItem(activeProject.id, "diff", "diff://HEAD", "Git Diff");
@@ -310,7 +312,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     if (!activeProject) return;
     const doc = artifacts.find((a) => a.kind === "doc") ?? artifacts[0];
     if (doc) {
-      const kind = doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc";
+      const inferred = inferBrowserTabKind(doc.relativePath);
+      const kind: BrowserTabKind = inferred === "code" ? (doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc") : inferred;
       onOpenBrowserItem(activeProject.id, kind, doc.relativePath, doc.name);
       return;
     }
@@ -610,7 +613,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             verifications={verifications}
             artifacts={artifacts}
             onOpenArtifactInBrowser={(art) => {
-              const kind = art.kind === "image" ? "image" : art.kind === "model_3d" ? "model_3d" : "doc";
+              const inferred = inferBrowserTabKind(art.relativePath);
+              const kind: BrowserTabKind = inferred === "code" ? (art.kind === "image" ? "image" : art.kind === "model_3d" ? "model_3d" : "doc") : inferred;
               onOpenBrowserItem(activeProject.id, kind, art.relativePath, art.name);
             }}
             onOpenDiffInBrowser={() => openDiff()}

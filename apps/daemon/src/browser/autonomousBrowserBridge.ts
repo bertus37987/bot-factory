@@ -167,6 +167,7 @@ export async function runAutonomousBrowserProbe(opts: {
 }): Promise<BrowserCdpProbeReport> {
   const start = Date.now();
   const safeUrl = validateLoopbackProbeUrl(opts.url);
+  const scrubbedUrl = opts.scrubber.scrub(safeUrl);
   const rawTimeout =
     typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : DEFAULT_PROBE_TIMEOUT_MS;
   const timeoutMs = Math.max(2_000, Math.min(MAX_PROBE_TIMEOUT_MS, Math.trunc(rawTimeout)));
@@ -183,7 +184,7 @@ export async function runAutonomousBrowserProbe(opts: {
     const passed = out.ok && consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0;
     return {
       ok: passed,
-      url: opts.scrubber.scrub(safeUrl),
+      url: scrubbedUrl,
       title: opts.scrubber.scrub(out.title).slice(0, 200),
       durationMs: Math.max(1, Date.now() - start),
       consoleErrors,
@@ -201,7 +202,7 @@ export async function runAutonomousBrowserProbe(opts: {
   if (!python) {
     return {
       ok: false,
-      url: safeUrl,
+      url: scrubbedUrl,
       title: "",
       durationMs: Math.max(1, Date.now() - start),
       consoleErrors: [],
@@ -239,7 +240,7 @@ export async function runAutonomousBrowserProbe(opts: {
     if (timedOut) {
       return {
         ok: false,
-        url: safeUrl,
+        url: scrubbedUrl,
         title: "",
         durationMs: Math.max(1, Date.now() - start),
         consoleErrors: [],
@@ -254,7 +255,7 @@ export async function runAutonomousBrowserProbe(opts: {
       const errText = opts.scrubber.scrub(stderr || stdout || `exit ${exitCode}`).trim().slice(0, 300);
       return {
         ok: false,
-        url: safeUrl,
+        url: scrubbedUrl,
         title: "",
         durationMs: Math.max(1, Date.now() - start),
         consoleErrors: [],
@@ -281,7 +282,7 @@ export async function runAutonomousBrowserProbe(opts: {
     const passed = Boolean(parsed.ok) && consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0;
     return {
       ok: passed,
-      url: opts.scrubber.scrub(safeUrl),
+      url: scrubbedUrl,
       title: opts.scrubber.scrub(String(parsed.title ?? "")).slice(0, 200),
       durationMs: Math.max(1, Date.now() - start),
       consoleErrors,

@@ -32,7 +32,8 @@ export class PersonaSelfReviewLoop {
     lesson: string;
     severity: SelfReviewSeverity;
   }): BotSelfReviewRecord {
-    const cleanLesson = this.scrubber.scrub(input.lesson.trim()).slice(0, 600);
+    const singleLine = input.lesson.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+    const cleanLesson = this.scrubber.scrub(singleLine).slice(0, 600);
     if (cleanLesson.length < 4) {
       throw new Error("self_review_lesson_too_short");
     }

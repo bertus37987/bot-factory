@@ -1062,6 +1062,8 @@ export class StateDatabase {
     this.ensureColumn("agents", "subagent_mode", "TEXT");
     this.ensureColumn("tasks", "depends_on_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("tasks", "auto_retry_count", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("tasks", "pm_approved_at", "INTEGER");
+    this.ensureColumn("tasks", "pm_approved_by", "TEXT");
 
     // Idempotent v3 column upgrades for pre-existing v1/v2 databases
     this.ensureColumn("messages", "sender_agent_id", "TEXT");
@@ -2086,9 +2088,19 @@ export class StateDatabase {
       retryCount: Number(r.retry_count),
       dependsOn: JSON.parse(String(r.depends_on_json || "[]")) as string[],
       autoRetryCount: Number(r.auto_retry_count ?? 0),
+      pmApprovedAt: r.pm_approved_at !== null && r.pm_approved_at !== undefined ? Number(r.pm_approved_at) : null,
+      pmApprovedBy: r.pm_approved_by ? String(r.pm_approved_by) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
+  }
+
+  public setTaskPmApproval(taskId: string, approvedBy: string, approvedAt = Date.now()): TaskRecord | null {
+    this.assertWritable();
+    this.db
+      .query("UPDATE tasks SET pm_approved_at = ?, pm_approved_by = ?, updated_at = ? WHERE id = ?")
+      .run(approvedAt, approvedBy, approvedAt, taskId);
+    return this.getTask(taskId);
   }
 
   // --- Annotations ---

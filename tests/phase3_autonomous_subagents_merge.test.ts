@@ -406,11 +406,11 @@ async function handleMessage(msg: any): Promise<void> {
           return;
         }
 
-        // Attempt 1: list 16 MCP tools, spawn readonly + code subagents, wait, check status, kill readonly, apply code patch
+        // Attempt 1: list 18 MCP tools, spawn readonly + code subagents, wait, check status, kill readonly, apply code patch
         const listRes = await mcpClient.request("tools/list", {});
         const toolCount = Array.isArray(listRes?.tools) ? listRes.tools.length : 0;
-        if (toolCount !== 16) {
-          throw new Error("expected_16_mcp_tools_got_" + toolCount);
+        if (toolCount !== 18) {
+          throw new Error("expected_18_mcp_tools_got_" + toolCount);
         }
 
         const roSpawn = await mcpClient.callTool("bf_subagent_spawn", {

@@ -9,6 +9,16 @@ export interface InlineArtifactVersion {
   subtitle: string;
   artifactPath: string;
   createdAt: number;
+  versionId?: string;
+}
+
+interface StoredArtifactVersion {
+  versionId: string;
+  seq: number;
+  relativePath: string;
+  bytes: number;
+  label: string;
+  createdAt: number;
 }
 
 export interface InlineArtifactCardProps {
@@ -31,11 +41,47 @@ export function InlineArtifactCard({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const visibilityCbRef = useRef(onVisibilityChange);
   visibilityCbRef.current = onVisibilityChange;
-  const [versionIdx, setVersionIdx] = useState(() => Math.max(0, versions.length - 1));
+  const [storedVersions, setStoredVersions] = useState<StoredArtifactVersion[]>([]);
+  const primaryPath = versions[versions.length - 1]?.artifactPath ?? "";
 
   useEffect(() => {
-    setVersionIdx((prev) => Math.max(0, Math.min(versions.length - 1, prev)));
-  }, [versions.length]);
+    if (!projectId || !primaryPath) return;
+    let cancelled = false;
+    fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/artifact/versions?path=${encodeURIComponent(primaryPath)}`,
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; versions?: StoredArtifactVersion[] } | null) => {
+        if (!cancelled && data?.ok && Array.isArray(data.versions)) {
+          setStoredVersions(data.versions);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, primaryPath, versions.length]);
+
+  const effectiveVersions: InlineArtifactVersion[] =
+    storedVersions.length > versions.length
+      ? storedVersions.map((sv) => ({
+          id: `${primaryPath}:${sv.versionId}`,
+          title: versions[versions.length - 1]?.title ?? primaryPath,
+          subtitle: `${sv.label} (${sv.versionId})`,
+          artifactPath: primaryPath,
+          createdAt: sv.createdAt,
+          versionId: sv.versionId,
+        }))
+      : versions.map((v, idx) => ({
+          ...v,
+          versionId: v.versionId ?? storedVersions[idx]?.versionId,
+        }));
+
+  const [versionIdx, setVersionIdx] = useState(() => Math.max(0, effectiveVersions.length - 1));
+
+  useEffect(() => {
+    setVersionIdx((prev) => Math.max(0, Math.min(effectiveVersions.length - 1, prev)));
+  }, [effectiveVersions.length]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -51,12 +97,13 @@ export function InlineArtifactCard({
     return () => observer.disconnect();
   }, []);
 
-  const step = stepArtifactVersion(versions, versionIdx, 0);
+  const step = stepArtifactVersion(effectiveVersions, versionIdx, 0);
   const active = step.current;
   if (!active) return null;
 
   const kind = inferBrowserTabKind(active.artifactPath);
-  const src = `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(active.artifactPath)}`;
+  const versionQuery = active.versionId ? `&version=${encodeURIComponent(active.versionId)}` : "";
+  const src = `/api/projects/${encodeURIComponent(projectId)}/artifact?path=${encodeURIComponent(active.artifactPath)}${versionQuery}`;
   const isLive = lifecycleState === "live";
 
   return (
@@ -89,7 +136,7 @@ export function InlineArtifactCard({
                 className="btn xs ghost"
                 disabled={!step.hasNext}
                 aria-label="Next version"
-                onClick={() => setVersionIdx((idx) => Math.min(versions.length - 1, idx + 1))}
+                onClick={() => setVersionIdx((idx) => Math.min(effectiveVersions.length - 1, idx + 1))}
               >
                 <ChevronRight size={12} strokeWidth={1.6} />
               </button>

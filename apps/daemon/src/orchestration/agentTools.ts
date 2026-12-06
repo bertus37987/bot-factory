@@ -576,6 +576,20 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
     },
   },
   {
+    name: "bf_approve_merge",
+    description:
+      "Record explicit PM merge approval for a verified task. Required when project merge authority mode is 'pm'.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Project ID containing the task." },
+        taskId: { type: "string", description: "ID of the task to approve for merge." },
+        note: { type: "string", description: "Short rationale for approval." },
+      },
+      required: ["projectId", "taskId"],
+    },
+  },
+  {
     name: "bf_decision_list",
     description: "List locked (and optionally superseded) canonical user decisions for a project.",
     parametersJsonSchema: {
@@ -590,6 +604,19 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
 ];
 
 export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
+  {
+    name: "bf_approve_merge",
+    description:
+      "Record explicit PM merge approval for a verified task. Required when project merge authority mode is 'pm'.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "ID of the task to approve for merge." },
+        note: { type: "string", description: "Short rationale for approval." },
+      },
+      required: ["taskId"],
+    },
+  },
   {
     name: "bf_decision_list",
     description: "Inspect all locked user decisions (binding canon from .botfactory/decisions.json & Plan.md) for this project.",
@@ -1474,6 +1501,19 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           createdBy: ctx.metaAgentId,
         });
       }
+      case "bf_approve_merge": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
+        if (!projectId || !taskId) throw new Error("invalid_approve_merge_args");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "task.pm_approve_merge",
+          projectId,
+          taskId,
+          approvedBy: ctx.metaAgentId,
+          note: typeof args.note === "string" ? args.note.trim().slice(0, 400) : undefined,
+        });
+      }
       case "bf_decision_list": {
         const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
         if (!projectId) throw new Error("projectId_required");
@@ -1496,6 +1536,18 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
 
   return async ({ name, args }) => {
     switch (name) {
+      case "bf_approve_merge": {
+        const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
+        if (!taskId) throw new Error("invalid_approve_merge_task_id");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "task.pm_approve_merge",
+          projectId: project.id,
+          taskId,
+          approvedBy: pmAgent.name || pmAgent.id,
+          note: typeof args.note === "string" ? args.note.trim().slice(0, 400) : undefined,
+        });
+      }
       case "bf_decision_list": {
         return ctx.executeCommand({
           commandId: newId("cmd"),

@@ -65,6 +65,7 @@ import {
   writeTaskHandoff,
 } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
+import type { AgentDesktopAdapter } from "../desktop/agentDesktopAdapter";
 import { PersonaSelfReviewLoop } from "../memory/selfReviewLoop";
 import { runCodeModeEval } from "../mcp/codeModeSandbox";
 import { probeMachineProfile } from "../system/machineProfile";
@@ -199,8 +200,12 @@ export class OrchestrationEngine {
         }));
       },
       tryAutonomousMerge: (projectId, taskId, report) => {
+        const freshTask = this.db.getTask(taskId);
+        if (!freshTask || freshTask.status === "merged") return;
         const policy = this.getProjectMergePolicy(projectId);
-        const decision = evaluateMergeAuthority(policy, report, { pmApproved: true });
+        const decision = evaluateMergeAuthority(policy, report, {
+          pmApproved: Boolean(freshTask.pmApprovedAt),
+        });
         if (!decision.authorized) return;
         try {
           this.handleTaskMerge({
@@ -213,7 +218,7 @@ export class OrchestrationEngine {
           });
           this.db.addInboxNotice(
             "info",
-            `Autonomously merged verified task ${taskId} under '${policy.mode}' authority (${decision.reason}).`,
+            `Queued autonomous merge for verified task ${taskId} under '${policy.mode}' authority (${decision.reason}).`,
             { projectId },
           );
           this.core.emitDirectEvent(`project:${projectId}:board`, "task.auto_merged", {
@@ -256,6 +261,12 @@ export class OrchestrationEngine {
     });
     this.ensureMetaOrchestrator();
     this.registerOutboxHandlers();
+  }
+
+  private desktopAdapter: AgentDesktopAdapter | null = null;
+
+  public setDesktopAdapter(adapter: AgentDesktopAdapter): void {
+    this.desktopAdapter = adapter;
   }
 
   public getAutonomyLoop(): AutonomyLoop {
@@ -1099,6 +1110,8 @@ export class OrchestrationEngine {
         return this.handleTeamTemplateInstantiate(cmd);
       case "team_template.delete":
         return this.handleTeamTemplateDelete(cmd);
+      case "task.pm_approve_merge":
+        return this.handleTaskPmApproveMerge(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -2612,7 +2625,12 @@ export class OrchestrationEngine {
     this.tracer.recordSpan({
       projectId: body.projectId || null,
       agentId: body.agentId || null,
-      boundary: toolName === "bf_codemode_eval" ? "codemode" : "mcp",
+      boundary:
+        toolName === "bf_codemode_eval"
+          ? "codemode"
+          : toolName === "bf_desktop_snapshot" || toolName === "bf_desktop_action"
+            ? "desktop"
+            : "mcp",
       action: toolName,
       status: hasErr ? "error" : "ok",
       durationMs: Date.now() - start,
@@ -2887,6 +2905,28 @@ export class OrchestrationEngine {
                 scoped: body.scoped,
               }),
           });
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
+      case "bf_desktop_snapshot": {
+        if (!this.desktopAdapter) {
+          return { error: "desktop_computer_use_consent_required" };
+        }
+        const targetApp = typeof args.targetApp === "string" && args.targetApp.trim() ? args.targetApp.trim() : undefined;
+        try {
+          const snapshot = await this.desktopAdapter.captureSnapshot(targetApp);
+          return { ok: true, snapshot };
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
+      case "bf_desktop_action": {
+        if (!this.desktopAdapter) {
+          return { error: "desktop_computer_use_consent_required" };
+        }
+        try {
+          return await this.desktopAdapter.executeAction(args);
         } catch (err) {
           return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
         }
@@ -4344,6 +4384,19 @@ export class OrchestrationEngine {
       }
     }
 
+    // If user chose the "design_sprint" option from an /idea choice card, launch Round 1 of the 5-round Design System Sprint.
+    if (!existing.sprintId && uniqueSelected.includes("design_sprint") && !nextSprintCard) {
+      const sprintStart = this.handleDesignSprintStart({
+        commandId: `${cmd.commandId}_sprint`,
+        type: "design_sprint.start",
+        projectId: existing.projectId ?? undefined,
+        title: `Design Sprint: ${existing.title.replace(/^Lock Direction:\s*/i, "").slice(0, 120)}`,
+      }) as { card?: ChoiceCardRecord };
+      if (sprintStart?.card) {
+        resObj.nextCard = sprintStart.card;
+      }
+    }
+
     // If this was the final sprint round, compile all 5 rounds into repo-native design tokens
     if (
       existing.sprintId &&
@@ -4451,9 +4504,43 @@ export class OrchestrationEngine {
       createdAt: now + 1,
     };
 
+    const ideaChoiceCard: ChoiceCardRecord = {
+      id: newId("choice"),
+      projectId: project?.id ?? null,
+      agentId: meta.id,
+      title: `Lock Direction: ${brainstorm.title.slice(0, 130)}`,
+      prompt: `Choose how to lock the /idea specialist panel recommendations into your Decision Ledger${project ? " and Plan.md" : ""}.`,
+      category: "architecture",
+      multiSelect: false,
+      sprintId: null,
+      sprintStep: null,
+      sprintStepIndex: null,
+      sprintTotalSteps: null,
+      options: [
+        ...brainstorm.specialists.slice(0, 3).map((spec, idx) => ({
+          id: `spec_${idx + 1}`,
+          kind: "text" as const,
+          label: `${spec.handle}: ${spec.roleTitle}`.slice(0, 96),
+          description: (spec.keyRecommendations[0] ?? spec.focus).slice(0, 260),
+          recommended: idx === 0,
+        })),
+        {
+          id: "design_sprint",
+          kind: "text" as const,
+          label: "Launch 5-Round Guided Design System Sprint",
+          description: "Step through Layout, Typography, Surfaces, Buttons & Data Density choice cards and compile design tokens.",
+        },
+      ],
+      status: "open",
+      response: null,
+      createdAt: now + 3,
+      answeredAt: null,
+    };
+
     const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
       { topic: "chat:meta", eventType: "chat.message", payload: userMsg },
       { topic: "chat:meta", eventType: "chat.message", payload: assistantMsg },
+      { topic: "chat:meta", eventType: "choice_card.created", payload: ideaChoiceCard },
     ];
     if (project && brainstorm.savedDraftPath) {
       events.push({
@@ -4470,12 +4557,13 @@ export class OrchestrationEngine {
       });
     }
 
-    const resObj = { brainstorm };
+    const resObj = { brainstorm, choiceCard: ideaChoiceCard };
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
       result: resObj,
       applyProjections: () => {
         this.db.appendMessage(userMsg);
         this.db.appendMessage(assistantMsg);
+        this.db.upsertChoiceCard(ideaChoiceCard);
       },
       events,
       effects: [],
@@ -5448,18 +5536,27 @@ export class OrchestrationEngine {
     if (!agent) throw new Error(`agent_not_found:${cmd.agentId}`);
     if (agent.projectId !== project.id) throw new Error("agent_project_mismatch");
 
-    const record = this.selfReviewLoop.recordLesson({
-      projectId: project.id,
-      agentId: agent.id,
-      personaRole: agent.name,
-      category: cmd.category,
-      lesson: cmd.lesson,
-      severity: cmd.severity,
-    });
+    const resObj: { review: BotSelfReviewRecord | null } = { review: null };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "bot.self_review.recorded",
+      payload: null as unknown,
+    };
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-      result: { review: record },
-      applyProjections: () => {},
-      events: [{ topic: `project:${project.id}:board`, eventType: "bot.self_review.recorded", payload: record }],
+      result: resObj,
+      applyProjections: () => {
+        const record = this.selfReviewLoop.recordLesson({
+          projectId: project.id,
+          agentId: agent.id,
+          personaRole: agent.name,
+          category: cmd.category,
+          lesson: cmd.lesson,
+          severity: cmd.severity,
+        });
+        resObj.review = record;
+        boardEvt.payload = record;
+      },
+      events: [boardEvt],
       effects: [],
     }));
   }
@@ -5467,12 +5564,93 @@ export class OrchestrationEngine {
   private handleBotSelfReviewPrune(cmd: Extract<RpcCommand, { type: "bot.self_review.prune" }>) {
     const existing = this.db.getBotSelfReview(cmd.reviewId);
     if (!existing) throw new Error(`self_review_not_found:${cmd.reviewId}`);
-    const pruned = this.selfReviewLoop.pruneLesson(cmd.reviewId, cmd.prunedBy, cmd.reason);
+
+    const resObj: { review: BotSelfReviewRecord | null } = { review: null };
+    const boardEvt = {
+      topic: `project:${existing.projectId}:board` as SubscriptionTopic,
+      eventType: "bot.self_review.pruned",
+      payload: null as unknown,
+    };
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-      result: { review: pruned },
-      applyProjections: () => {},
-      events: [{ topic: `project:${pruned.projectId}:board`, eventType: "bot.self_review.pruned", payload: pruned }],
+      result: resObj,
+      applyProjections: () => {
+        const pruned = this.selfReviewLoop.pruneLesson(cmd.reviewId, cmd.prunedBy, cmd.reason);
+        resObj.review = pruned;
+        boardEvt.payload = pruned;
+      },
+      events: [boardEvt],
       effects: [],
     }));
+  }
+
+  private handleTaskPmApproveMerge(cmd: Extract<RpcCommand, { type: "task.pm_approve_merge" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+    const task = this.db.getTask(cmd.taskId);
+    if (!task) throw new Error(`task_not_found:${cmd.taskId}`);
+    if (task.projectId !== project.id) throw new Error("task_project_mismatch");
+    if (task.status === "merged") {
+      return { task, alreadyMerged: true, autoMergeTriggered: false };
+    }
+
+    const cleanApprover = this.scrubber.scrub(cmd.approvedBy.trim() || "pm").slice(0, 80);
+    const cleanNote = cmd.note ? this.scrubber.scrub(cmd.note.trim()).slice(0, 400) : null;
+    const now = Date.now();
+    const resObj: { task: TaskRecord; autoMergeTriggered: boolean } = {
+      task,
+      autoMergeTriggered: false,
+    };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+
+    this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        const updated = this.db.setTaskPmApproval(task.id, cleanApprover, now);
+        if (!updated) throw new Error(`task_not_found:${task.id}`);
+        resObj.task = updated;
+        this.db.addInboxNotice(
+          "info",
+          `PM '${cleanApprover}' approved merge for task '${task.title}'${cleanNote ? `: ${cleanNote}` : ""}`,
+          { projectId: project.id },
+        );
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [boardEvt, statusEvt],
+      effects: [],
+    }));
+
+    // If the task is already verified and project merge policy is 'pm' with auto-merge enabled, queue merge now.
+    const latestReport = this.db.listVerifications({ targetKind: "task", targetId: task.id })[0] ?? null;
+    const policy = this.getProjectMergePolicy(project.id);
+    if (resObj.task.status === "verified" && latestReport) {
+      const auth = evaluateMergeAuthority(policy, latestReport, { pmApproved: true });
+      if (auth.authorized) {
+        try {
+          this.handleTaskMerge({
+            commandId: newId("cmd"),
+            type: "task.merge",
+            projectId: project.id,
+            taskId: task.id,
+            strategy: "squash",
+            commitMessage: `auto-merge(${policy.mode}): PM-approved verified task ${task.id}`,
+          });
+          resObj.autoMergeTriggered = true;
+        } catch {
+          // Leave task verified for manual merge if worktree cannot merge cleanly
+        }
+      }
+    }
+
+    return resObj;
   }
 }

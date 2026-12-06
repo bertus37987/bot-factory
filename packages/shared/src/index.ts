@@ -363,6 +363,8 @@ export interface TaskRecord {
   retryCount: number;
   dependsOn?: string[];
   autoRetryCount?: number;
+  pmApprovedAt?: number | null;
+  pmApprovedBy?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -1162,6 +1164,14 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     templateId: z.string().min(1),
     projectId: z.string().min(1),
     namePrefix: z.string().max(32).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("task.pm_approve_merge"),
+    projectId: z.string().min(1),
+    taskId: z.string().min(1),
+    approvedBy: z.string().min(1).max(80).default("pm"),
+    note: z.string().max(400).optional(),
   }),
   z.object({
     commandId: z.string(),

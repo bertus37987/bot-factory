@@ -45,6 +45,7 @@ import { ResizeSplitter } from "./components/ResizeSplitter";
 import { BotSpawnModal } from "./studio/BotSpawnModal";
 import { EscalationInbox } from "./studio/EscalationInbox";
 import { MemoryL1Studio } from "./studio/MemoryL1Studio";
+import { OnboardingWizardModal } from "./studio/OnboardingWizardModal";
 import { ProjectModal } from "./studio/ProjectModal";
 import { SettingsView } from "./studio/SettingsView";
 
@@ -175,6 +176,9 @@ export function App() {
   const [botSpawnModalOpen, setBotSpawnModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [memoryStudioOpen, setMemoryStudioOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [firstRunAvailable, setFirstRunAvailable] = useState(false);
+  const onboardingCheckedRef = useRef(false);
 
   const [expandedSubagentParents, setExpandedSubagentParents] = useState<Record<string, boolean>>({});
   const [highlightedDecisionId, setHighlightedDecisionId] = useState<string | null>(null);
@@ -192,6 +196,28 @@ export function App() {
   const browserTabsRef = useRef<BrowserTab[]>([]);
   browserTabsRef.current = browserTabs;
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    if (!bf.hydrated || onboardingCheckedRef.current) return;
+    onboardingCheckedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("onboarding") === "1") {
+      setOnboardingOpen(true);
+      return;
+    }
+    try {
+      if (window.localStorage.getItem("bf.onboarding.completed") === "1") return;
+    } catch {
+      // ignore storage errors
+    }
+    if (bf.projects.length > 0) return;
+    fetch("/api/system/profile")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { firstRun?: boolean } | null) => {
+        if (data?.firstRun) setFirstRunAvailable(true);
+      })
+      .catch(() => {});
+  }, [bf.hydrated, bf.projects.length]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -1459,6 +1485,18 @@ export function App() {
             </div>
 
             <div className="center-header-right">
+              {firstRunAvailable && (
+                <button
+                  type="button"
+                  data-testid="first-run-setup-btn"
+                  className="btn xs accent"
+                  onClick={() => setOnboardingOpen(true)}
+                  title="Open Guided First-Run Setup Wizard"
+                >
+                  <span>Setup Wizard</span>
+                </button>
+              )}
+
               {bf.pendingPermissions.length > 0 && (
                 <button
                   type="button"
@@ -1849,6 +1887,33 @@ export function App() {
           setFocusedChatPane("bots");
           pushToast(`Spawned ${res.agent.name}`, "success");
         }}
+      />
+
+      <OnboardingWizardModal
+        open={onboardingOpen}
+        onClose={() => {
+          setOnboardingOpen(false);
+          setFirstRunAvailable(false);
+        }}
+        onApplyRecommendedConcurrency={async () => {
+          await bf.sendCommand({ type: "system.profile.apply_recommended" });
+          pushToast("Applied hardware-recommended concurrency limits", "success");
+        }}
+        onSelectDefaultMergeMode={async (mode) => {
+          const targetProject = activeProject ?? bf.projects[0];
+          if (targetProject) {
+            await bf.sendCommand({
+              type: "project.set_merge_authority",
+              projectId: targetProject.id,
+              mode,
+              autoMergeOnPass: mode !== "manual",
+              requireCleanChecks: true,
+              updatedBy: "setup",
+            });
+          }
+          pushToast(`Merge authority set to '${mode}'`, "success");
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <SettingsView
