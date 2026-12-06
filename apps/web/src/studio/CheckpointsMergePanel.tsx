@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { RpcCommandInput } from "../client/useBotFactory";
 import { BotAvatar, resolveBotRole } from "../components/BotAvatars";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
@@ -71,12 +71,15 @@ export function CheckpointsMergePanel({
     setStatusBanner(null);
   }, [project?.id]);
 
+  const onNotifyErrorRef = useRef(onNotifyError);
+  onNotifyErrorRef.current = onNotifyError;
+
   useEffect(() => {
     if (!project) return;
     void onRefreshCheckpoints(project.id, selectedAgentId || undefined).catch((err) => {
-      onNotifyError(err instanceof Error ? err.message : String(err));
+      onNotifyErrorRef.current(err instanceof Error ? err.message : String(err));
     });
-  }, [project?.id, selectedAgentId, onRefreshCheckpoints, onNotifyError]);
+  }, [project?.id, selectedAgentId, onRefreshCheckpoints]);
 
   const agentMap = useMemo(() => {
     const map = new Map<string, AgentRecord>();

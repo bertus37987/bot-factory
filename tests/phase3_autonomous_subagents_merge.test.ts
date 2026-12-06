@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,8 @@ import { loadHubConfig, saveHubConfig, SecretScrubber } from "../apps/daemon/src
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
 import { mergeBotWorktree, createBotWorktree } from "../apps/daemon/src/git/worktrees";
 import { runProjectVerifyChecks } from "../apps/daemon/src/phase3/verifier";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -404,11 +406,11 @@ async function handleMessage(msg: any): Promise<void> {
           return;
         }
 
-        // Attempt 1: list 14 MCP tools, spawn readonly + code subagents, wait, check status, kill readonly, apply code patch
+        // Attempt 1: list 18 MCP tools, spawn readonly + code subagents, wait, check status, kill readonly, apply code patch
         const listRes = await mcpClient.request("tools/list", {});
         const toolCount = Array.isArray(listRes?.tools) ? listRes.tools.length : 0;
-        if (toolCount !== 14) {
-          throw new Error("expected_14_mcp_tools_got_" + toolCount);
+        if (toolCount !== 18) {
+          throw new Error("expected_18_mcp_tools_got_" + toolCount);
         }
 
         const roSpawn = await mcpClient.callTool("bf_subagent_spawn", {

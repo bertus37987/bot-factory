@@ -3,6 +3,7 @@ import { MemoryKindSchema, newId, type HubConfig } from "@bot-factory/shared";
 import { loadHubConfig, SecretScrubber, type LoadedRuntimeConfig } from "./config";
 import { CommandCore } from "./core/commandCore";
 import { StateDatabase } from "./db/database";
+import { AgentDesktopAdapter } from "./desktop/agentDesktopAdapter";
 import {
   defaultHeuristicDreamExtractor,
   LocalSuperHermesMemory,
@@ -230,10 +231,11 @@ export function startBotFactoryDaemon(overrides?: {
   rootDir?: string;
   dbPath?: string;
   port?: number;
+  desktopAdapter?: AgentDesktopAdapter;
 }): BotFactoryApp {
   const runtimeCfg = loadHubConfig(overrides);
   const scrubber = new SecretScrubber(runtimeCfg.secrets);
-  const db = new StateDatabase(runtimeCfg.dbPath);
+  const db = new StateDatabase(runtimeCfg.dbPath, { backupsDir: runtimeCfg.backupsDir });
   const recovery = db.recoverAfterRestart();
 
   const core = new CommandCore(db);
@@ -262,7 +264,9 @@ export function startBotFactoryDaemon(overrides?: {
     scrubber,
     cliStreamRuntime,
   );
-  const server = new DaemonServer(runtimeCfg, db, core, engine, memory, scrubber);
+  const desktopAdapter = overrides?.desktopAdapter ?? new AgentDesktopAdapter({ scrubber });
+  engine.setDesktopAdapter(desktopAdapter);
+  const server = new DaemonServer(runtimeCfg, db, core, engine, memory, scrubber, desktopAdapter);
 
   const { port, url } = server.start();
   engine.setBoundPort(port);

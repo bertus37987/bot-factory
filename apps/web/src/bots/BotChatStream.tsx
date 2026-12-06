@@ -532,7 +532,7 @@ export function BotChatStream({
   };
 
   return (
-    <div className="bcs-root">
+    <div className="bcs-root" role="log" aria-live="polite" aria-relevant="additions text">
       {feed.length === 0 && streamingEntries.length === 0 && (
         <div className="bcs-empty">
           <BotThinkingOrb

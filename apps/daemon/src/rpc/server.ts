@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import {
+  newId,
   RpcCommandSchema,
+  type DecisionRecord,
   type ProjectRecord,
   type SubscriptionTopic,
   type WsClientMessage,
@@ -16,12 +18,37 @@ import {
   writeSecretToEnvFile,
   type LoadedRuntimeConfig,
 } from "../config";
+import {
+  listArtifactVersions,
+  readArtifactVersionBytes,
+  recordArtifactVersion,
+} from "../artifacts/artifactVersions";
+import {
+  detectBrowserRuntime,
+  runAutonomousBrowserProbe,
+  toVerificationChecks,
+} from "../browser/autonomousBrowserBridge";
+import {
+  detectBrowserUseRuntime,
+  runBrowserUseLoopbackInspect,
+} from "../browser/browserUseAdapter";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
+import { AgentDesktopAdapter } from "../desktop/agentDesktopAdapter";
 import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "../git/worktrees";
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
+import { BrowserSessionPlane } from "../browser/sessionPlane";
+import {
+  buildVariantMixDecisionSummary,
+  type VariantMixSelection,
+  type VariantPinNote,
+} from "../browser/variantRouter";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { globalProviderQuotaStore } from "../runtimes/quotaTelemetry";
+import { probeMachineProfile } from "../system/machineProfile";
+import { PtySessionManager } from "../terminal/ptySessionManager";
+import { runScopedTerminalCommand } from "../terminal/scopedTerminal";
 
 interface WsClientData {
   id: string;
@@ -40,6 +67,10 @@ const CONTENT_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
 };
@@ -55,7 +86,10 @@ const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 function writeArtifactAtomically(targetPath: string, data: Buffer): void {
   mkdirSync(dirname(targetPath), { recursive: true });
-  const tmp = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = join(
+    dirname(targetPath),
+    `.${basename(targetPath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+  );
   const sab = new Int32Array(new SharedArrayBuffer(4));
   try {
     writeFileSync(tmp, data);
@@ -131,20 +165,36 @@ export function verifySessionCookie(cookieValue: string, sessionToken: string): 
 }
 
 export function resolveSafeProjectFile(projectRoot: string, relPath: string): string {
-  if (!relPath || isAbsolute(relPath) || relPath.startsWith("\\\\") || relPath.startsWith("//") || relPath.includes("\0")) {
+  if (
+    !relPath ||
+    isAbsolute(relPath) ||
+    relPath.startsWith("\\\\") ||
+    relPath.startsWith("//") ||
+    /^[a-zA-Z]:/.test(relPath) ||
+    relPath.includes("\0")
+  ) {
     throw new Error("path_traversal_blocked");
   }
-  // isPathStrictlyWithinRoot enforces both lexical containment and realpathSync symlink/reparse-point containment
-  const check = isPathStrictlyWithinRoot(projectRoot, relPath);
-  if (!check.ok) {
+  const normalizedInput = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  // First enforce strict containment within projectRoot so traversal escapes throw path_traversal_blocked
+  const rootCheck = isPathStrictlyWithinRoot(projectRoot, normalizedInput);
+  if (!rootCheck.ok) {
     throw new Error("path_traversal_blocked");
   }
-  const normalizedRel = relative(resolve(projectRoot), check.absTarget).replace(/\\/g, "/");
-  const topDir = normalizedRel.split("/")[0] ?? "";
-  if (!ALLOWED_ARTIFACT_TOP_DIRS.has(topDir)) {
+  const normalizedRel = relative(resolve(projectRoot), rootCheck.absTarget).replace(/\\/g, "/");
+  const parts = normalizedRel.split("/").filter(Boolean);
+  const topDir = parts[0] ?? "";
+  if (!ALLOWED_ARTIFACT_TOP_DIRS.has(topDir) || parts.length < 2) {
     throw new Error("artifact_scope_restricted");
   }
-  return check.absTarget;
+  // Then strictly contain symlinks/NTFS junctions inside the specific allowed topDir (plans/artifacts/handoffs)
+  const topRoot = join(resolve(projectRoot), topDir);
+  const subRel = parts.slice(1).join("/");
+  const topCheck = isPathStrictlyWithinRoot(topRoot, subRel);
+  if (!topCheck.ok) {
+    throw new Error("path_traversal_blocked");
+  }
+  return topCheck.absTarget;
 }
 
 function isAllowedLocalOrigin(req: Request, boundPort: number): boolean {
@@ -171,6 +221,10 @@ export class DaemonServer {
   private unsubscribeCore: (() => void) | null = null;
   private readonly webDistDir: string;
   private readonly scrubber: SecretScrubber;
+  private readonly sessionPlane: BrowserSessionPlane;
+  private readonly desktopAdapter: AgentDesktopAdapter;
+  private readonly ptyManager: PtySessionManager;
+  private readonly profileExistedOnBoot: boolean;
 
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
@@ -179,9 +233,17 @@ export class DaemonServer {
     private readonly engine: OrchestrationEngine,
     private readonly memory?: LocalSuperHermesMemory,
     sharedScrubber?: SecretScrubber,
+    desktopAdapter?: AgentDesktopAdapter,
   ) {
     this.webDistDir = resolve(import.meta.dir, "../../../web/dist");
     this.scrubber = sharedScrubber ?? new SecretScrubber(runtimeCfg.secrets);
+    this.sessionPlane = new BrowserSessionPlane(this.scrubber);
+    this.desktopAdapter = desktopAdapter ?? new AgentDesktopAdapter({ scrubber: this.scrubber });
+    if (!desktopAdapter) {
+      this.engine.setDesktopAdapter(this.desktopAdapter);
+    }
+    this.ptyManager = new PtySessionManager(this.scrubber);
+    this.profileExistedOnBoot = existsSync(join(runtimeCfg.rootDir, "system", "profile.json"));
   }
 
   private isAuthenticated(req: Request): boolean {
@@ -389,6 +451,566 @@ export class DaemonServer {
           return Response.json({ config: this.runtimeCfg.config });
         }
 
+        if (url.pathname === "/api/system/profile" && req.method === "GET") {
+          const forceRefresh = url.searchParams.get("refresh") === "1";
+          const profile = probeMachineProfile({
+            rootDir: this.runtimeCfg.rootDir,
+            config: this.runtimeCfg.config,
+            forceRefresh,
+          });
+          return Response.json({ profile, firstRun: !this.profileExistedOnBoot });
+        }
+
+        if (url.pathname === "/api/system/quotas" && req.method === "GET") {
+          const quotas = globalProviderQuotaStore.listSnapshots(Object.keys(this.runtimeCfg.config.providers));
+          return Response.json({ quotas });
+        }
+
+        // --- Phase P12: Surveillance Grid Sessions ---
+        if (url.pathname === "/api/browser/sessions" && req.method === "GET") {
+          return Response.json({ sessions: this.sessionPlane.listSessions() });
+        }
+        if (url.pathname === "/api/browser/sessions" && req.method === "POST") {
+          try {
+            const body = (await req.json()) as {
+              projectId?: unknown;
+              label?: unknown;
+              url?: unknown;
+              fps?: unknown;
+            };
+            const session = this.sessionPlane.createSession({
+              projectId: typeof body.projectId === "string" ? body.projectId : null,
+              label: typeof body.label === "string" ? body.label : "Preview Tile",
+              url: typeof body.url === "string" ? body.url : "",
+              fps: typeof body.fps === "number" ? body.fps : 1,
+            });
+            return Response.json({ ok: true, session });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+        const survActionMatch = /^\/api\/browser\/sessions\/([^/]+)(?:\/(focus|probe))?$/.exec(url.pathname);
+        if (survActionMatch) {
+          const sid = safeDecodeParam(survActionMatch[1] ?? "");
+          if (!sid) {
+            return Response.json({ ok: false, error: "invalid_session_id" }, { status: 400 });
+          }
+          const action = survActionMatch[2];
+          try {
+            if (!action && req.method === "DELETE") {
+              return Response.json({ ok: true, deleted: this.sessionPlane.deleteSession(sid) });
+            }
+            if (action === "focus" && req.method === "POST") {
+              const session = this.sessionPlane.focusSession(sid);
+              return Response.json({ ok: true, session });
+            }
+            if (action === "probe" && req.method === "POST") {
+              const session = await this.sessionPlane.probeFrame(sid);
+              return Response.json({ ok: true, session });
+            }
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        // --- Phase P12: Multi-Tab Variant Mix & Lock -> Decision Ledger ---
+        const variantLockMatch = /^\/api\/projects\/([^/]+)\/variants\/lock$/.exec(url.pathname);
+        if (variantLockMatch && req.method === "POST") {
+          const projectId = decodeURIComponent(variantLockMatch[1] ?? "");
+          const project = this.db.getProject(projectId);
+          if (!project) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          try {
+            const body = (await req.json()) as {
+              title?: unknown;
+              winningVariant?: unknown;
+              mixSelections?: unknown;
+              pins?: unknown;
+              summaryNote?: unknown;
+            };
+            const mixSelections = Array.isArray(body.mixSelections) ? (body.mixSelections as VariantMixSelection[]) : [];
+            const pins = Array.isArray(body.pins) ? (body.pins as VariantPinNote[]) : [];
+            const title =
+              typeof body.title === "string" && body.title.trim() ? body.title.trim() : "UI Variant Mix & Lock";
+            const summary = buildVariantMixDecisionSummary({
+              winningVariant: typeof body.winningVariant === "number" ? body.winningVariant : null,
+              mixSelections,
+              pins,
+              summaryNote: typeof body.summaryNote === "string" ? body.summaryNote : undefined,
+            });
+            const locked = this.engine.executeCommand({
+              commandId: newId("cmd"),
+              type: "decision.lock",
+              projectId: project.id,
+              title,
+              summary,
+              category: "design",
+              tags: ["variant-picker"],
+              sourceKind: "variant_picker",
+              createdBy: "user",
+            }) as { decision: DecisionRecord; ledgerPath: string; planPath: string };
+            return Response.json({
+              ok: true,
+              decisionId: locked.decision.id,
+              ledgerPath: locked.ledgerPath,
+              planPath: locked.planPath,
+              decision: locked.decision,
+            });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        // --- Persistent Interactive PTY Terminal Sessions ---
+        const ptyListMatch = /^\/api\/projects\/([^/]+)\/terminal\/sessions$/.exec(url.pathname);
+        if (ptyListMatch) {
+          const projectId = safeDecodeParam(ptyListMatch[1]!);
+          if (projectId === null) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          const project = this.db.getProject(projectId);
+          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          if (req.method === "GET") {
+            return Response.json({ ok: true, sessions: this.ptyManager.listSessions(project.id) });
+          }
+          if (req.method === "POST") {
+            try {
+              const raw = await req.json().catch(() => ({}));
+              const body = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as {
+                cwdRel?: unknown;
+                cols?: unknown;
+                rows?: unknown;
+              };
+              const session = this.ptyManager.openSession({
+                projectId: project.id,
+                repoPath: project.repoPath,
+                cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
+                cols: typeof body.cols === "number" ? body.cols : undefined,
+                rows: typeof body.rows === "number" ? body.rows : undefined,
+              });
+              this.engine.recordBoundaryTrace({
+                projectId: project.id,
+                agentId: null,
+                boundary: "cli",
+                action: "pty.open",
+                status: "ok",
+                durationMs: 1,
+                detail: { sessionId: session.id, shell: session.shell },
+              });
+              return Response.json({ ok: true, session });
+            } catch (err) {
+              return Response.json(
+                { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+                { status: 400 },
+              );
+            }
+          }
+        }
+
+        const ptyItemMatch =
+          /^\/api\/projects\/([^/]+)\/terminal\/sessions\/([^/]+)(?:\/(write|resize|output|stream))?$/.exec(
+            url.pathname,
+          );
+        if (ptyItemMatch) {
+          const projectId = safeDecodeParam(ptyItemMatch[1]!);
+          const sid = safeDecodeParam(ptyItemMatch[2]!);
+          const action = ptyItemMatch[3];
+          if (projectId === null || sid === null) {
+            return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          }
+          const existing = this.ptyManager.getSession(sid);
+          if (!existing || existing.projectId !== projectId) {
+            return Response.json({ ok: false, error: "pty_session_not_found" }, { status: 404 });
+          }
+          try {
+            if (!action && req.method === "DELETE") {
+              const closed = this.ptyManager.closeSession(sid);
+              return Response.json({ ok: true, closed });
+            }
+            if (action === "output" && req.method === "GET") {
+              const afterSeq = Number(url.searchParams.get("afterSeq") ?? "0");
+              const data = this.ptyManager.readSince(sid, Number.isFinite(afterSeq) ? Math.trunc(afterSeq) : 0);
+              return Response.json({ ok: true, ...data });
+            }
+            if (action === "write" && req.method === "POST") {
+              const body = (await req.json()) as { data?: unknown };
+              if (typeof body?.data !== "string") {
+                return Response.json({ ok: false, error: "pty_write_data_required" }, { status: 400 });
+              }
+              const session = this.ptyManager.writeInput(sid, body.data);
+              return Response.json({ ok: true, session });
+            }
+            if (action === "resize" && req.method === "POST") {
+              const body = (await req.json()) as { cols?: unknown; rows?: unknown };
+              const session = this.ptyManager.resizeSession(
+                sid,
+                typeof body?.cols === "number" ? body.cols : existing.cols,
+                typeof body?.rows === "number" ? body.rows : existing.rows,
+              );
+              return Response.json({ ok: true, session });
+            }
+            if (action === "stream" && req.method === "GET") {
+              const afterSeq = Number(url.searchParams.get("afterSeq") ?? "0");
+              const initial = this.ptyManager.readSince(sid, Number.isFinite(afterSeq) ? Math.trunc(afterSeq) : 0);
+              const encoder = new TextEncoder();
+              let unsub: (() => void) | null = null;
+              let hb: ReturnType<typeof setInterval> | null = null;
+              let cleaned = false;
+              let onAbort: (() => void) | null = null;
+              const stream = new ReadableStream<Uint8Array>({
+                start: (controller) => {
+                  const cleanup = () => {
+                    if (cleaned) return;
+                    cleaned = true;
+                    if (hb) {
+                      clearInterval(hb);
+                      hb = null;
+                    }
+                    if (onAbort) {
+                      req.signal.removeEventListener("abort", onAbort);
+                      onAbort = null;
+                    }
+                    unsub?.();
+                    unsub = null;
+                    try {
+                      controller.close();
+                    } catch {
+                      // already closed
+                    }
+                  };
+                  const sendFrame = (payload: unknown) => {
+                    if (cleaned) return;
+                    try {
+                      controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+                    } catch {
+                      cleanup();
+                    }
+                  };
+                  if (req.signal.aborted) {
+                    cleanup();
+                    return;
+                  }
+                  sendFrame({ kind: "snapshot", session: initial.session, chunks: initial.chunks });
+                  try {
+                    unsub = this.ptyManager.subscribe(
+                      sid,
+                      (chunk, session) => {
+                        sendFrame({ kind: "chunk", chunk, session });
+                      },
+                      () => cleanup(),
+                    );
+                  } catch {
+                    cleanup();
+                    return;
+                  }
+                  hb = setInterval(() => {
+                    if (cleaned) return;
+                    try {
+                      controller.enqueue(encoder.encode(": ping\n\n"));
+                    } catch {
+                      cleanup();
+                    }
+                  }, 20_000);
+                  hb.unref?.();
+                  onAbort = () => cleanup();
+                  req.signal.addEventListener("abort", onAbort, { once: true });
+                },
+                cancel: () => {
+                  cleaned = true;
+                  if (hb) {
+                    clearInterval(hb);
+                    hb = null;
+                  }
+                  if (onAbort) {
+                    req.signal.removeEventListener("abort", onAbort);
+                    onAbort = null;
+                  }
+                  unsub?.();
+                  unsub = null;
+                },
+              });
+              return new Response(stream, {
+                headers: {
+                  "content-type": "text/event-stream; charset=utf-8",
+                  "cache-control": "no-cache, no-transform",
+                  connection: "keep-alive",
+                },
+              });
+            }
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        // --- Phase P12: Scoped Integrated Terminal Execution ---
+        const termExecMatch = /^\/api\/projects\/([^/]+)\/terminal\/exec$/.exec(url.pathname);
+        if (termExecMatch && req.method === "POST") {
+          const projectId = safeDecodeParam(termExecMatch[1] ?? "");
+          if (!projectId) {
+            return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+          }
+          const project = this.db.getProject(projectId);
+          if (!project) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const startedAt = Date.now();
+          try {
+            const body = (await req.json()) as { command?: unknown; cwdRel?: unknown; timeoutMs?: unknown };
+            const cmdStr = typeof body.command === "string" ? body.command : "";
+            const result = await runScopedTerminalCommand({
+              repoPath: project.repoPath,
+              command: cmdStr,
+              cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
+              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+              scrubber: this.scrubber,
+            });
+            this.engine.recordBoundaryTrace({
+              projectId: project.id,
+              agentId: null,
+              boundary: "cli",
+              action: "terminal.exec",
+              status: result.ok ? "ok" : "error",
+              durationMs: Date.now() - startedAt,
+              detail: { exitCode: result.exitCode, timedOut: result.timedOut },
+            });
+            return Response.json(result);
+          } catch (err) {
+            this.engine.recordBoundaryTrace({
+              projectId: project.id,
+              agentId: null,
+              boundary: "cli",
+              action: "terminal.exec",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { error: err instanceof Error ? err.message : String(err) },
+            });
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        if (url.pathname === "/api/traces" && req.method === "GET") {
+          const projectId = url.searchParams.get("projectId") || undefined;
+          const boundary = url.searchParams.get("boundary") || undefined;
+          const limitParam = Number(url.searchParams.get("limit") ?? "60");
+          const limit = Number.isFinite(limitParam) ? limitParam : 60;
+          const traces = this.db.listBoundaryTraces({ projectId, boundary, limit });
+          return Response.json({ traces });
+        }
+
+        if (url.pathname === "/api/team-templates" && req.method === "GET") {
+          const templates = this.db.listTeamTemplates(50);
+          return Response.json({ templates });
+        }
+
+        if (url.pathname === "/api/desktop/status" && req.method === "GET") {
+          return Response.json(this.desktopAdapter.getStatus());
+        }
+
+        if (url.pathname === "/api/desktop/consent" && req.method === "POST") {
+          let body: { enabled?: unknown; reason?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_desktop_consent_body" }, { status: 400 });
+            }
+            body = raw as { enabled?: unknown; reason?: unknown };
+          } catch {
+            return Response.json({ ok: false, error: "invalid_desktop_consent_json" }, { status: 400 });
+          }
+          if (typeof body.enabled !== "boolean") {
+            return Response.json({ ok: false, error: "invalid_desktop_consent_enabled" }, { status: 400 });
+          }
+          const reason = typeof body.reason === "string" ? body.reason : undefined;
+          const consent = this.desktopAdapter.setConsent(body.enabled, reason);
+          return Response.json({ ok: true, consent, status: this.desktopAdapter.getStatus() });
+        }
+
+        if (url.pathname === "/api/desktop/snapshot" && req.method === "GET") {
+          const targetApp = url.searchParams.get("targetApp")?.trim() || undefined;
+          const startedAt = Date.now();
+          try {
+            const snapshot = await this.desktopAdapter.captureSnapshot(targetApp);
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: "desktop.snapshot",
+              status: "ok",
+              durationMs: Date.now() - startedAt,
+              detail: { targetApp: targetApp ?? null, mode: snapshot.mode },
+            });
+            return Response.json({ ok: true, snapshot });
+          } catch (err) {
+            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: "desktop.snapshot",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { targetApp: targetApp ?? null, error: message },
+            });
+            const status = message === "desktop_computer_use_consent_required" ? 403 : 400;
+            return Response.json({ ok: false, error: message }, { status });
+          }
+        }
+
+        if (url.pathname === "/api/desktop/action" && req.method === "POST") {
+          let raw: unknown;
+          try {
+            raw = await req.json();
+          } catch {
+            return Response.json({ ok: false, error: "invalid_desktop_action_json" }, { status: 400 });
+          }
+          const startedAt = Date.now();
+          try {
+            const result = await this.desktopAdapter.executeAction(raw);
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: `desktop.action:${result.action}`,
+              status: result.ok ? "ok" : "error",
+              durationMs: Date.now() - startedAt,
+              detail: { executedAt: result.executedAt },
+            });
+            return Response.json(result);
+          } catch (err) {
+            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: "desktop.action",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { error: message },
+            });
+            const status =
+              message === "desktop_computer_use_consent_required"
+                ? 403
+                : message === "agent_desktop_not_installed"
+                  ? 503
+                  : 400;
+            return Response.json({ ok: false, error: message }, { status });
+          }
+        }
+
+        if (url.pathname === "/api/browser/runtime-status" && req.method === "GET") {
+          const runtime = detectBrowserRuntime();
+          const browserUse = detectBrowserUseRuntime();
+          return Response.json({
+            ok: true,
+            runtime: {
+              ...runtime,
+              browserUseInstalled: runtime.browserUseInstalled || browserUse.installed,
+              browserUsePath: runtime.browserUsePath ?? browserUse.cliPath ?? browserUse.pythonPath,
+              cdpBridgeReady: runtime.cdpBridgeReady || browserUse.installed,
+            },
+            browserUse,
+          });
+        }
+
+        if (url.pathname === "/api/browser/browser-use/inspect" && req.method === "POST") {
+          let body: { url?: unknown; timeoutMs?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_browser_use_body" }, { status: 400 });
+            }
+            body = raw as { url?: unknown; timeoutMs?: unknown };
+          } catch {
+            return Response.json({ ok: false, error: "invalid_browser_use_json" }, { status: 400 });
+          }
+          if (typeof body.url !== "string" || !body.url.trim()) {
+            return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
+          }
+          const startedAt = Date.now();
+          try {
+            const report = await runBrowserUseLoopbackInspect({
+              url: body.url,
+              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+              scrubber: this.scrubber,
+            });
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "browser",
+              action: "browser.browser_use_inspect",
+              status: report.ok ? "ok" : "error",
+              durationMs: Date.now() - startedAt,
+              detail: { engine: report.engine, interactiveCount: report.interactiveCount },
+            });
+            return Response.json({ ok: report.ok, report });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        if (url.pathname === "/api/browser/cdp-probe" && req.method === "POST") {
+          let body: { url?: unknown; timeoutMs?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_cdp_probe_body" }, { status: 400 });
+            }
+            body = raw as { url?: unknown; timeoutMs?: unknown };
+          } catch {
+            return Response.json({ ok: false, error: "invalid_cdp_probe_json" }, { status: 400 });
+          }
+          if (typeof body.url !== "string" || !body.url.trim()) {
+            return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
+          }
+          const startedAt = Date.now();
+          try {
+            const report = await runAutonomousBrowserProbe({
+              url: body.url,
+              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+              scrubber: this.scrubber,
+            });
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "browser",
+              action: "browser.cdp_probe",
+              status: report.ok ? "ok" : "error",
+              durationMs: Date.now() - startedAt,
+              detail: { verdict: report.verdict, engine: report.engine, consoleErrors: report.consoleErrors.length },
+            });
+            return Response.json({ ok: true, report, checks: toVerificationChecks(report) });
+          } catch (err) {
+            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "browser",
+              action: "browser.cdp_probe",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { error: message },
+            });
+            return Response.json({ ok: false, error: message }, { status: 400 });
+          }
+        }
+
         if (url.pathname === "/api/secrets" && req.method === "GET") {
           const keys = listSecretPresence(this.runtimeCfg.secretsPath, this.runtimeCfg.config).filter(
             (entry) => entry.key !== "BOT_FACTORY_TOKEN",
@@ -504,26 +1126,164 @@ export class DaemonServer {
           return Response.json({ facts, total: facts.length });
         }
 
+        const decisionsMatch = /^\/api\/projects\/([^/]+)\/decisions$/.exec(url.pathname);
+        if (decisionsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(decisionsMatch[1]!);
+          if (projectId === null) {
+            return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          }
+          const project = this.db.getProject(projectId);
+          if (!project) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const statusParam = url.searchParams.get("status");
+          const status = statusParam === "locked" || statusParam === "superseded" ? statusParam : "all";
+          const decisions = this.db.listDecisions(project.id, { status });
+          return Response.json({
+            projectId: project.id,
+            decisions,
+            ledgerPath: ".botfactory/decisions.json",
+            planPath: "Plan.md",
+          });
+        }
+
+        const mergeAuthMatch = /^\/api\/projects\/([^/]+)\/merge-authority$/.exec(url.pathname);
+        if (mergeAuthMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(mergeAuthMatch[1]!);
+          if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+          const project = this.db.getProject(projectId);
+          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          return Response.json({ ok: true, policy: this.engine.getProjectMergePolicy(projectId) });
+        }
+
+        const selfReviewsMatch = /^\/api\/projects\/([^/]+)\/self-reviews$/.exec(url.pathname);
+        if (selfReviewsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(selfReviewsMatch[1]!);
+          if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+          const project = this.db.getProject(projectId);
+          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          const agentId = url.searchParams.get("agentId")?.trim() || undefined;
+          const rawStatus = url.searchParams.get("status")?.trim();
+          const status = rawStatus === "active" || rawStatus === "pruned" ? rawStatus : undefined;
+          const reviews = this.engine.listProjectSelfReviews(projectId, { agentId, status });
+          return Response.json({ ok: true, reviews });
+        }
+
+        const artifactVersionsMatch = /^\/api\/projects\/([^/]+)\/artifact\/versions$/.exec(url.pathname);
+        if (artifactVersionsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(artifactVersionsMatch[1]!);
+          if (projectId === null) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          const relPath = url.searchParams.get("path") ?? "";
+          const project = this.db.getProject(projectId);
+          if (!project || !relPath) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+          try {
+            const abs = resolveSafeProjectFile(project.rootPath, relPath);
+            const normalized = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
+            const versions = listArtifactVersions(project.rootPath, normalized);
+            return Response.json({ ok: true, relativePath: normalized, versions });
+          } catch {
+            return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
+          }
+        }
+
         const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);
         if (artifactMatch && req.method === "GET") {
           const projectId = safeDecodeParam(artifactMatch[1]!);
           if (projectId === null) return new Response("Bad Request", { status: 400 });
           const relPath = url.searchParams.get("path") ?? "";
+          const versionParam = url.searchParams.get("version")?.trim() || null;
           const project = this.db.getProject(projectId);
           if (!project || !relPath) return new Response("Not found", { status: 404 });
           try {
             const abs = resolveSafeProjectFile(project.rootPath, relPath);
-            if (!existsSync(abs) || !statSync(abs).isFile()) return new Response("Not found", { status: 404 });
+            const normalized = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
             const ext = extname(abs).toLowerCase();
-            return new Response(Bun.file(abs), {
-              headers: {
-                "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
-                "cache-control": "no-cache",
-                "content-security-policy":
-                  "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'",
-                "x-content-type-options": "nosniff",
-              },
-            });
+            const contentType = CONTENT_TYPES[ext] ?? "application/octet-stream";
+            const baseHeaders: Record<string, string> = {
+              "content-type": contentType,
+              "cache-control": "no-cache",
+              "accept-ranges": "bytes",
+              "content-security-policy":
+                "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'",
+              "x-content-type-options": "nosniff",
+            };
+
+            let bytes: Uint8Array | null = null;
+            if (versionParam) {
+              bytes = readArtifactVersionBytes(project.rootPath, normalized, versionParam);
+              if (!bytes) return new Response("Version not found", { status: 404 });
+            } else {
+              if (!existsSync(abs) || !statSync(abs).isFile()) return new Response("Not found", { status: 404 });
+            }
+
+            const rangeHeader = req.headers.get("range");
+            if (rangeHeader) {
+              const trimmedRange = rangeHeader.trim();
+              // RFC 7233 / RFC 9110: ignore unknown units, multi-range lists, or syntactically invalid specs (serve 200)
+              const rangeMatch = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/i.exec(trimmedRange);
+              if (rangeMatch && !trimmedRange.includes(",")) {
+                const fileHandle = bytes ? null : Bun.file(abs);
+                const total = bytes ? bytes.byteLength : fileHandle!.size;
+                let start = 0;
+                let end = total - 1;
+                let unsatisfiable = total === 0;
+
+                if (!unsatisfiable) {
+                  if (rangeMatch[3] !== undefined) {
+                    const suffixLen = Number(rangeMatch[3]);
+                    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) {
+                      unsatisfiable = true;
+                    } else {
+                      start = Math.max(0, total - suffixLen);
+                      end = total - 1;
+                    }
+                  } else {
+                    const parsedStart = Number(rangeMatch[1]);
+                    const parsedEnd = rangeMatch[2] ? Number(rangeMatch[2]) : total - 1;
+                    if (
+                      !Number.isSafeInteger(parsedStart) ||
+                      !Number.isSafeInteger(parsedEnd) ||
+                      parsedStart < 0 ||
+                      parsedStart >= total ||
+                      parsedStart > parsedEnd
+                    ) {
+                      unsatisfiable = true;
+                    } else {
+                      start = parsedStart;
+                      // Clamp last-byte-pos >= total to total - 1 per RFC 7233 §2.1
+                      end = Math.min(parsedEnd, total - 1);
+                    }
+                  }
+                }
+
+                if (unsatisfiable) {
+                  return new Response("Range Not Satisfiable", {
+                    status: 416,
+                    headers: { "content-range": `bytes */${total}` },
+                  });
+                }
+                const slice = bytes ? bytes.subarray(start, end + 1) : fileHandle!.slice(start, end + 1);
+                return new Response(slice, {
+                  status: 206,
+                  headers: {
+                    ...baseHeaders,
+                    "content-range": `bytes ${start}-${end}/${total}`,
+                    "content-length": String(end - start + 1),
+                  },
+                });
+              }
+            }
+
+            if (bytes) {
+              return new Response(bytes, {
+                headers: {
+                  ...baseHeaders,
+                  "content-length": String(bytes.byteLength),
+                },
+              });
+            }
+
+            return new Response(Bun.file(abs), { headers: baseHeaders });
           } catch {
             return new Response("Forbidden", { status: 403 });
           }
@@ -599,20 +1359,31 @@ export class DaemonServer {
           }
 
           try {
-            writeArtifactAtomically(abs, payloadBuf);
-            const st = statSync(abs);
             const relativePath = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
+            // Preserve prior on-disk revision as v1 before overwriting when version history is empty
+            if (existsSync(abs) && statSync(abs).isFile() && listArtifactVersions(project.rootPath, relativePath).length === 0) {
+              try {
+                recordArtifactVersion(project.rootPath, relativePath, new Uint8Array(readFileSync(abs)), "Previous revision");
+              } catch {
+                // Best-effort snapshot of pre-existing artifact
+              }
+            }
+            writeArtifactAtomically(abs, payloadBuf);
+            const version = recordArtifactVersion(project.rootPath, relativePath, new Uint8Array(payloadBuf), "Saved revision");
+            const st = statSync(abs);
             const updatedAt = Math.floor(st.mtimeMs) || Date.now();
             this.core.emitDirectEvent(`project:${project.id}:previews`, "artifact.updated", {
               projectId: project.id,
               relativePath,
               updatedAt,
+              versionId: version.versionId,
             });
             return Response.json({
               ok: true,
               relativePath,
               sizeBytes: st.size,
               updatedAt,
+              version,
             });
           } catch (err) {
             return Response.json(
@@ -641,8 +1412,11 @@ export class DaemonServer {
           const relPath = url.searchParams.get("path") ?? "";
           if (!project || !relPath) return new Response("Not found", { status: 404 });
           const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
+          const normalizedRel = relPath.replace(/\\/g, "/");
+          const isManagedLedger = normalizedRel === "Plan.md" || normalizedRel === ".botfactory/decisions.json";
           try {
-            const result = readSafeRepoFile(codeRoot, relPath, (text) => this.scrubber.scrub(text));
+            const effectiveRoot = isManagedLedger ? project.repoPath : codeRoot;
+            const result = readSafeRepoFile(effectiveRoot, relPath, (text) => this.scrubber.scrub(text));
             return Response.json({
               path: result.relativePath,
               content: result.content,
@@ -991,6 +1765,7 @@ export class DaemonServer {
   }
 
   public stop(): void {
+    this.ptyManager.closeAll();
     this.unsubscribeCore?.();
     this.server?.stop(true);
     this.server = null;

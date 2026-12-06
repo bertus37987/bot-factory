@@ -5,8 +5,10 @@ import {
   type AnnotationRecord,
   type ArtifactEntry,
   type CheckpointRecord,
+  type ChoiceCardRecord,
   type DebateMessageRecord,
   type DebateRecord,
+  type DecisionRecord,
   type GitDiffResponse,
   type HubConfig,
   type MemoryFactRecord,
@@ -23,6 +25,7 @@ import {
   type VerificationReportRecord,
   type WsServerMessage,
 } from "@bot-factory/shared";
+import { DeltaCoalescer } from "./deltaCoalescer";
 
 export interface ArtifactCardEvent {
   id: string;
@@ -125,6 +128,7 @@ export function useBotFactory() {
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [chatMessages, setChatMessages] = useState<TimelineItem[]>([]);
   const [chatCards, setChatCards] = useState<ArtifactCardEvent[]>([]);
+  const [choiceCards, setChoiceCards] = useState<ChoiceCardRecord[]>([]);
   const [streamingChatText, setStreamingChatText] = useState("");
   const [streamingChatThought, setStreamingChatThought] = useState("");
   const [streamingBotTextByAgent, setStreamingBotTextByAgent] = useState<Record<string, string>>({});
@@ -132,6 +136,7 @@ export function useBotFactory() {
 
   const [tasksByProject, setTasksByProject] = useState<Record<string, TaskRecord[]>>({});
   const [goalsByProject, setGoalsByProject] = useState<Record<string, TeamGoalRecord[]>>({});
+  const [decisionsByProject, setDecisionsByProject] = useState<Record<string, DecisionRecord[]>>({});
   const [artifactsByProject, setArtifactsByProject] = useState<Record<string, ArtifactEntry[]>>({});
   const [annotationsByProject, setAnnotationsByProject] = useState<Record<string, AnnotationRecord[]>>({});
   const [timelinesByAgent, setTimelinesByAgent] = useState<Record<string, TimelineItem[]>>({});
@@ -441,6 +446,36 @@ export function useBotFactory() {
       }, delay);
     };
 
+    const deltaCoalescer = new DeltaCoalescer((batch) => {
+      if (closed) return;
+      if (batch.chatText) {
+        setStreamingChatText((prev) => prev + batch.chatText);
+      }
+      if (batch.chatThought) {
+        setStreamingChatThought((prev) => prev + batch.chatThought);
+      }
+      const botTextEntries = Object.entries(batch.botText);
+      if (botTextEntries.length > 0) {
+        setStreamingBotTextByAgent((prev) => {
+          const next = { ...prev };
+          for (const [id, chunk] of botTextEntries) {
+            next[id] = (next[id] ?? "") + chunk;
+          }
+          return next;
+        });
+      }
+      const botThoughtEntries = Object.entries(batch.botThought);
+      if (botThoughtEntries.length > 0) {
+        setStreamingBotThoughtByAgent((prev) => {
+          const next = { ...prev };
+          for (const [id, chunk] of botThoughtEntries) {
+            next[id] = (next[id] ?? "") + chunk;
+          }
+          return next;
+        });
+      }
+    });
+
     const connect = async () => {
       if (closed) return;
       const prevWs = wsRef.current;
@@ -489,6 +524,7 @@ export function useBotFactory() {
 
       ws.onclose = () => {
         clearHeartbeat();
+        deltaCoalescer.cancel();
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
@@ -561,10 +597,18 @@ export function useBotFactory() {
             }
             setHydrated(true);
           } else if (msg.topic === "chat:meta") {
-            const snap = msg.data as { messages: TimelineItem[]; cards?: ArtifactCardEvent[] };
+            const snap = msg.data as {
+              messages: TimelineItem[];
+              cards?: ArtifactCardEvent[];
+              choiceCards?: ChoiceCardRecord[];
+            };
+            deltaCoalescer.clearChat();
             setChatMessages(snap.messages ?? []);
             if (snap.cards) {
               setChatCards(snap.cards);
+            }
+            if (Array.isArray(snap.choiceCards)) {
+              setChoiceCards(snap.choiceCards);
             }
           } else if (msg.topic.endsWith(":board")) {
             const projectId = msg.topic.split(":")[1]!;
@@ -572,6 +616,7 @@ export function useBotFactory() {
               tasks?: TaskRecord[];
               agents?: AgentRecord[];
               goals?: TeamGoalRecord[];
+              decisions?: DecisionRecord[];
             };
             setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
             if (Array.isArray(snap.agents)) {
@@ -585,6 +630,9 @@ export function useBotFactory() {
                 ...prev,
                 [projectId]: mergeGoals(prev[projectId] ?? [], snap.goals!),
               }));
+            }
+            if (Array.isArray(snap.decisions)) {
+              setDecisionsByProject((prev) => ({ ...prev, [projectId]: snap.decisions! }));
             }
           } else if (msg.topic.endsWith(":previews")) {
             const projectId = msg.topic.split(":")[1]!;
@@ -609,6 +657,7 @@ export function useBotFactory() {
           } else if (msg.topic.endsWith(":timeline")) {
             const agentId = msg.topic.split(":")[1]!;
             const snap = msg.data as { timeline: TimelineItem[] };
+            deltaCoalescer.clearBot(agentId, "all");
             setTimelinesByAgent((prev) => ({ ...prev, [agentId]: snap.timeline ?? [] }));
           }
           return;
@@ -715,23 +764,27 @@ export function useBotFactory() {
             if (msg.eventType === "chat.delta") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
-                setStreamingChatText((prev) => prev + delta.text);
+                deltaCoalescer.pushChatText(delta.text);
               }
             } else if (msg.eventType === "chat.thought") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
-                setStreamingChatThought((prev) => prev + delta.text);
+                deltaCoalescer.pushChatThought(delta.text);
               }
             } else if (msg.eventType === "chat.message") {
               const item = msg.data as TimelineItem;
               setChatMessages((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]));
               if (item.role === "assistant") {
+                deltaCoalescer.clearChat();
                 setStreamingChatText("");
                 setStreamingChatThought("");
               }
             } else if (msg.eventType === "chat.artifact_card") {
               const card = msg.data as ArtifactCardEvent;
               setChatCards((prev) => (prev.some((c) => c.id === card.id) ? prev : [...prev, card]));
+            } else if (msg.eventType === "choice_card.created" || msg.eventType === "choice_card.updated") {
+              const card = msg.data as ChoiceCardRecord;
+              setChoiceCards((prev) => upsertById(prev, card, false));
             }
           } else if (msg.topic.endsWith(":board")) {
             const projectId = msg.topic.split(":")[1]!;
@@ -749,6 +802,7 @@ export function useBotFactory() {
                 tasks?: TaskRecord[];
                 agents?: AgentRecord[];
                 goals?: TeamGoalRecord[];
+                decisions?: DecisionRecord[];
               };
               setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
               if (Array.isArray(snap.agents)) {
@@ -763,9 +817,28 @@ export function useBotFactory() {
                   [projectId]: mergeGoals(prev[projectId] ?? [], snap.goals!),
                 }));
               }
+              if (Array.isArray(snap.decisions)) {
+                setDecisionsByProject((prev) => ({ ...prev, [projectId]: snap.decisions! }));
+              }
               if (activeCodeContextRef.current.projectId === projectId) {
                 scheduleProjectContextRefresh(projectId);
               }
+            } else if (msg.eventType === "decision.locked") {
+              const dec = msg.data as DecisionRecord;
+              if (dec?.id) {
+                setDecisionsByProject((prev) => ({
+                  ...prev,
+                  [projectId]: upsertById(prev[projectId] ?? [], dec),
+                }));
+              }
+            } else if (msg.eventType === "decision.superseded") {
+              const pair = msg.data as { superseded?: DecisionRecord; replacement?: DecisionRecord };
+              setDecisionsByProject((prev) => {
+                let next = prev[projectId] ?? [];
+                if (pair?.superseded?.id) next = upsertById(next, pair.superseded);
+                if (pair?.replacement?.id) next = upsertById(next, pair.replacement);
+                return { ...prev, [projectId]: next };
+              });
             } else if (msg.eventType === "agent.spawned") {
               const bot = msg.data as AgentRecord;
               if (bot?.id) {
@@ -854,15 +927,9 @@ export function useBotFactory() {
               const delta = msg.data as { kind?: string; text?: string };
               if (typeof delta?.text === "string") {
                 if (delta.kind === "thought") {
-                  setStreamingBotThoughtByAgent((prev) => ({
-                    ...prev,
-                    [agentId]: (prev[agentId] ?? "") + delta.text,
-                  }));
+                  deltaCoalescer.pushBotThought(agentId, delta.text);
                 } else {
-                  setStreamingBotTextByAgent((prev) => ({
-                    ...prev,
-                    [agentId]: (prev[agentId] ?? "") + delta.text,
-                  }));
+                  deltaCoalescer.pushBotText(agentId, delta.text);
                 }
               }
             } else if (msg.eventType === "timeline.item") {
@@ -873,6 +940,7 @@ export function useBotFactory() {
                 return { ...prev, [agentId]: [...list, item] };
               });
               if (item.kind === "message") {
+                deltaCoalescer.clearBot(agentId, "all");
                 setStreamingBotTextByAgent((prev) => {
                   if (!(agentId in prev)) return prev;
                   const next = { ...prev };
@@ -886,6 +954,7 @@ export function useBotFactory() {
                   return next;
                 });
               } else if (item.kind === "thought") {
+                deltaCoalescer.clearBot(agentId, "thought");
                 setStreamingBotThoughtByAgent((prev) => {
                   if (!(agentId in prev)) return prev;
                   const next = { ...prev };
@@ -931,6 +1000,7 @@ export function useBotFactory() {
       reconnectNowRef.current = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearHeartbeat();
+      deltaCoalescer.cancel();
       for (const timer of contextRefreshTimersRef.current.values()) {
         clearTimeout(timer);
       }
@@ -956,12 +1026,14 @@ export function useBotFactory() {
     providers,
     chatMessages,
     chatCards,
+    choiceCards,
     streamingChatText,
     streamingChatThought,
     streamingBotTextByAgent,
     streamingBotThoughtByAgent,
     tasksByProject,
     goalsByProject,
+    decisionsByProject,
     artifactsByProject,
     annotationsByProject,
     timelinesByAgent,

@@ -18,6 +18,11 @@ import { CodeViewer } from "./CodeViewer";
 import { DiffViewer } from "./DiffViewer";
 import { DocViewer } from "./DocViewer";
 import { ImageViewer } from "./ImageViewer";
+import { PdfViewer } from "./PdfViewer";
+import { SurveillanceGridView } from "./SurveillanceGridView";
+import { TerminalView } from "./TerminalView";
+import { VariantPickerView } from "./VariantPickerView";
+import { VideoViewer } from "./VideoViewer";
 import type {
   BrowserDockMode,
   BrowserTab,
@@ -410,7 +415,43 @@ export function InAppBrowser({
 
         {activeTab?.kind === "web" && <WebViewer key={`${activeTab.id}:${reloadNonce}`} url={activeTab.target} />}
 
-        {activeTab && !effectiveProjectId && activeTab.kind !== "diff" && activeTab.kind !== "web" && (
+        {activeTab?.kind === "variants" && effectiveProjectId && (
+          <VariantPickerView
+            key={`${activeTab.id}:${reloadNonce}`}
+            projectId={effectiveProjectId}
+            onLockedDecision={() => onRefreshContext()}
+          />
+        )}
+
+        {activeTab?.kind === "surveillance" && (
+          <SurveillanceGridView key={`${activeTab.id}:${reloadNonce}`} projectId={effectiveProjectId} />
+        )}
+
+        {activeTab?.kind === "terminal" && effectiveProjectId && (
+          <TerminalView key={`${activeTab.id}:${reloadNonce}`} projectId={effectiveProjectId} />
+        )}
+
+        {activeTab?.kind === "pdf" && effectiveProjectId && (
+          <PdfViewer
+            key={`${activeTab.id}:${reloadNonce}`}
+            projectId={effectiveProjectId}
+            filePath={activeTab.target}
+          />
+        )}
+
+        {activeTab?.kind === "video" && effectiveProjectId && (
+          <VideoViewer
+            key={`${activeTab.id}:${reloadNonce}`}
+            projectId={effectiveProjectId}
+            filePath={activeTab.target}
+          />
+        )}
+
+        {activeTab &&
+          !effectiveProjectId &&
+          activeTab.kind !== "diff" &&
+          activeTab.kind !== "web" &&
+          activeTab.kind !== "surveillance" && (
           <div
             className="iab-error-banner"
             style={{

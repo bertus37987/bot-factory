@@ -4,6 +4,7 @@ import type {
   CheckpointRecord,
   DebateMessageRecord,
   DebateRecord,
+  DecisionRecord,
   GitDiffResponse,
   ProjectRecord,
   SelfModKind,
@@ -16,6 +17,7 @@ import type {
 import {
   AlertCircle,
   ArrowLeft,
+  Box,
   GitMerge,
   Kanban,
   OctagonX,
@@ -26,9 +28,11 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
-import { BotAvatar, resolveBotRole } from "../components/BotAvatars";
+import { BotAvatar, mapAgentStatusToCelestialStatus, resolveBotRole } from "../components/BotAvatars";
+
+const LazyCelestialHeroStage = lazy(() => import("../components/CelestialHeroStage"));
 import {
   PrecisionComposer,
   type AutonomyLevel,
@@ -38,10 +42,12 @@ import {
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 import { SelfModPanel } from "../phase3/Phase3Panels";
 import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
+import { inferBrowserTabKind, type BrowserTabKind } from "../browser/types";
 import { BotChatStream } from "./BotChatStream";
+import { DecisionLedgerPanel } from "./DecisionLedgerPanel";
 import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
 
-export type BotsSubView = "chat_group" | "chat_single" | "board" | "checkpoints" | "selfmod";
+export type BotsSubView = "chat_group" | "chat_single" | "board" | "decisions" | "checkpoints" | "selfmod";
 
 export interface BotsTabProps {
   isVisible: boolean;
@@ -52,6 +58,8 @@ export interface BotsTabProps {
   providers: ProviderSummary[];
   tasks: TaskRecord[];
   goals: TeamGoalRecord[];
+  decisions: DecisionRecord[];
+  highlightedDecisionId?: string | null;
   timelinesByAgent: Record<string, TimelineItem[]>;
   streamingBotTextByAgent: Record<string, string>;
   streamingBotThoughtByAgent: Record<string, string>;
@@ -75,7 +83,7 @@ export interface BotsTabProps {
   onOpenBotSpawnModal: () => void;
   onOpenBrowserItem: (
     projectId: string,
-    kind: "doc" | "image" | "model_3d" | "code" | "diff",
+    kind: BrowserTabKind,
     target: string,
     label?: string,
   ) => void;
@@ -94,6 +102,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     providers,
     tasks,
     goals,
+    decisions,
+    highlightedDecisionId,
     timelinesByAgent,
     streamingBotTextByAgent,
     streamingBotThoughtByAgent,
@@ -129,6 +139,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
 
   const [uiError, setUiError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
+  const [showHero3D, setShowHero3D] = useState(false);
 
   const projectAgents = useMemo(
     () => (activeProject ? agents.filter((a) => a.projectId === activeProject.id) : []),
@@ -170,6 +181,9 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     setControlTargetId(null);
   }, [activeProject?.id]);
 
+  const onNotifyErrorRef = useRef(onNotifyError);
+  onNotifyErrorRef.current = onNotifyError;
+
   // Gate checkpoints fetch strictly on visibility and active project
   useEffect(() => {
     if (!isVisible || !activeProject) return;
@@ -177,9 +191,9 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     void onFetchCheckpoints(activeProject.id).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       setUiError(msg);
-      onNotifyError(msg);
+      onNotifyErrorRef.current(msg);
     });
-  }, [isVisible, activeProject?.id, activeSubView, onFetchCheckpoints, onNotifyError]);
+  }, [isVisible, activeProject?.id, activeSubView, onFetchCheckpoints]);
 
   const runSafe = async (fn: () => Promise<void>) => {
     if (busyAction) return;
@@ -272,7 +286,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     } else if (command === "/preview" || command === "/plan") {
       const doc = artifacts.find((a) => a.kind === "doc") ?? artifacts[0];
       if (doc) {
-        const kind = doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc";
+        const inferred = inferBrowserTabKind(doc.relativePath);
+        const kind: BrowserTabKind = inferred === "code" ? (doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc") : inferred;
         onOpenBrowserItem(activeProject.id, kind, doc.relativePath, doc.name);
       } else {
         onOpenBrowserItem(activeProject.id, "diff", "diff://HEAD", "Git Diff");
@@ -300,7 +315,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     if (!activeProject) return;
     const doc = artifacts.find((a) => a.kind === "doc") ?? artifacts[0];
     if (doc) {
-      const kind = doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc";
+      const inferred = inferBrowserTabKind(doc.relativePath);
+      const kind: BrowserTabKind = inferred === "code" ? (doc.kind === "image" ? "image" : doc.kind === "model_3d" ? "model_3d" : "doc") : inferred;
       onOpenBrowserItem(activeProject.id, kind, doc.relativePath, doc.name);
       return;
     }
@@ -512,6 +528,16 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                     <OctagonX size={11} strokeWidth={1.6} />
                     <span>Stop</span>
                   </button>
+                  <button
+                    type="button"
+                    className={`btn xs ${showHero3D ? "primary" : ""}`}
+                    onClick={() => setShowHero3D((prev) => !prev)}
+                    aria-pressed={showHero3D}
+                    title={`Inspect 3D Celestial Avatar for ${controlTargetAgent.name}`}
+                  >
+                    <Box size={11} strokeWidth={1.6} />
+                    <span>3D</span>
+                  </button>
                 </>
               )}
               <button
@@ -526,6 +552,22 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               </button>
             </div>
           </div>
+
+          {showHero3D && controlTargetAgent && (
+            <div className="bots-hero-3d-drawer">
+              <Suspense fallback={<div className="celestial-hero-loading">Loading 3D Celestial Avatar...</div>}>
+                <LazyCelestialHeroStage
+                  role={resolveBotRole(controlTargetAgent).role}
+                  status={mapAgentStatusToCelestialStatus(
+                    controlTargetAgent.status,
+                    controlTargetAgent.status === "working" || controlTargetAgent.status === "debating",
+                  )}
+                  botName={controlTargetAgent.name}
+                  height={160}
+                />
+              </Suspense>
+            </div>
+          )}
         </>
       )}
 
@@ -574,7 +616,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             verifications={verifications}
             artifacts={artifacts}
             onOpenArtifactInBrowser={(art) => {
-              const kind = art.kind === "image" ? "image" : art.kind === "model_3d" ? "model_3d" : "doc";
+              const inferred = inferBrowserTabKind(art.relativePath);
+              const kind: BrowserTabKind = inferred === "code" ? (art.kind === "image" ? "image" : art.kind === "model_3d" ? "model_3d" : "doc") : inferred;
               onOpenBrowserItem(activeProject.id, kind, art.relativePath, art.name);
             }}
             onOpenDiffInBrowser={() => openDiff()}
@@ -641,6 +684,19 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             onSelectBot={(agentId) => onSelectSubView("chat_single", agentId)}
             onOpenBrowserItem={onOpenBrowserItem}
           />
+        )}
+
+        {activeSubView === "decisions" && (
+          <div className="bots-workbench-pad">
+            <DecisionLedgerPanel
+              project={activeProject}
+              decisions={decisions}
+              highlightedDecisionId={highlightedDecisionId}
+              onSendCommand={onSendCommand}
+              onOpenBrowserItem={onOpenBrowserItem}
+              onNotifyError={onNotifyError}
+            />
+          </div>
         )}
 
         {activeSubView === "checkpoints" && (

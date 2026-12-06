@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import {
   newId,
   type ArtifactEntry,
@@ -22,6 +22,7 @@ import {
   type RepoFileEntry,
 } from "@bot-factory/shared";
 import type { StateDatabase } from "../db/database";
+import { isManagedLedgerPorcelainLine } from "../decisions/decisionLedger";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 
 // --- Low-level git runners ---
@@ -1079,13 +1080,16 @@ export async function mergeBotWorktree(params: {
     return { ok: false, cleanedWorktree: false, error: "repo_path_missing" };
   }
 
-  const baseStatus = await runGitRaw(["--no-optional-locks", "status", "--porcelain"], params.repoPath, {
+  const baseStatus = await runGitRaw(["--no-optional-locks", "status", "--porcelain", "-uall"], params.repoPath, {
     allowFail: true,
   });
   if (baseStatus.code !== 0) {
     return { ok: false, cleanedWorktree: false, error: baseStatus.stderr || "base_repo_git_error" };
   }
-  if (baseStatus.stdout.trim().length > 0) {
+  const nonManagedDirtyLines = baseStatus.stdout
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0 && !isManagedLedgerPorcelainLine(line));
+  if (nonManagedDirtyLines.length > 0) {
     return { ok: false, cleanedWorktree: false, error: "base_repo_dirty" };
   }
 
@@ -1133,6 +1137,19 @@ export async function mergeBotWorktree(params: {
 
   const commitMsg = params.commitMessage.trim() || `Merge ${params.branch}`;
 
+  const managedLedgerPaths = [".botfactory/decisions.json", "Plan.md"];
+  const managedBackups = new Map<string, string>();
+  for (const rel of managedLedgerPaths) {
+    const abs = join(params.repoPath, rel);
+    if (existsSync(abs)) {
+      try {
+        managedBackups.set(abs, readFileSync(abs, "utf8"));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   const abortAndInspectConflicts = async (fallbackErr: string) => {
     const unmerged = await runGit(["diff", "--name-only", "--diff-filter=U"], params.repoPath, { allowFail: true });
     const conflicts = unmerged.stdout
@@ -1141,7 +1158,17 @@ export async function mergeBotWorktree(params: {
       .filter(Boolean);
     await runGit(["merge", "--abort"], params.repoPath, { allowFail: true });
     await runGit(["reset", "--hard", baseHead], params.repoPath, { allowFail: true });
-    await runGit(["clean", "-fd"], params.repoPath, { allowFail: true });
+    await runGit(["clean", "-fd", "-e", ".botfactory/decisions.json", "-e", "Plan.md"], params.repoPath, {
+      allowFail: true,
+    });
+    for (const [abs, content] of managedBackups.entries()) {
+      try {
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, content, "utf8");
+      } catch {
+        // best-effort restore of daemon-managed ledger files
+      }
+    }
     return {
       ok: false as const,
       preMergeRef,
@@ -1414,8 +1441,24 @@ const DIFF_MAX_PATCH_CHARS = 16_000;
 const UNTRACKED_PATCH_MAX_BYTES = 64 * 1024;
 const UNTRACKED_PATCH_MAX_LINES = 120;
 
+// NTFS resolves several spellings to the same file, so comparing the raw basename lets a denylisted
+// file through: "secrets.env::$DATA" is the default stream of secrets.env, and "CONFIG~1.JSO" is the
+// 8.3 short name of config.json. readSafeRepoFile served the contents of both before this normaliser.
+function normalizeRepoBasename(raw: string): string {
+  // A drive prefix keeps its letter ("C:\\dir" -> "c"); a stream suffix is dropped.
+  const streamCut = raw.indexOf(":");
+  const withoutStream = streamCut > 0 ? raw.slice(0, streamCut) : raw;
+  return withoutStream.toLowerCase().trim();
+}
+
+// 8.3 aliases always carry "~" plus digits. A long name containing a literal "~<digits>" is rare
+// enough that refusing it costs less than letting an alias through.
+function isWindowsShortNameAlias(segment: string): boolean {
+  return /~\d/.test(segment);
+}
+
 function isSensitiveRepoBasename(name: string): boolean {
-  const lower = name.toLowerCase().trim();
+  const lower = normalizeRepoBasename(name);
   return (
     lower === ".daemon-token" ||
     lower === ".ssh" ||
@@ -1445,8 +1488,9 @@ function isSensitiveRepoRelPath(relPath: string): boolean {
     .split(/[\\/]+/)
     .filter(Boolean)
     .some((segment) => {
-      const lower = segment.toLowerCase().trim();
+      const lower = normalizeRepoBasename(segment);
       return (
+        isWindowsShortNameAlias(segment) ||
         lower === ".git" ||
         lower === "node_modules" ||
         lower === ".ssh" ||

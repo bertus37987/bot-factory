@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   HubConfigSchema,
+  isAgentWritableTaskStatus,
   newId,
   RpcCommandSchema,
   slugify,
@@ -10,11 +11,18 @@ import {
   type AnnotationRecord,
   type ArtifactEntry,
   type AutonomyLevel,
+  type BotSelfReviewRecord,
   type CheckpointRecord,
+  type ChoiceCardRecord,
+  type ChoiceCardResponsePayload,
+  type CostApprovalRecord,
   type DebateMessageRecord,
   type DebateRecord,
+  type DecisionConflictRecord,
+  type DecisionRecord,
   type HubConfig,
   type PermissionRequestRecord,
+  type ProjectMergePolicy,
   type ProjectRecord,
   type QuietStatusProjection,
   type ReasoningEffort,
@@ -24,12 +32,26 @@ import {
   type SubscriptionTopic,
   type TaskRecord,
   type TeamGoalRecord,
+  type TeamTemplateMember,
+  type TeamTemplateRecord,
   type TimelineItem,
   type VerificationReportRecord,
 } from "@bot-factory/shared";
 import { resolveHubConfigInspection, saveHubConfig, type LoadedRuntimeConfig, type SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
+import {
+  DECISIONS_LEDGER_REL_PATH,
+  formatDecisionsForPrompt,
+  PLAN_MD_REL_PATH,
+  selectRelevantDecisions,
+  syncDecisionLedgerToRepo,
+} from "../decisions/decisionLedger";
+import {
+  compileDesignSprintTokensToRepo,
+  getDesignSprintRoundTemplate,
+  persistChoiceDecisionToRepo,
+} from "../decisions/designSprint";
 import {
   captureCheckpoint,
   createBotWorktree,
@@ -43,7 +65,18 @@ import {
   writeTaskHandoff,
 } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
+import type { AgentDesktopAdapter } from "../desktop/agentDesktopAdapter";
+import { PersonaSelfReviewLoop } from "../memory/selfReviewLoop";
+import { runCodeModeEval } from "../mcp/codeModeSandbox";
+import { probeMachineProfile } from "../system/machineProfile";
+import { BoundaryTracer } from "../tracing/boundaryTracer";
+import { runDynamicIdeaBrainstorm } from "./ideaPipeline";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
+import {
+  applyAdjustedDecisionToLedgerFile,
+  loadLockedDecisionsFromRepo,
+  restoreLedgerFileBestEffort,
+} from "../phase3/decisionFidelity";
 import { IndependentVerifier } from "../phase3/verifier";
 import { resolveSafeProjectFile } from "../rpc/server";
 import type { AcpSubprocessRuntime, PendingAcpPermissionRecord } from "../runtimes/acpSubprocessRuntime";
@@ -53,17 +86,35 @@ import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, RuntimeSessionHandle, ToolCallExecutor, ToolDefinition } from "../runtimes/types";
 import { getMainManagerTools, getTeamLeadTools } from "./agentTools";
 import { AutonomyLoop } from "./autonomyLoop";
+import { defaultProjectMergePolicy, evaluateMergeAuthority } from "./mergeAuthority";
 import { SubagentManager } from "./subagentManager";
+
+// A spawned runtime must never receive runtimeCfg.sessionToken. That token is the daemon master
+// token, and /api/mcp/ treats a master-token caller as unscoped: it may name any projectId and any
+// agentId on each call (rpc/server.ts:295-345), which defeats the per-agent 403 mcp_scope_forbidden
+// scoping. Agents without a project act globally, so they get a minted, revocable token bound to the
+// same "global" sentinel their bridge already sends as --project.
+export function resolveBridgeToken(
+  agent: Pick<AgentRecord, "id" | "projectId" | "runtimeType">,
+  sessionId: string,
+  mint: (projectId: string, agentId: string, sessionId: string) => string,
+): string | null {
+  const supportsMcp = agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream";
+  if (!supportsMcp) return null;
+  return mint(agent.projectId ?? "global", agent.id, sessionId);
+}
 
 export class OrchestrationEngine {
   public readonly metaAgentId = "agent_meta_orchestrator";
   private readonly sessionHandles = new Map<string, RuntimeSessionHandle>();
+  private readonly selfReviewLoop: PersonaSelfReviewLoop;
   private readonly mcpTokens = new Map<string, { projectId: string; agentId: string; sessionId: string }>();
   private readonly agentTurnPrefs = new Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>();
   private readonly verifier: IndependentVerifier;
   private readonly selfMod: SelfModManager;
   private readonly subagentManager: SubagentManager;
   private readonly autonomyLoop: AutonomyLoop;
+  private readonly tracer: BoundaryTracer;
   private boundPort: number | null = null;
 
   constructor(
@@ -77,6 +128,7 @@ export class OrchestrationEngine {
     private readonly scrubber: SecretScrubber,
     private readonly cliRuntime?: CliStreamRuntime,
   ) {
+    this.tracer = new BoundaryTracer(db, scrubber);
     this.verifier = new IndependentVerifier(runtimeCfg, db, memory, router, nativeRuntime, acpRuntime, scrubber, cliRuntime);
     this.selfMod = new SelfModManager(runtimeCfg, scrubber);
     this.subagentManager = new SubagentManager(runtimeCfg, db, core, memory, router, scrubber, {
@@ -86,6 +138,7 @@ export class OrchestrationEngine {
       abortAndCloseAgentSession: (agent, mode) => this.abortAndCloseAgentSession(agent, mode),
       revokeMcpTokensForAgent: (agentId) => this.revokeMcpTokensForAgent(agentId),
     });
+    this.selfReviewLoop = new PersonaSelfReviewLoop(db, scrubber);
     this.autonomyLoop = new AutonomyLoop(db, core, scrubber, {
       getConfig: () => this.runtimeCfg.config,
       getQuietStatusProjection: () => this.getQuietStatusProjection(),
@@ -146,6 +199,75 @@ export class OrchestrationEngine {
           effects: [{ effectType: "meta.team_report", payload: reportPayload }],
         }));
       },
+      tryAutonomousMerge: (projectId, taskId, report) => {
+        const freshTask = this.db.getTask(taskId);
+        if (!freshTask || freshTask.status !== "verified") return;
+        if (this.db.hasInFlightTaskMergeEffect(taskId)) return;
+        const policy = this.getProjectMergePolicy(projectId);
+        const decision = evaluateMergeAuthority(policy, report, {
+          pmApproved: Boolean(freshTask.pmApprovedAt),
+          pmApprovedAt: freshTask.pmApprovedAt ?? null,
+          expectedTaskId: taskId,
+        });
+        if (!decision.authorized) return;
+        try {
+          this.handleTaskMerge({
+            commandId: newId("cmd"),
+            type: "task.merge",
+            projectId,
+            taskId,
+            strategy: "squash",
+            commitMessage: `auto-merge(${policy.mode}): verified task ${taskId}`,
+          });
+          this.db.runAtomicWrite(() => {
+            this.db.addInboxNotice(
+              "info",
+              `Queued autonomous merge for verified task ${taskId} under '${policy.mode}' authority (${decision.reason}).`,
+              { projectId },
+            );
+          });
+          this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+        } catch (err) {
+          const msg = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+          this.db.runAtomicWrite(() => {
+            this.db.addInboxNotice(
+              "action",
+              `Autonomous merge (${policy.mode}) for task ${taskId} fell back to human review: ${msg.slice(0, 160)}`,
+              { projectId },
+            );
+          });
+          this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+        }
+      },
+      onVerificationFailureReflection: (projectId, task, report) => {
+        if (!task.assignedAgentId) return;
+        const agent = this.db.getAgent(task.assignedAgentId);
+        if (!agent) return;
+        const firstFinding = report.findings[0] ?? "Independent verification failed";
+        // Avoid persisting raw untrusted check stdout; keep bounded check label or concise finding
+        const sanitizedSummary = firstFinding.startsWith("check_failed:")
+          ? firstFinding.split(":").slice(0, 2).join(":")
+          : firstFinding.slice(0, 180);
+        try {
+          this.core.commitCommand(newId("cmd"), "bot.self_review.record", () => ({
+            result: { ok: true },
+            applyProjections: () => {
+              this.selfReviewLoop.recordLesson({
+                projectId,
+                agentId: agent.id,
+                personaRole: agent.name,
+                category: "verification",
+                lesson: `Task '${task.title.slice(0, 60)}' failed verification (${sanitizedSummary})`,
+                severity: "high",
+              });
+            },
+            events: [],
+            effects: [],
+          }));
+        } catch {
+          // Best-effort reflection must not break verification flow
+        }
+      },
     });
     this.acpRuntime.setOnSessionExit?.((sessionId) => {
       this.handleAcpSessionExit(sessionId);
@@ -157,12 +279,22 @@ export class OrchestrationEngine {
     this.registerOutboxHandlers();
   }
 
+  private desktopAdapter: AgentDesktopAdapter | null = null;
+
+  public setDesktopAdapter(adapter: AgentDesktopAdapter): void {
+    this.desktopAdapter = adapter;
+  }
+
   public getAutonomyLoop(): AutonomyLoop {
     return this.autonomyLoop;
   }
 
   public getSubagentManager(): SubagentManager {
     return this.subagentManager;
+  }
+
+  public recordBoundaryTrace(input: Parameters<BoundaryTracer["recordSpan"]>[0]): void {
+    this.tracer.recordSpan(input);
   }
 
   private async abortAndCloseAgentSession(agent: AgentRecord, mode: "pause" | "hard_stop"): Promise<void> {
@@ -620,11 +752,14 @@ export class OrchestrationEngine {
           })
           .catch(() => {});
 
+        const lockedDecisions = this.db.listDecisions(projectId, { status: "locked" });
+        const decisionsBlock = formatDecisionsForPrompt(lockedDecisions);
         const goalPrompt = [
           `Delegated Goal (${goalId}) for project '${project.name}':`,
           goal,
+          ...(decisionsBlock ? ["", decisionsBlock] : []),
           "",
-          "Use your Team Lead tools (`bf_repo_tree`, `bf_repo_read`, `bf_task_create_batch`, `bf_bot_spawn`, `bf_task_dispatch`) to inspect the codebase, create a crisp task DAG, and dispatch ready root tasks with autonomous=true. The autonomous loop will verify completed tasks and wake you when all tasks pass verification or if any task blocks so you can report via `bf_report_to_manager`.",
+          "Use your Team Lead tools (`bf_decision_list`, `bf_repo_tree`, `bf_repo_read`, `bf_task_create_batch`, `bf_bot_spawn`, `bf_task_dispatch`) to inspect locked decisions and the codebase, create a crisp task DAG, and dispatch ready root tasks with autonomous=true. The autonomous loop will verify completed tasks and wake you when all tasks pass verification or if any task blocks so you can report via `bf_report_to_manager`.",
         ].join("\n");
 
         const turn = await this.runAgentTurn(pmAgentId, goalPrompt, {
@@ -759,6 +894,7 @@ export class OrchestrationEngine {
         const projectId = String(eff.payload.projectId ?? "");
         const agentId = String(eff.payload.agentId ?? "");
         const message = String(eff.payload.message ?? "");
+        const senderRole = typeof eff.payload.senderRole === "string" ? eff.payload.senderRole : "";
         const project = this.db.getProject(projectId);
         const agent = this.db.getAgent(agentId);
         if (!project || !agent || agent.status === "stopped" || agent.status === "paused") return;
@@ -779,6 +915,28 @@ export class OrchestrationEngine {
             noticeLevel: "warn",
             noticePrefix: `${agent.name} turn error`,
           });
+        } else if (senderRole === "user" && agent.scope !== "project" && turn.text.trim().length > 0) {
+          // Dual-Delivery PM Sync (Spec §3 & §7): mirror worker's direct DM reply into PM context
+          const pm = this.db
+            .listAgents(project.id)
+            .find((a) => a.scope === "project" && a.id !== agent.id && a.activeSessionId);
+          if (pm && pm.activeSessionId) {
+            const pmCopy: TimelineItem = {
+              id: newId("msg"),
+              agentId: pm.id,
+              sessionId: pm.activeSessionId,
+              seq: 0,
+              kind: "message",
+              role: "user",
+              senderAgentId: agent.id,
+              senderRole: "bot",
+              title: `Dual-Delivery DM Reply from ${agent.name}`,
+              content: `[Dual-Delivery DM Reply from ${agent.name}]: ${this.scrubber.scrub(turn.text)}`,
+              createdAt: Date.now(),
+            };
+            this.db.appendMessage(pmCopy);
+            this.core.emitDirectEvent(`bot:${pm.id}:timeline`, "timeline.item", pmCopy);
+          }
         }
 
         this.core.emitDirectEvent(`project:${projectId}:board`, "board.updated", this.getProjectBoardSnapshot(projectId));
@@ -877,7 +1035,11 @@ export class OrchestrationEngine {
       case "bot.pause":
         return this.handleBotControl(cmd.commandId, cmd.agentId, "pause");
       case "bot.stop":
-        return this.handleBotControl(cmd.commandId, cmd.agentId, "hard_stop");
+        return this.handleBotControl(cmd.commandId, cmd.agentId, "hard_stop", {
+          initiatedBy: cmd.initiatedBy,
+          requestedByAgentId: cmd.requestedByAgentId,
+          reason: cmd.reason,
+        });
       case "bot.resume":
         return this.handleBotResume(cmd);
       case "bot.update_model":
@@ -930,6 +1092,42 @@ export class OrchestrationEngine {
         return this.handleCheckpointRollback(cmd);
       case "inbox.dismiss":
         return this.handleInboxDismiss(cmd);
+      case "decision.lock":
+        return this.handleDecisionLock(cmd);
+      case "decision.supersede":
+        return this.handleDecisionSupersede(cmd);
+      case "decision.list":
+        return this.handleDecisionList(cmd);
+      case "decision.conflict.open":
+        return this.handleDecisionConflictOpen(cmd);
+      case "decision.conflict.resolve":
+        return this.handleDecisionConflictResolve(cmd);
+      case "approval.respond":
+        return this.handleApprovalRespond(cmd);
+      case "project.set_merge_authority":
+        return this.handleProjectSetMergeAuthority(cmd);
+      case "bot.self_review.record":
+        return this.handleBotSelfReviewRecord(cmd);
+      case "bot.self_review.prune":
+        return this.handleBotSelfReviewPrune(cmd);
+      case "choice_card.create":
+        return this.handleChoiceCardCreate(cmd);
+      case "choice_card.respond":
+        return this.handleChoiceCardRespond(cmd);
+      case "design_sprint.start":
+        return this.handleDesignSprintStart(cmd);
+      case "idea.brainstorm":
+        return this.handleIdeaBrainstorm(cmd);
+      case "system.profile.apply_recommended":
+        return this.handleSystemProfileApplyRecommended(cmd);
+      case "team_template.save":
+        return this.handleTeamTemplateSave(cmd);
+      case "team_template.instantiate":
+        return this.handleTeamTemplateInstantiate(cmd);
+      case "team_template.delete":
+        return this.handleTeamTemplateDelete(cmd);
+      case "task.pm_approve_merge":
+        return this.handleTaskPmApproveMerge(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -1251,9 +1449,76 @@ export class OrchestrationEngine {
     }
   }
 
-  private handleBotControl(commandId: string, agentId: string, mode: "pause" | "hard_stop") {
+  private handleBotControl(
+    commandId: string,
+    agentId: string,
+    mode: "pause" | "hard_stop",
+    meta?: { initiatedBy?: "user" | "agent"; requestedByAgentId?: string; reason?: string },
+  ) {
     const agent = this.db.getAgent(agentId);
     if (!agent) throw new Error(`Agent not found: ${agentId}`);
+
+    // Cost-safety gate (Spec §7): firing/stopping a bot initiated by an agent defaults to explicit user approval.
+    if (
+      mode === "hard_stop" &&
+      meta?.initiatedBy === "agent" &&
+      this.runtimeCfg.config.guardrails.requireApprovalForBotFire
+    ) {
+      const now = Date.now();
+      const cleanReason = this.scrubber.scrub((meta.reason ?? "Agent requested firing/stopping this bot.").trim());
+      const approval: CostApprovalRecord = {
+        id: newId("appr"),
+        kind: "bot_fire",
+        projectId: agent.projectId,
+        agentId: agent.id,
+        agentName: agent.name,
+        requestedByAgentId: meta.requestedByAgentId ?? this.metaAgentId,
+        reason: cleanReason,
+        currentProvider: agent.provider,
+        currentModel: agent.model,
+        targetProvider: null,
+        targetModel: null,
+        status: "pending",
+        resolutionNote: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+      return this.core.commitCommand(commandId, "bot.stop", () => ({
+        result: { approvalRequired: true, status: "pending_approval", approval },
+        applyProjections: () => {
+          this.db.upsertCostApproval(approval);
+          this.db.addInboxNotice(
+            "info",
+            `Approval required to fire/stop bot '${agent.name}' (${cleanReason.slice(0, 100)})`,
+            { projectId: agent.projectId ?? undefined, agentId: agent.id },
+          );
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [
+          {
+            topic: "chat:meta",
+            eventType: "chat.artifact_card",
+            payload: {
+              id: newId("card"),
+              projectId: agent.projectId ?? "global",
+              kind: "blocked",
+              title: `Approval Required: Fire Bot ${agent.name}`,
+              subtitle: cleanReason.slice(0, 160),
+              status: "pending",
+              createdAt: now,
+            },
+          },
+          statusEvt,
+        ],
+        effects: [],
+      }));
+    }
+
     const nextStatus = mode === "pause" ? "paused" : "stopped";
 
     return this.core.commitCommand(commandId, mode === "pause" ? "bot.pause" : "bot.stop", () => ({
@@ -1725,9 +1990,22 @@ export class OrchestrationEngine {
     const annotation = task.sourceAnnotationId ? this.db.getAnnotation(task.sourceAnnotationId) : null;
     const cwd = agent.worktreePath ?? project.repoPath;
 
+    const lockedDecisions = this.db.listDecisions(projectId, { status: "locked" });
+    const relevantDecisions = selectRelevantDecisions(lockedDecisions, task.title, task.specMd);
+    const decisionsBlock = formatDecisionsForPrompt(relevantDecisions);
+    const selfReviewBlock = this.selfReviewLoop.formatActivePromptBlock(project.id, agent.id);
+    const taskPrompt = [
+      `Execute task ${task.id}: ${task.title}`,
+      "",
+      "Specification:",
+      task.specMd,
+      ...(decisionsBlock ? ["", decisionsBlock] : []),
+      ...(selfReviewBlock ? ["", selfReviewBlock] : []),
+    ].join("\n");
+
     const turn = await this.runAgentTurn(
       agent.id,
-      `Execute task ${task.id}: ${task.title}\n\nSpecification:\n${task.specMd}`,
+      taskPrompt,
       {
         emitTopic: `bot:${agent.id}:timeline`,
         namespace: `project:${project.slug}`,
@@ -1955,11 +2233,10 @@ export class OrchestrationEngine {
     try {
       if (!handle) {
         this.revokeMcpTokensForAgent(agent.id);
-        const supportsMcp = agent.runtimeType === "acp_stdio" || agent.runtimeType === "cli_stream";
-        const mcpToken =
-          supportsMcp && agent.projectId
-            ? this.mintMcpToken(agent.projectId, agent.id, session.id)
-            : this.runtimeCfg.sessionToken;
+        const mcpToken = resolveBridgeToken(agent, session.id, (projectId, agentId, sessionId) =>
+          this.mintMcpToken(projectId, agentId, sessionId),
+        );
+        const supportsMcp = mcpToken !== null;
         const mcpBridgeScript = resolve(import.meta.dir, "../mcp/mcpBridge.ts");
         const mcpServers = supportsMcp
           ? [
@@ -1977,7 +2254,7 @@ export class OrchestrationEngine {
                   agent.id,
                 ],
                 env: {
-                  BOT_FACTORY_TOKEN: mcpToken,
+                  BOT_FACTORY_TOKEN: mcpToken ?? "",
                 },
               },
             ]
@@ -2358,6 +2635,30 @@ export class OrchestrationEngine {
     toolName: string,
     body: { projectId: string; agentId: string; args?: Record<string, unknown>; scoped?: boolean },
   ) {
+    const start = Date.now();
+    const res = await this.dispatchMcpToolCall(toolName, body);
+    const hasErr = Boolean(res && typeof res === "object" && "error" in res && (res as { error?: unknown }).error);
+    this.tracer.recordSpan({
+      projectId: body.projectId || null,
+      agentId: body.agentId || null,
+      boundary:
+        toolName === "bf_codemode_eval"
+          ? "codemode"
+          : toolName === "bf_desktop_snapshot" || toolName === "bf_desktop_action"
+            ? "desktop"
+            : "mcp",
+      action: toolName,
+      status: hasErr ? "error" : "ok",
+      durationMs: Date.now() - start,
+      detail: hasErr ? { error: String((res as { error?: unknown }).error) } : { ok: true },
+    });
+    return res;
+  }
+
+  private async dispatchMcpToolCall(
+    toolName: string,
+    body: { projectId: string; agentId: string; args?: Record<string, unknown>; scoped?: boolean },
+  ): Promise<unknown> {
     const args = body.args ?? {};
     const project = this.db.getProject(body.projectId);
     if (!project) return { error: "project_not_found" };
@@ -2402,6 +2703,9 @@ export class OrchestrationEngine {
           const parsedStatus = TaskStatusSchema.safeParse(args.status);
           if (!parsedStatus.success) {
             return { error: "invalid_task_status" };
+          }
+          if (!isAgentWritableTaskStatus(parsedStatus.data)) {
+            return { error: "task_status_gate_outcome_not_agent_writable" };
           }
         }
         const updateResult = this.db.runAtomicWrite(() => {
@@ -2510,6 +2814,28 @@ export class OrchestrationEngine {
           return { error: err instanceof Error ? err.message : String(err) };
         }
       }
+      case "bf_decision_conflict": {
+        const parsed = RpcCommandSchema.safeParse({
+          commandId: newId("cmd"),
+          type: "decision.conflict.open",
+          projectId: project.id,
+          decisionId: typeof args.decisionId === "string" ? args.decisionId.trim() : "",
+          decisionTitle: typeof args.decisionTitle === "string" ? args.decisionTitle.trim() || undefined : undefined,
+          agentId: agent.id,
+          taskId: typeof args.taskId === "string" ? args.taskId.trim() || undefined : undefined,
+          reason: typeof args.reason === "string" ? args.reason.trim() : "",
+          proposedAlternative: typeof args.proposedAlternative === "string" ? args.proposedAlternative.trim() : "",
+          tradeOffSummary: typeof args.tradeOffSummary === "string" ? args.tradeOffSummary.trim() : "",
+        });
+        if (!parsed.success || parsed.data.type !== "decision.conflict.open") {
+          return { error: "invalid_decision_conflict_args" };
+        }
+        try {
+          return this.handleDecisionConflictOpen(parsed.data);
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
       case "bf_subagent_spawn": {
         const name = typeof args.name === "string" ? args.name.trim() : "";
         const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
@@ -2575,6 +2901,48 @@ export class OrchestrationEngine {
         if (!subagentId) return { error: "subagent_id_required" };
         try {
           return await this.subagentManager.applySubagentPatch(agent.id, subagentId);
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
+      case "bf_codemode_eval": {
+        const code = typeof args.code === "string" ? args.code : "";
+        const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+        try {
+          return await runCodeModeEval({
+            code,
+            timeoutMs,
+            scrubber: this.scrubber,
+            callTool: async (nestedName, nestedArgs) =>
+              this.handleMcpToolCall(nestedName, {
+                projectId: project.id,
+                agentId: agent.id,
+                args: nestedArgs,
+                scoped: body.scoped,
+              }),
+          });
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
+      case "bf_desktop_snapshot": {
+        if (!this.desktopAdapter) {
+          return { error: "desktop_computer_use_consent_required" };
+        }
+        const targetApp = typeof args.targetApp === "string" && args.targetApp.trim() ? args.targetApp.trim() : undefined;
+        try {
+          const snapshot = await this.desktopAdapter.captureSnapshot(targetApp);
+          return { ok: true, snapshot };
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
+      case "bf_desktop_action": {
+        if (!this.desktopAdapter) {
+          return { error: "desktop_computer_use_consent_required" };
+        }
+        try {
+          return await this.desktopAdapter.executeAction(args);
         } catch (err) {
           return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
         }
@@ -3145,6 +3513,70 @@ export class OrchestrationEngine {
     if (!agent) throw new Error(`Agent not found: ${cmd.agentId}`);
 
     const route = this.router.resolveTarget({ provider: cmd.provider, model: cmd.model });
+
+    // Cost-safety gate (Spec §7): model swaps initiated by an agent default to explicit user approval.
+    if (
+      cmd.initiatedBy === "agent" &&
+      this.runtimeCfg.config.guardrails.requireApprovalForModelSwap &&
+      (agent.provider !== route.provider || agent.model !== route.model)
+    ) {
+      const now = Date.now();
+      const cleanReason = this.scrubber.scrub(
+        (cmd.reason ?? `Switch ${agent.name} from ${agent.provider}/${agent.model} to ${route.provider}/${route.model}.`).trim(),
+      );
+      const approval: CostApprovalRecord = {
+        id: newId("appr"),
+        kind: "model_swap",
+        projectId: agent.projectId,
+        agentId: agent.id,
+        agentName: agent.name,
+        requestedByAgentId: cmd.requestedByAgentId ?? this.metaAgentId,
+        reason: cleanReason,
+        currentProvider: agent.provider,
+        currentModel: agent.model,
+        targetProvider: route.provider,
+        targetModel: route.model,
+        status: "pending",
+        resolutionNote: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+      return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: { approvalRequired: true, status: "pending_approval", approval },
+        applyProjections: () => {
+          this.db.upsertCostApproval(approval);
+          this.db.addInboxNotice(
+            "info",
+            `Approval required to swap ${agent.name} model: ${agent.provider}/${agent.model} -> ${route.provider}/${route.model}`,
+            { projectId: agent.projectId ?? undefined, agentId: agent.id },
+          );
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [
+          {
+            topic: "chat:meta",
+            eventType: "chat.artifact_card",
+            payload: {
+              id: newId("card"),
+              projectId: agent.projectId ?? "global",
+              kind: "blocked",
+              title: `Approval Required: Swap Model on ${agent.name}`,
+              subtitle: `${agent.provider}/${agent.model} -> ${route.provider}/${route.model}`,
+              status: "pending",
+              createdAt: now,
+            },
+          },
+          statusEvt,
+        ],
+        effects: [],
+      }));
+    }
+
     let handleToClose: RuntimeSessionHandle | undefined;
 
     const resObj: { agent: AgentRecord | null } = { agent: null };
@@ -3229,25 +3661,62 @@ export class OrchestrationEngine {
     };
     const statusEvt = { topic: "global:status" as SubscriptionTopic, eventType: "status.updated", payload: null as unknown };
 
+    // Dual-Delivery PM Sync (Spec §3 & §7): direct user DM to a worker also mirrors into PM context
+    const pmAgent =
+      agent.scope !== "project" && senderRole === "user"
+        ? this.db.listAgents(project.id).find((a) => a.scope === "project" && a.id !== agent.id && a.activeSessionId) ?? null
+        : null;
+    const pmMirrorItem: TimelineItem | null =
+      pmAgent && pmAgent.activeSessionId
+        ? {
+            id: newId("msg"),
+            agentId: pmAgent.id,
+            sessionId: pmAgent.activeSessionId,
+            seq: 0,
+            kind: "message",
+            role: "user",
+            senderAgentId: null,
+            senderRole: "user",
+            title: `Dual-Delivery DM -> ${agent.name}`,
+            content: `[Dual-Delivery DM to ${agent.name}]: ${cleanMsg}`,
+            createdAt: now,
+          }
+        : null;
+
+    const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
+      { topic: `bot:${agent.id}:timeline`, eventType: "timeline.item", payload: item },
+      boardEvt,
+      statusEvt,
+    ];
+    if (pmAgent && pmMirrorItem) {
+      events.push({ topic: `bot:${pmAgent.id}:timeline`, eventType: "timeline.item", payload: pmMirrorItem });
+    }
+
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-      result: { queued: true, projectId: project.id, agentId: agent.id, messageId: item.id, item },
+      result: {
+        queued: true,
+        projectId: project.id,
+        agentId: agent.id,
+        messageId: item.id,
+        item,
+        pmSyncedAgentId: pmAgent?.id ?? null,
+      },
       applyProjections: () => {
         this.db.appendMessage(item);
+        if (pmMirrorItem) {
+          this.db.appendMessage(pmMirrorItem);
+        }
         this.db.updateAgentStatus(agent.id, "working", {
           lastSummary: `${senderRole === "orchestrator" ? "Manager message" : "Message"}: ${cleanMsg.slice(0, 60)}`,
         });
         boardEvt.payload = this.getProjectBoardSnapshot(project.id);
         statusEvt.payload = this.getQuietStatusProjection();
       },
-      events: [
-        { topic: `bot:${agent.id}:timeline`, eventType: "timeline.item", payload: item },
-        boardEvt,
-        statusEvt,
-      ],
+      events,
       effects: [
         {
           effectType: "bot.message.turn",
-          payload: { projectId: project.id, agentId: agent.id, message: cleanMsg },
+          payload: { projectId: project.id, agentId: agent.id, message: cleanMsg, senderRole },
         },
       ],
     }));
@@ -3505,7 +3974,16 @@ export class OrchestrationEngine {
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
       result: { taskId: task.id, projectId: project.id, strategy: cmd.strategy, branch, queued: true },
       applyProjections: () => {
-        this.db.addInboxNotice("info", `Merging '${task.title}' (${cmd.strategy}) into main`, {
+        const fresh = this.db.getTask(task.id);
+        if (!fresh) throw new Error(`Task not found: ${task.id}`);
+        if (fresh.status === "merged") throw new Error("task_already_merged");
+        if (fresh.status !== "verified" && !cmd.overrideReason?.trim()) {
+          throw new Error(`task_not_verified:${fresh.status}`);
+        }
+        if (this.db.hasInFlightTaskMergeEffect(task.id)) {
+          throw new Error("task_merge_already_queued");
+        }
+        this.db.addInboxNotice("info", `Merging '${fresh.title}' (${cmd.strategy}) into main`, {
           projectId: project.id,
           agentId: agent?.id,
         });
@@ -3548,12 +4026,26 @@ export class OrchestrationEngine {
       await this.abortAndCloseAgentSession(agent, "hard_stop");
     }
 
+    const mergeStart = Date.now();
     const res = await mergeBotWorktree({
       repoPath: project.repoPath,
       worktreePath: params.worktreePath,
       branch: params.branch,
       strategy: params.strategy,
       commitMessage: params.commitMessage,
+    });
+    this.tracer.recordSpan({
+      projectId: project.id,
+      agentId: agent?.id ?? null,
+      boundary: "git",
+      action: `merge:${params.strategy}`,
+      status: res.ok ? "ok" : "error",
+      durationMs: Date.now() - mergeStart,
+      detail: {
+        taskId: task.id,
+        branch: params.branch,
+        error: res.ok ? null : res.error ?? "merge_failed",
+      },
     });
 
     if (res.ok) {
@@ -3592,8 +4084,31 @@ export class OrchestrationEngine {
         );
       });
 
+      // Always enforce authoritative SQLite ledger on disk post-merge so worker commits can never plant
+      // an unauthorized .botfactory/decisions.json into main (even when SQLite has 0 decisions).
+      const existingDecisions = this.db.listDecisions(project.id);
+      try {
+        if (existingDecisions.length > 0) {
+          syncDecisionLedgerToRepo(project.repoPath, project, existingDecisions);
+        } else {
+          const plantedLedger = join(project.repoPath, ".botfactory", "decisions.json");
+          if (existsSync(plantedLedger)) {
+            rmSync(plantedLedger, { force: true });
+          }
+        }
+      } catch {
+        // Best-effort ledger enforcement after merge
+      }
+
       if (mergedTask) {
         this.core.emitDirectEvent(`project:${project.id}:board`, "task.updated", mergedTask);
+        if (params.commitMessage.startsWith("auto-merge(")) {
+          this.core.emitDirectEvent(`project:${project.id}:board`, "task.auto_merged", {
+            projectId: project.id,
+            taskId: params.taskId,
+            mergeCommitSha: res.mergeCommitSha ?? null,
+          });
+        }
       }
       this.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", this.getProjectBoardSnapshot(project.id));
       this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
@@ -3655,6 +4170,610 @@ export class OrchestrationEngine {
     }));
   }
 
+  private handleChoiceCardCreate(cmd: Extract<RpcCommand, { type: "choice_card.create" }>) {
+    const projectId = cmd.projectId ? (this.db.getProject(cmd.projectId)?.id ?? null) : null;
+    if (cmd.projectId && !projectId) {
+      throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+    const seenIds = new Set<string>();
+    for (const opt of cmd.options) {
+      if (seenIds.has(opt.id)) {
+        throw new Error(`duplicate_choice_option_id:${opt.id}`);
+      }
+      seenIds.add(opt.id);
+    }
+
+    const card: ChoiceCardRecord = {
+      id: newId("choice"),
+      projectId,
+      agentId: cmd.agentId ?? this.metaAgentId,
+      title: this.scrubber.scrub(cmd.title.trim()),
+      prompt: this.scrubber.scrub(cmd.prompt.trim()),
+      category: (cmd.category ?? "design").trim() || "design",
+      multiSelect: Boolean(cmd.multiSelect),
+      sprintId: cmd.sprintId ?? null,
+      sprintStep: cmd.sprintStep ?? null,
+      sprintStepIndex: cmd.sprintStepIndex ?? null,
+      sprintTotalSteps: cmd.sprintTotalSteps ?? null,
+      options: cmd.options.map((o) => ({
+        ...o,
+        label: this.scrubber.scrub(o.label.trim()),
+        description: o.description ? this.scrubber.scrub(o.description) : undefined,
+      })),
+      status: "open",
+      response: null,
+      createdAt: Date.now(),
+      answeredAt: null,
+    };
+
+    const resObj = { card };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.upsertChoiceCard(card);
+      },
+      events: [{ topic: "chat:meta" as SubscriptionTopic, eventType: "choice_card.created", payload: card }],
+      effects: [],
+    }));
+  }
+
+  private handleChoiceCardRespond(cmd: Extract<RpcCommand, { type: "choice_card.respond" }>) {
+    const existing = this.db.getChoiceCard(cmd.cardId);
+    if (!existing) {
+      throw new Error(`choice_card_not_found:${cmd.cardId}`);
+    }
+    if (existing.status !== "open") {
+      throw new Error(`choice_card_already_answered:${cmd.cardId}`);
+    }
+
+    const optionById = new Map(existing.options.map((o) => [o.id, o]));
+    const uniqueSelected = [...new Set(cmd.selectedOptionIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueSelected.length === 0) {
+      throw new Error("choice_card_selection_required");
+    }
+    if (!existing.multiSelect && uniqueSelected.length > 1) {
+      throw new Error("choice_card_single_select_only");
+    }
+    for (const id of uniqueSelected) {
+      if (!optionById.has(id)) {
+        throw new Error(`invalid_choice_option_id:${id}`);
+      }
+    }
+
+    const cleanComments: Record<string, string> = {};
+    for (const [optId, rawText] of Object.entries(cmd.commentsByOption ?? {})) {
+      if (!optionById.has(optId)) continue;
+      const scrubbed = this.scrubber.scrub(String(rawText ?? "").trim());
+      if (scrubbed.length > 0) {
+        cleanComments[optId] = scrubbed.slice(0, 2000);
+      }
+    }
+
+    const extractedTokens: Record<string, string> = {};
+    const codeSnippets: string[] = [];
+    for (const id of uniqueSelected) {
+      const opt = optionById.get(id)!;
+      if (opt.tokens) {
+        for (const [k, v] of Object.entries(opt.tokens)) {
+          extractedTokens[k] = v;
+        }
+      }
+      if (opt.codeSnippet?.trim()) {
+        codeSnippets.push(opt.codeSnippet.trim());
+      }
+    }
+
+    const cleanSnapshots: Record<string, string> = {};
+    for (const [optId, snap] of Object.entries(cmd.frozenSnapshots ?? {})) {
+      if (!optionById.has(optId)) continue;
+      const text = this.scrubber.scrub(String(snap ?? "").trim());
+      if (text.length > 0) {
+        cleanSnapshots[optId] = text.slice(0, 24_000);
+      }
+    }
+    // Guarantee every option has a frozen static summary even if iframe did not post one
+    for (const opt of existing.options) {
+      if (!cleanSnapshots[opt.id]) {
+        cleanSnapshots[opt.id] = `${opt.label}${opt.description ? ` — ${opt.description}` : ""}`;
+      }
+    }
+
+    const cleanCustomReply = cmd.customReply?.trim()
+      ? this.scrubber.scrub(cmd.customReply.trim()).slice(0, 4000)
+      : undefined;
+
+    const extractedCode = codeSnippets.length > 0 ? codeSnippets.join("\n").slice(0, 16_000) : undefined;
+    const now = Date.now();
+
+    const response: ChoiceCardResponsePayload = {
+      selectedOptionIds: uniqueSelected,
+      commentsByOption: cleanComments,
+      ...(cleanCustomReply ? { customReply: cleanCustomReply } : {}),
+      extractedTokens,
+      ...(extractedCode ? { extractedCode } : {}),
+      frozenSnapshots: cleanSnapshots,
+    };
+
+    const project = existing.projectId ? this.db.getProject(existing.projectId) : null;
+    const selectedLabels = uniqueSelected
+      .map((id) => optionById.get(id)?.label ?? id)
+      .join(", ");
+    const commentLines = Object.entries(cleanComments)
+      .map(([id, text]) => `${optionById.get(id)?.label ?? id}: ${text}`)
+      .join("; ");
+    const choiceSummaryParts = [
+      `Selected: ${selectedLabels || uniqueSelected.join(", ")}`,
+      ...(cleanCustomReply ? [`Note: ${cleanCustomReply}`] : []),
+      ...(commentLines ? [`Comments: ${commentLines}`] : []),
+    ];
+    const choiceSummary = choiceSummaryParts.join(" | ").slice(0, 3900);
+    const tokenSnippet =
+      Object.keys(extractedTokens).length > 0
+        ? JSON.stringify(extractedTokens, null, 2)
+        : null;
+    const combinedArtifactSnippet =
+      [extractedCode, tokenSnippet].filter(Boolean).join("\n\n").slice(0, 11_500) || null;
+
+    const updatedCard: ChoiceCardRecord = {
+      ...existing,
+      status: "answered",
+      response,
+      answeredAt: now,
+    };
+
+    let nextSprintCard: ChoiceCardRecord | null = null;
+    if (
+      existing.sprintId &&
+      existing.sprintStepIndex !== null &&
+      existing.sprintTotalSteps !== null &&
+      existing.sprintStepIndex + 1 < existing.sprintTotalSteps
+    ) {
+      const nextTpl = getDesignSprintRoundTemplate(existing.sprintStepIndex + 1);
+      if (nextTpl) {
+        nextSprintCard = {
+          id: newId("choice"),
+          projectId: existing.projectId,
+          agentId: existing.agentId ?? this.metaAgentId,
+          title: nextTpl.title,
+          prompt: nextTpl.prompt,
+          category: nextTpl.category,
+          multiSelect: false,
+          sprintId: existing.sprintId,
+          sprintStep: nextTpl.step,
+          sprintStepIndex: nextTpl.stepIndex,
+          sprintTotalSteps: nextTpl.totalSteps,
+          options: nextTpl.options,
+          status: "open",
+          response: null,
+          createdAt: now + 1,
+          answeredAt: null,
+        };
+      }
+    }
+
+    const resObj: {
+      card: ChoiceCardRecord;
+      nextCard: ChoiceCardRecord | null;
+      compiledTokens: { cssPath: string; jsonPath: string; tokenCount: number } | null;
+    } = {
+      card: updatedCard,
+      nextCard: nextSprintCard,
+      compiledTokens: null,
+    };
+
+    const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
+      { topic: "chat:meta", eventType: "choice_card.updated", payload: updatedCard },
+    ];
+    if (nextSprintCard) {
+      events.push({ topic: "chat:meta", eventType: "choice_card.created", payload: nextSprintCard });
+    }
+    const boardEvt = project
+      ? {
+          topic: `project:${project.id}:board` as SubscriptionTopic,
+          eventType: "board.updated",
+          payload: null as unknown,
+        }
+      : null;
+    if (boardEvt) events.push(boardEvt);
+
+    let decisionsToSync: DecisionRecord[] | null = null;
+    const commitRes = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        const fresh = this.db.getChoiceCard(cmd.cardId);
+        if (!fresh || fresh.status !== "open") {
+          throw new Error(`choice_card_already_answered:${cmd.cardId}`);
+        }
+        if (project) {
+          const locked = this.db.createLockedDecision({
+            projectId: project.id,
+            title: existing.title.slice(0, 200),
+            summary: choiceSummary,
+            category: existing.category || "design",
+            tags: existing.sprintStep ? ["design-sprint", existing.sprintStep] : ["choice-card"],
+            sourceKind: "choice_widget",
+            sourceWidgetId: existing.id,
+            artifactSnippet: combinedArtifactSnippet,
+            userComments: commentLines || cleanCustomReply || null,
+            createdBy: "user",
+          });
+          response.decisionId = locked.id;
+          decisionsToSync = this.db.listDecisions(project.id);
+        }
+        this.db.upsertChoiceCard(updatedCard);
+        if (nextSprintCard) {
+          this.db.upsertChoiceCard(nextSprintCard);
+        }
+        if (boardEvt && project) {
+          boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        }
+      },
+      events,
+      effects: [],
+    }));
+
+    if (project?.repoPath && decisionsToSync) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, decisionsToSync);
+      } catch (err) {
+        console.warn(
+          "[bot-factory] choice_card ledger sync warning:",
+          this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        );
+      }
+    }
+
+    // If user chose the "design_sprint" option from an /idea choice card, launch Round 1 of the 5-round Design System Sprint.
+    if (!existing.sprintId && uniqueSelected.includes("design_sprint") && !nextSprintCard) {
+      const sprintStart = this.handleDesignSprintStart({
+        commandId: `${cmd.commandId}_sprint`,
+        type: "design_sprint.start",
+        projectId: existing.projectId ?? undefined,
+        title: `Design Sprint: ${existing.title.replace(/^Lock Direction:\s*/i, "").slice(0, 120)}`,
+      }) as { card?: ChoiceCardRecord };
+      if (sprintStart?.card) {
+        resObj.nextCard = sprintStart.card;
+      }
+    }
+
+    // If this was the final sprint round, compile all 5 rounds into repo-native design tokens
+    if (
+      existing.sprintId &&
+      existing.sprintStepIndex !== null &&
+      existing.sprintTotalSteps !== null &&
+      existing.sprintStepIndex + 1 >= existing.sprintTotalSteps &&
+      project?.repoPath
+    ) {
+      try {
+        const sprintCards = this.db.listSprintChoiceCards(existing.sprintId);
+        const compiled = compileDesignSprintTokensToRepo({
+          repoPath: project.repoPath,
+          sprintId: existing.sprintId,
+          cards: sprintCards,
+        });
+        resObj.compiledTokens = compiled;
+      } catch (err) {
+        console.warn(
+          "[bot-factory] design sprint token compile warning:",
+          this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        );
+      }
+    }
+
+    return commitRes;
+  }
+
+  private handleDesignSprintStart(cmd: Extract<RpcCommand, { type: "design_sprint.start" }>) {
+    const projectId = cmd.projectId ? (this.db.getProject(cmd.projectId)?.id ?? null) : null;
+    if (cmd.projectId && !projectId) {
+      throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+    const tpl = getDesignSprintRoundTemplate(0);
+    if (!tpl) {
+      throw new Error("design_sprint_template_missing");
+    }
+    const sprintId = newId("sprint");
+    const card: ChoiceCardRecord = {
+      id: newId("choice"),
+      projectId,
+      agentId: this.metaAgentId,
+      title: cmd.title?.trim() ? `${this.scrubber.scrub(cmd.title.trim())} — ${tpl.title}` : tpl.title,
+      prompt: tpl.prompt,
+      category: tpl.category,
+      multiSelect: false,
+      sprintId,
+      sprintStep: tpl.step,
+      sprintStepIndex: tpl.stepIndex,
+      sprintTotalSteps: tpl.totalSteps,
+      options: tpl.options,
+      status: "open",
+      response: null,
+      createdAt: Date.now(),
+      answeredAt: null,
+    };
+
+    const resObj = { sprintId, card };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.upsertChoiceCard(card);
+      },
+      events: [{ topic: "chat:meta" as SubscriptionTopic, eventType: "choice_card.created", payload: card }],
+      effects: [],
+    }));
+  }
+
+  private handleIdeaBrainstorm(cmd: Extract<RpcCommand, { type: "idea.brainstorm" }>) {
+    const meta = this.ensureMetaOrchestrator();
+    const sessionId = meta.activeSessionId ?? newId("sess");
+    const project = cmd.projectId ? this.db.getProject(cmd.projectId) : null;
+    if (cmd.projectId && !project) {
+      throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+
+    const cleanPrompt = this.scrubber.scrub(cmd.prompt.trim());
+    const brainstorm = runDynamicIdeaBrainstorm({
+      prompt: cleanPrompt,
+      repoPath: project?.repoPath ?? null,
+    });
+    const now = Date.now();
+    const userMsg: TimelineItem = {
+      id: newId("msg"),
+      agentId: meta.id,
+      sessionId,
+      seq: 0,
+      kind: "message",
+      role: "user",
+      senderAgentId: null,
+      senderRole: "user",
+      content: cleanPrompt.startsWith("/idea") ? cleanPrompt : `/idea ${cleanPrompt}`,
+      createdAt: now,
+    };
+    const assistantMsg: TimelineItem = {
+      id: newId("msg"),
+      agentId: meta.id,
+      sessionId,
+      seq: 0,
+      kind: "message",
+      role: "assistant",
+      senderAgentId: meta.id,
+      senderRole: "orchestrator",
+      title: `Dynamic /idea 3-Bot Panel: ${brainstorm.title}`,
+      content: brainstorm.planMarkdown,
+      createdAt: now + 1,
+    };
+
+    const ideaChoiceCard: ChoiceCardRecord = {
+      id: newId("choice"),
+      projectId: project?.id ?? null,
+      agentId: meta.id,
+      title: `Lock Direction: ${brainstorm.title.slice(0, 130)}`,
+      prompt: `Choose how to lock the /idea specialist panel recommendations into your Decision Ledger${project ? " and Plan.md" : ""}.`,
+      category: "architecture",
+      multiSelect: false,
+      sprintId: null,
+      sprintStep: null,
+      sprintStepIndex: null,
+      sprintTotalSteps: null,
+      options: [
+        ...brainstorm.specialists.slice(0, 3).map((spec, idx) => ({
+          id: `spec_${idx + 1}`,
+          kind: "text" as const,
+          label: `${spec.handle}: ${spec.roleTitle}`.slice(0, 96),
+          description: (spec.keyRecommendations[0] ?? spec.focus).slice(0, 260),
+          recommended: idx === 0,
+        })),
+        {
+          id: "design_sprint",
+          kind: "text" as const,
+          label: "Launch 5-Round Guided Design System Sprint",
+          description: "Step through Layout, Typography, Surfaces, Buttons & Data Density choice cards and compile design tokens.",
+        },
+      ],
+      status: "open",
+      response: null,
+      createdAt: now + 3,
+      answeredAt: null,
+    };
+
+    const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown }> = [
+      { topic: "chat:meta", eventType: "chat.message", payload: userMsg },
+      { topic: "chat:meta", eventType: "chat.message", payload: assistantMsg },
+      { topic: "chat:meta", eventType: "choice_card.created", payload: ideaChoiceCard },
+    ];
+    if (project && brainstorm.savedDraftPath) {
+      events.push({
+        topic: "chat:meta",
+        eventType: "chat.artifact_card",
+        payload: {
+          id: newId("card"),
+          projectId: project.id,
+          title: `Idea Brief: ${brainstorm.title}`,
+          subtitle: `3 dynamic specialists (${brainstorm.specialists.map((s) => s.handle).join(", ")}) -> ${brainstorm.savedDraftPath}`,
+          artifactPath: brainstorm.savedDraftPath,
+          createdAt: now + 2,
+        },
+      });
+    }
+
+    const resObj = { brainstorm, choiceCard: ideaChoiceCard };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.appendMessage(userMsg);
+        this.db.appendMessage(assistantMsg);
+        this.db.upsertChoiceCard(ideaChoiceCard);
+      },
+      events,
+      effects: [],
+    }));
+  }
+
+  private handleSystemProfileApplyRecommended(cmd: Extract<RpcCommand, { type: "system.profile.apply_recommended" }>) {
+    const profile = probeMachineProfile({
+      rootDir: this.runtimeCfg.rootDir,
+      config: this.runtimeCfg.config,
+      forceRefresh: true,
+    });
+    const patchJson = JSON.stringify({
+      guardrails: {
+        maxConcurrentBotsPerProject: profile.recommendations.maxConcurrentPeers,
+        maxSubagentsPerBot: profile.recommendations.maxSubagentsPerPeer,
+      },
+    });
+    const updated = this.handleConfigUpdate({
+      commandId: cmd.commandId,
+      type: "config.update",
+      patchJson,
+    });
+    return {
+      profile,
+      applied: profile.recommendations,
+      configUpdate: updated,
+    };
+  }
+
+  private handleTeamTemplateSave(cmd: Extract<RpcCommand, { type: "team_template.save" }>) {
+    const start = Date.now();
+    let members: TeamTemplateMember[] = cmd.members ? [...cmd.members] : [];
+    const sourceProject = cmd.sourceProjectId ? this.db.getProject(cmd.sourceProjectId) : null;
+    if (cmd.sourceProjectId && !sourceProject) {
+      throw new Error(`project_not_found:${cmd.sourceProjectId}`);
+    }
+    if (members.length === 0 && sourceProject) {
+      const existingBots = this.db
+        .listAgents(sourceProject.id)
+        .filter((a) => (a.scope === "peer" || a.scope === "verifier") && a.status !== "stopped");
+      members = existingBots.slice(0, 8).map((a) => ({
+        name: a.name,
+        scope: a.scope === "verifier" ? "verifier" : "peer",
+        provider: a.provider,
+        model: a.model,
+      }));
+    }
+    if (members.length === 0) {
+      throw new Error("team_template_members_required");
+    }
+
+    const now = Date.now();
+    const template: TeamTemplateRecord = {
+      id: newId("team"),
+      name: this.scrubber.scrub(cmd.name.trim()),
+      description: this.scrubber.scrub((cmd.description ?? "").trim()),
+      sourceProjectId: sourceProject?.id ?? null,
+      members,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const resObj = { template };
+    const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        this.db.upsertTeamTemplate(template);
+      },
+      events: [{ topic: "global:status" as SubscriptionTopic, eventType: "team_template.saved", payload: template }],
+      effects: [],
+    }));
+    this.tracer.recordSpan({
+      projectId: sourceProject?.id ?? null,
+      agentId: this.metaAgentId,
+      boundary: "team",
+      action: "team_template.save",
+      status: "ok",
+      durationMs: Date.now() - start,
+      detail: { templateId: template.id, memberCount: members.length },
+    });
+    return committed;
+  }
+
+  private handleTeamTemplateInstantiate(cmd: Extract<RpcCommand, { type: "team_template.instantiate" }>) {
+    const start = Date.now();
+    const existingReceipt = this.db.getCommandReceipt(cmd.commandId);
+    if (existingReceipt !== null) {
+      return existingReceipt;
+    }
+
+    const template = this.db.getTeamTemplate(cmd.templateId);
+    if (!template) throw new Error(`team_template_not_found:${cmd.templateId}`);
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+
+    const existingActivePeers = this.db
+      .listAgents(project.id)
+      .filter((a) => a.scope === "peer" && a.status !== "stopped");
+    const peerMembersToSpawn = template.members.filter((m) => m.scope === "peer").length;
+    const maxBots = this.runtimeCfg.config.guardrails.maxConcurrentBotsPerProject;
+    if (existingActivePeers.length + peerMembersToSpawn > maxBots) {
+      throw new Error(
+        `max_concurrent_bots_reached:${existingActivePeers.length}+${peerMembersToSpawn}>${maxBots}`,
+      );
+    }
+    for (const m of template.members) {
+      const intent = m.scope === "verifier" ? "verifier_default" : "coding_parallel";
+      if (m.provider && m.model) {
+        this.router.resolveTarget({ provider: m.provider, model: m.model });
+      } else {
+        this.router.resolveIntent(intent, { projectOverrides: project.routingOverrides });
+      }
+    }
+
+    const prefix = cmd.namePrefix?.trim() ? `${cmd.namePrefix.trim()}-` : "";
+    const spawned: AgentRecord[] = [];
+    for (let i = 0; i < template.members.length; i++) {
+      const m = template.members[i];
+      if (!m) continue;
+      const res = this.handleBotSpawn({
+        commandId: `${cmd.commandId}_m${i}`,
+        type: "bot.spawn",
+        projectId: project.id,
+        name: `${prefix}${m.name}`.slice(0, 80),
+        scope: m.scope,
+        provider: m.provider,
+        model: m.model,
+        autonomyLevel: m.autonomyLevel,
+        reasoningEffort: m.reasoningEffort,
+      }) as { agent: AgentRecord };
+      if (res?.agent) spawned.push(res.agent);
+    }
+
+    const resObj = { template, projectId: project.id, spawned };
+    const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {},
+      events: [
+        {
+          topic: "global:status" as SubscriptionTopic,
+          eventType: "team_template.instantiated",
+          payload: { templateId: template.id, projectId: project.id, spawnedIds: spawned.map((a) => a.id) },
+        },
+      ],
+      effects: [],
+    }));
+
+    this.tracer.recordSpan({
+      projectId: project.id,
+      agentId: this.metaAgentId,
+      boundary: "team",
+      action: "team_template.instantiate",
+      status: "ok",
+      durationMs: Date.now() - start,
+      detail: { templateId: template.id, spawnedCount: spawned.length },
+    });
+    return committed;
+  }
+
+  private handleTeamTemplateDelete(cmd: Extract<RpcCommand, { type: "team_template.delete" }>) {
+    const resObj = { templateId: cmd.templateId, deleted: false };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        resObj.deleted = this.db.deleteTeamTemplate(cmd.templateId);
+      },
+      events: [{ topic: "global:status" as SubscriptionTopic, eventType: "team_template.deleted", payload: resObj }],
+      effects: [],
+    }));
+  }
   private buildConciseProjectSummary(projectId: string): string {
     const project = this.db.getProject(projectId);
     if (!project) return "";
@@ -3737,10 +4856,385 @@ export class OrchestrationEngine {
     return JSON.parse(this.scrubber.scrub(JSON.stringify(rawSnapshot))) as typeof rawSnapshot;
   }
 
+  private handleDecisionConflictOpen(cmd: Extract<RpcCommand, { type: "decision.conflict.open" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+
+    const repoDecisions = loadLockedDecisionsFromRepo(project.repoPath);
+    const matched = repoDecisions.find((d) => d.id.toUpperCase() === cmd.decisionId.toUpperCase());
+    const decisionTitle = this.scrubber.scrub(cmd.decisionTitle?.trim() || matched?.title || cmd.decisionId);
+    const reason = this.scrubber.scrub(cmd.reason.trim());
+    const proposedAlternative = this.scrubber.scrub(cmd.proposedAlternative.trim());
+    const tradeOffSummary = this.scrubber.scrub(cmd.tradeOffSummary.trim());
+
+    const now = Date.now();
+    const conflict: DecisionConflictRecord = {
+      id: newId("conf"),
+      projectId: project.id,
+      decisionId: cmd.decisionId.toUpperCase(),
+      decisionTitle,
+      agentId: cmd.agentId ?? null,
+      taskId: cmd.taskId ?? null,
+      reason,
+      proposedAlternative,
+      tradeOffSummary,
+      status: "open",
+      resolution: null,
+      resolutionNote: null,
+      supersededByDecisionId: null,
+      resolvedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { conflict },
+      applyProjections: () => {
+        this.db.upsertDecisionConflict(conflict);
+        this.db.addInboxNotice(
+          "info",
+          `Decision Conflict on ${conflict.decisionId} (${conflict.decisionTitle}): ${reason.slice(0, 110)}`,
+          { projectId: project.id, agentId: conflict.agentId ?? undefined },
+        );
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [
+        { topic: `project:${project.id}:board`, eventType: "conflict.opened", payload: conflict },
+        {
+          topic: "chat:meta",
+          eventType: "chat.artifact_card",
+          payload: {
+            id: newId("card"),
+            projectId: project.id,
+            kind: "blocked",
+            title: `Conflict Card: ${conflict.decisionId} — ${conflict.decisionTitle}`,
+            subtitle: reason.slice(0, 160),
+            status: "open",
+            createdAt: now,
+          },
+        },
+        boardEvt,
+        statusEvt,
+      ],
+      effects: [],
+    }));
+  }
+
+  private handleDecisionConflictResolve(cmd: Extract<RpcCommand, { type: "decision.conflict.resolve" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const existing = this.db.getDecisionConflict(cmd.conflictId);
+    if (!existing) throw new Error(`conflict_not_found:${cmd.conflictId}`);
+    if (existing.projectId !== project.id) throw new Error("conflict_project_mismatch");
+    if (existing.status === "resolved") throw new Error(`conflict_already_resolved:${cmd.conflictId}`);
+
+    const cleanNote = cmd.note ? this.scrubber.scrub(cmd.note.trim()) : null;
+    const cleanAdjusted = cmd.adjustedSummary ? this.scrubber.scrub(cmd.adjustedSummary.trim()) : null;
+    if (cmd.resolution === "adjust_decision" && !cleanAdjusted) {
+      throw new Error("adjusted_summary_required_for_adjust_decision");
+    }
+
+    const hasSqliteDecision =
+      cmd.resolution === "adjust_decision" && cleanAdjusted
+        ? Boolean(this.db.getDecision(project.id, existing.decisionId))
+        : false;
+    let supersededByDecisionId: string | null = null;
+    let appliedLedgerBackup: { ledgerPath: string; previousContent: string | null } | null = null;
+    let decisionsToSync: DecisionRecord[] | null = null;
+    if (cmd.resolution === "adjust_decision" && cleanAdjusted && !hasSqliteDecision) {
+      const applied = applyAdjustedDecisionToLedgerFile({
+        repoPath: project.repoPath,
+        projectId: project.id,
+        projectName: project.name,
+        projectSlug: project.slug,
+        oldDecisionId: existing.decisionId,
+        fallbackTitle: existing.decisionTitle,
+        adjustedSummary: cleanAdjusted,
+        note: cleanNote,
+      });
+      supersededByDecisionId = applied.newDecisionId;
+      appliedLedgerBackup = { ledgerPath: applied.ledgerPath, previousContent: applied.previousContent };
+    }
+
+    const now = Date.now();
+    const resolved: DecisionConflictRecord = {
+      ...existing,
+      status: "resolved",
+      resolution: cmd.resolution,
+      resolutionNote: cleanNote,
+      supersededByDecisionId,
+      resolvedAt: now,
+      updatedAt: now,
+    };
+
+    const meta = this.ensureMetaOrchestrator();
+    const discussMsg: TimelineItem | null =
+      cmd.resolution === "discuss" && meta.activeSessionId
+        ? {
+            id: newId("msg"),
+            agentId: meta.id,
+            sessionId: meta.activeSessionId,
+            seq: 0,
+            kind: "message",
+            role: "assistant",
+            senderAgentId: meta.id,
+            senderRole: "orchestrator",
+            title: `Discussing Conflict on ${existing.decisionId}`,
+            content: [
+              `Let's talk through the trade-off on **${existing.decisionId}** (${existing.decisionTitle}):`,
+              `- **Conflict:** ${existing.reason}`,
+              `- **Trade-off if kept exact:** ${existing.tradeOffSummary}`,
+              `- **Proposed alternative:** ${existing.proposedAlternative}`,
+              ...(cleanNote ? [`- **Your note:** ${cleanNote}`] : []),
+              "",
+              "Reply with how you want to proceed, and I will keep or supersede the locked decision.",
+            ].join("\n"),
+            createdAt: now,
+          }
+        : null;
+
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const resultPayload: { conflict: DecisionConflictRecord; supersededByDecisionId: string | null } = {
+      conflict: resolved,
+      supersededByDecisionId,
+    };
+
+    try {
+      const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: resultPayload,
+        applyProjections: () => {
+          const fresh = this.db.getDecisionConflict(cmd.conflictId);
+          if (!fresh || fresh.status !== "open") {
+            throw new Error(`conflict_already_resolved:${cmd.conflictId}`);
+          }
+          if (cmd.resolution === "adjust_decision" && cleanAdjusted && hasSqliteDecision) {
+            const sup = this.db.supersedeDecision({
+              projectId: project.id,
+              oldDecisionId: existing.decisionId,
+              newSummary: cleanAdjusted,
+              userComments: cleanNote,
+              createdBy: "user",
+            });
+            supersededByDecisionId = sup.replacement.id;
+            resolved.supersededByDecisionId = supersededByDecisionId;
+            resultPayload.supersededByDecisionId = supersededByDecisionId;
+            decisionsToSync = this.db.listDecisions(project.id);
+          }
+          this.db.upsertDecisionConflict(resolved);
+          if (discussMsg) {
+            this.db.appendMessage(discussMsg);
+          }
+          const summaryLabel =
+            cmd.resolution === "keep_exact"
+              ? `Kept exact ${existing.decisionId}`
+              : cmd.resolution === "adjust_decision"
+                ? `Adjusted ${existing.decisionId} -> ${supersededByDecisionId}`
+                : `Opened discussion for ${existing.decisionId}`;
+          this.db.addInboxNotice("info", `Conflict resolved: ${summaryLabel}`, {
+            projectId: project.id,
+            agentId: existing.agentId ?? undefined,
+          });
+          boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [
+          { topic: `project:${project.id}:board`, eventType: "conflict.resolved", payload: resolved },
+          ...(discussMsg ? [{ topic: "chat:meta" as SubscriptionTopic, eventType: "chat.message", payload: discussMsg }] : []),
+          boardEvt,
+          statusEvt,
+        ],
+        effects: [],
+      }));
+      if (decisionsToSync && project.repoPath) {
+        try {
+          syncDecisionLedgerToRepo(project.repoPath, project, decisionsToSync);
+        } catch (err) {
+          console.warn(
+            "[bot-factory] conflict adjust ledger sync warning:",
+            this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+          );
+        }
+      }
+      return committed;
+    } catch (err) {
+      if (appliedLedgerBackup) {
+        restoreLedgerFileBestEffort(appliedLedgerBackup.ledgerPath, appliedLedgerBackup.previousContent);
+      }
+      throw err;
+    }
+  }
+
+  private handleApprovalRespond(cmd: Extract<RpcCommand, { type: "approval.respond" }>) {
+    const existing = this.db.getCostApproval(cmd.approvalId);
+    if (!existing) throw new Error(`approval_not_found:${cmd.approvalId}`);
+    if (existing.status !== "pending") throw new Error(`approval_already_resolved:${cmd.approvalId}:${existing.status}`);
+
+    const now = Date.now();
+    const cleanNote = cmd.note ? this.scrubber.scrub(cmd.note.trim()) : null;
+    const nextStatus = cmd.decision === "approve" ? "approved" : "denied";
+    const updatedApproval: CostApprovalRecord = {
+      ...existing,
+      status: nextStatus,
+      resolutionNote: cleanNote,
+      updatedAt: now,
+    };
+
+    if (cmd.decision === "deny") {
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+      return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: { approval: updatedApproval, executed: false },
+        applyProjections: () => {
+          this.db.upsertCostApproval(updatedApproval);
+          this.db.addInboxNotice(
+            "info",
+            `Denied ${existing.kind === "model_swap" ? "model swap" : "bot fire"} for ${existing.agentName}`,
+            { projectId: existing.projectId ?? undefined, agentId: existing.agentId },
+          );
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [statusEvt],
+        effects: [],
+      }));
+    }
+
+    // Approved: atomically mark approved AND apply the guarded mutation!
+    const agent = this.db.getAgent(existing.agentId);
+    if (!agent) throw new Error(`Agent not found: ${existing.agentId}`);
+
+    if (existing.kind === "model_swap") {
+      if (!existing.targetProvider || !existing.targetModel) {
+        throw new Error("approval_missing_target_model");
+      }
+      const route = this.router.resolveTarget({ provider: existing.targetProvider, model: existing.targetModel });
+      let handleToClose: RuntimeSessionHandle | undefined;
+      const resObj: { approval: CostApprovalRecord; executed: boolean; agent: AgentRecord | null } = {
+        approval: updatedApproval,
+        executed: true,
+        agent: null,
+      };
+      const boardEvt = agent.projectId
+        ? {
+            topic: `project:${agent.projectId}:board` as SubscriptionTopic,
+            eventType: "board.updated",
+            payload: null as unknown,
+          }
+        : null;
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+
+      const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: resObj,
+        applyProjections: () => {
+          this.db.upsertCostApproval(updatedApproval);
+          let updated = this.db.updateAgentModel(agent.id, route.provider, route.model, route.runtimeKind);
+          if (!updated) throw new Error(`Agent not found: ${agent.id}`);
+          if (updated.status !== "working" && updated.activeSessionId) {
+            const cached = this.sessionHandles.get(updated.activeSessionId);
+            if (cached) {
+              this.sessionHandles.delete(updated.activeSessionId);
+              this.revokeMcpTokensForAgent(updated.id);
+              handleToClose = cached;
+              if (updated.pid !== null) {
+                this.db.updateAgentStatus(updated.id, updated.status, { pid: null });
+                updated = this.db.getAgent(updated.id) ?? updated;
+              }
+            }
+          }
+          resObj.agent = updated;
+          this.db.addInboxNotice(
+            "info",
+            `Approved model swap on ${updated.name}: ${route.provider}/${route.model}`,
+            { projectId: updated.projectId ?? undefined, agentId: updated.id },
+          );
+          if (boardEvt && updated.projectId) {
+            boardEvt.payload = this.getProjectBoardSnapshot(updated.projectId);
+          }
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [...(boardEvt ? [boardEvt] : []), statusEvt],
+        effects: [],
+      }));
+
+      if (handleToClose) {
+        void this.getRuntime(handleToClose.runtimeKind).closeSession(handleToClose).catch(() => {});
+      }
+      return committed;
+    }
+
+    // Approved bot_fire: mark approved + hard-stop the target bot
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+    const boardEvt = agent.projectId
+      ? {
+          topic: `project:${agent.projectId}:board` as SubscriptionTopic,
+          eventType: "board.updated",
+          payload: null as unknown,
+        }
+      : null;
+
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { approval: updatedApproval, executed: true, agentId: agent.id, status: "stopped" },
+      applyProjections: () => {
+        this.db.upsertCostApproval(updatedApproval);
+        this.db.updateAgentStatus(agent.id, "stopped", {
+          pid: null,
+          lastSummary: "Fired/stopped with operator approval",
+        });
+        this.db.addInboxNotice("info", `Approved firing/stopping bot '${agent.name}'`, {
+          projectId: agent.projectId ?? undefined,
+          agentId: agent.id,
+        });
+        if (boardEvt && agent.projectId) {
+          boardEvt.payload = this.getProjectBoardSnapshot(agent.projectId);
+        }
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [
+        { topic: `bot:${agent.id}:timeline`, eventType: "agent.status", payload: { agentId: agent.id, status: "stopped" } },
+        ...(boardEvt ? [boardEvt] : []),
+        statusEvt,
+      ],
+      effects: [{ effectType: "bot.abort", payload: { agentId: agent.id, mode: "hard_stop" } }],
+    }));
+  }
+
   public getQuietStatusProjection(): QuietStatusProjection {
     const counts = this.db.getQuietStatusCounts();
     const rawPending = this.acpRuntime.listPendingPermissions?.() ?? [];
     const pendingPermissions = rawPending.map((p) => this.toPermissionRequestRecord(p));
+    const openConflicts = this.db.listDecisionConflicts({ status: "open", limit: 30 });
+    const pendingApprovals = this.db.listCostApprovals({ status: "pending", limit: 30 });
     const activeGoals = this.autonomyLoop.listGoals().filter((g) => g.status === "active");
     return {
       ...counts,
@@ -3748,6 +5242,10 @@ export class OrchestrationEngine {
       unknownAdmissions: this.db.listUnknownAdmissions(),
       pendingPermissionsCount: pendingPermissions.length,
       pendingPermissions,
+      openConflictsCount: openConflicts.length,
+      openConflicts,
+      pendingApprovalsCount: pendingApprovals.length,
+      pendingApprovals,
       ...(activeGoals.length > 0 ? { activeGoals } : {}),
     };
   }
@@ -3771,6 +5269,195 @@ export class OrchestrationEngine {
       agent: this.db.getAgent(this.metaAgentId),
       messages: this.db.listAgentTimeline(this.metaAgentId, 80).filter((m) => m.kind === "message"),
       cards: this.db.listRecentEvents("chat:meta", "chat.artifact_card", 20),
+      choiceCards: this.db.listChoiceCards(30),
+    };
+  }
+
+  private handleDecisionLock(cmd: Extract<RpcCommand, { type: "decision.lock" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+
+    const cleanTitle = this.scrubber.scrub(cmd.title.trim());
+    const cleanSummary = this.scrubber.scrub(cmd.summary.trim());
+    if (!cleanTitle || !cleanSummary) {
+      throw new Error("decision_title_and_summary_required");
+    }
+    const cleanCategory = cmd.category ? this.scrubber.scrub(cmd.category.trim()).slice(0, 64) : "general";
+    const cleanTags = (cmd.tags ?? [])
+      .map((t) => this.scrubber.scrub(t.trim()).slice(0, 48))
+      .filter((t) => t.length > 0);
+    const cleanSnippet = cmd.artifactSnippet ? this.scrubber.scrub(cmd.artifactSnippet) : null;
+    const cleanComments = cmd.userComments ? this.scrubber.scrub(cmd.userComments) : null;
+
+    const resultPayload: {
+      decision: DecisionRecord | null;
+      ledgerPath: string;
+      planPath: string;
+    } = {
+      decision: null,
+      ledgerPath: DECISIONS_LEDGER_REL_PATH,
+      planPath: PLAN_MD_REL_PATH,
+    };
+    let allDecisions: DecisionRecord[] = [];
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const decisionEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "decision.locked",
+      payload: null as unknown,
+    };
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+
+    const result = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resultPayload,
+      applyProjections: () => {
+        const locked = this.db.createLockedDecision({
+          projectId: project.id,
+          title: cleanTitle,
+          summary: cleanSummary,
+          category: cleanCategory,
+          tags: cleanTags,
+          sourceKind: cmd.sourceKind ?? "manual",
+          sourceMessageId: cmd.sourceMessageId ? this.scrubber.scrub(cmd.sourceMessageId) : null,
+          sourceWidgetId: cmd.sourceWidgetId ? this.scrubber.scrub(cmd.sourceWidgetId) : null,
+          sourceAnnotationId: cmd.sourceAnnotationId ? this.scrubber.scrub(cmd.sourceAnnotationId) : null,
+          artifactSnippet: cleanSnippet,
+          userComments: cleanComments,
+          createdBy: cmd.createdBy ? this.scrubber.scrub(cmd.createdBy.trim()) : "user",
+        });
+        resultPayload.decision = locked;
+        allDecisions = this.db.listDecisions(project.id);
+        this.db.addInboxNotice("info", `Locked decision ${locked.id}: ${locked.title}`, {
+          projectId: project.id,
+        });
+        decisionEvt.payload = locked;
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [decisionEvt, boardEvt, statusEvt],
+      effects: [],
+    }));
+
+    const toSync = allDecisions.length > 0 ? allDecisions : this.db.listDecisions(project.id);
+    if (toSync.length > 0) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, toSync);
+      } catch (err) {
+        console.warn(
+          `[bot-factory] Decision ledger repo sync warning (${project.slug}): ${this.scrubber.scrub(err instanceof Error ? err.message : String(err))}`,
+        );
+      }
+    }
+
+    return result;
+  }
+
+  private handleDecisionSupersede(cmd: Extract<RpcCommand, { type: "decision.supersede" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const existing = this.db.getDecision(project.id, cmd.decisionId);
+    if (!existing) throw new Error(`decision_not_found:${cmd.decisionId}`);
+
+    const cleanSummary = this.scrubber.scrub(cmd.newSummary.trim());
+    if (!cleanSummary) throw new Error("decision_summary_required");
+    const cleanTitle = cmd.newTitle ? this.scrubber.scrub(cmd.newTitle.trim()) : undefined;
+    const cleanCategory = cmd.category ? this.scrubber.scrub(cmd.category.trim()).slice(0, 64) : undefined;
+    const cleanTags = cmd.tags
+      ? cmd.tags.map((t) => this.scrubber.scrub(t.trim()).slice(0, 48)).filter((t) => t.length > 0)
+      : undefined;
+    const cleanSnippet = cmd.artifactSnippet !== undefined ? this.scrubber.scrub(cmd.artifactSnippet) : undefined;
+    const cleanComments = cmd.userComments !== undefined ? this.scrubber.scrub(cmd.userComments) : undefined;
+
+    const resultPayload: {
+      superseded: DecisionRecord | null;
+      replacement: DecisionRecord | null;
+      ledgerPath: string;
+      planPath: string;
+    } = {
+      superseded: null,
+      replacement: null,
+      ledgerPath: DECISIONS_LEDGER_REL_PATH,
+      planPath: PLAN_MD_REL_PATH,
+    };
+    let allDecisions: DecisionRecord[] = [];
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const supersededEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "decision.superseded",
+      payload: null as unknown,
+    };
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+
+    const result = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resultPayload,
+      applyProjections: () => {
+        const pair = this.db.supersedeDecision({
+          projectId: project.id,
+          oldDecisionId: cmd.decisionId,
+          newTitle: cleanTitle,
+          newSummary: cleanSummary,
+          category: cleanCategory,
+          tags: cleanTags,
+          artifactSnippet: cleanSnippet,
+          userComments: cleanComments,
+          createdBy: cmd.createdBy ? this.scrubber.scrub(cmd.createdBy.trim()) : "user",
+        });
+        resultPayload.superseded = pair.superseded;
+        resultPayload.replacement = pair.replacement;
+        allDecisions = this.db.listDecisions(project.id);
+        this.db.addInboxNotice(
+          "info",
+          `Superseded ${pair.superseded.id} with ${pair.replacement.id}: ${pair.replacement.title}`,
+          { projectId: project.id },
+        );
+        supersededEvt.payload = pair;
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [supersededEvt, boardEvt, statusEvt],
+      effects: [],
+    }));
+
+    const toSync = allDecisions.length > 0 ? allDecisions : this.db.listDecisions(project.id);
+    if (toSync.length > 0) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, toSync);
+      } catch (err) {
+        console.warn(
+          `[bot-factory] Decision ledger repo sync warning (${project.slug}): ${this.scrubber.scrub(err instanceof Error ? err.message : String(err))}`,
+        );
+      }
+    }
+
+    return result;
+  }
+
+  private handleDecisionList(cmd: Extract<RpcCommand, { type: "decision.list" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const decisions = this.db.listDecisions(project.id, {
+      status: cmd.includeSuperseded === false ? "locked" : "all",
+    });
+    return {
+      projectId: project.id,
+      decisions,
+      ledgerPath: DECISIONS_LEDGER_REL_PATH,
+      planPath: PLAN_MD_REL_PATH,
     };
   }
 
@@ -3779,12 +5466,16 @@ export class OrchestrationEngine {
     agents: AgentRecord[];
     tasks: TaskRecord[];
     goals: TeamGoalRecord[];
+    decisions: DecisionRecord[];
+    conflicts: DecisionConflictRecord[];
   } {
     return {
       project: this.db.getProject(projectId),
       agents: this.db.listAgents(projectId),
       tasks: this.db.listTasks(projectId),
       goals: this.autonomyLoop.listGoals(projectId),
+      decisions: this.db.listDecisions(projectId),
+      conflicts: this.db.listDecisionConflicts({ projectId }),
     };
   }
 
@@ -3835,5 +5526,188 @@ export class OrchestrationEngine {
       agent: this.db.getAgent(agentId),
       timeline: this.db.listAgentTimeline(agentId, 150),
     };
+  }
+
+  public getProjectMergePolicy(projectId: string): ProjectMergePolicy {
+    return this.db.getProjectMergePolicy(projectId) ?? defaultProjectMergePolicy(projectId);
+  }
+
+  public listProjectSelfReviews(
+    projectId: string,
+    opts?: { agentId?: string; status?: "active" | "pruned" },
+  ): BotSelfReviewRecord[] {
+    return this.db.listBotSelfReviews({
+      projectId,
+      agentId: opts?.agentId,
+      status: opts?.status,
+      limit: 100,
+    });
+  }
+
+  private handleProjectSetMergeAuthority(cmd: Extract<RpcCommand, { type: "project.set_merge_authority" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+    const policy: ProjectMergePolicy = {
+      projectId: project.id,
+      mode: cmd.mode,
+      autoMergeOnPass: cmd.mode === "manual" ? false : cmd.autoMergeOnPass,
+      requireCleanChecks: cmd.requireCleanChecks,
+      updatedBy: cmd.updatedBy,
+      updatedAt: Date.now(),
+    };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { policy },
+      applyProjections: () => {
+        this.db.upsertProjectMergePolicy(policy);
+      },
+      events: [
+        { topic: `project:${project.id}:board`, eventType: "project.merge_authority_updated", payload: policy },
+        { topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() },
+      ],
+      effects: [],
+    }));
+  }
+
+  private handleBotSelfReviewRecord(cmd: Extract<RpcCommand, { type: "bot.self_review.record" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+    const agent = this.db.getAgent(cmd.agentId);
+    if (!agent) throw new Error(`agent_not_found:${cmd.agentId}`);
+    if (agent.projectId !== project.id) throw new Error("agent_project_mismatch");
+
+    const resObj: { review: BotSelfReviewRecord | null } = { review: null };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "bot.self_review.recorded",
+      payload: null as unknown,
+    };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        const record = this.selfReviewLoop.recordLesson({
+          projectId: project.id,
+          agentId: agent.id,
+          personaRole: agent.name,
+          category: cmd.category,
+          lesson: cmd.lesson,
+          severity: cmd.severity,
+        });
+        resObj.review = record;
+        boardEvt.payload = record;
+      },
+      events: [boardEvt],
+      effects: [],
+    }));
+  }
+
+  private handleBotSelfReviewPrune(cmd: Extract<RpcCommand, { type: "bot.self_review.prune" }>) {
+    const existing = this.db.getBotSelfReview(cmd.reviewId);
+    if (!existing) throw new Error(`self_review_not_found:${cmd.reviewId}`);
+
+    const resObj: { review: BotSelfReviewRecord | null } = { review: null };
+    const boardEvt = {
+      topic: `project:${existing.projectId}:board` as SubscriptionTopic,
+      eventType: "bot.self_review.pruned",
+      payload: null as unknown,
+    };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {
+        const pruned = this.selfReviewLoop.pruneLesson(cmd.reviewId, cmd.prunedBy, cmd.reason);
+        resObj.review = pruned;
+        boardEvt.payload = pruned;
+      },
+      events: [boardEvt],
+      effects: [],
+    }));
+  }
+
+  private handleTaskPmApproveMerge(cmd: Extract<RpcCommand, { type: "task.pm_approve_merge" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+    const task = this.db.getTask(cmd.taskId);
+    if (!task) throw new Error(`task_not_found:${cmd.taskId}`);
+    if (task.projectId !== project.id) throw new Error("task_project_mismatch");
+    if (task.status === "merged") {
+      return { task, alreadyMerged: true, autoMergeTriggered: false };
+    }
+    if (task.status !== "verified") {
+      throw new Error(`task_not_verified_for_pm_approval:${task.status}`);
+    }
+
+    const cleanApprover = this.scrubber.scrub(cmd.approvedBy.trim() || "pm").slice(0, 80);
+    const cleanNote = cmd.note ? this.scrubber.scrub(cmd.note.trim()).slice(0, 400) : null;
+    const now = Date.now();
+    const resObj: { task: TaskRecord; autoMergeTriggered: boolean } = {
+      task,
+      autoMergeTriggered: false,
+    };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+    const effects: Array<{ effectType: string; payload: Record<string, unknown> }> = [];
+
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => {
+      const latestReport = this.db.listVerifications({ targetKind: "task", targetId: task.id })[0] ?? null;
+      const policy = this.getProjectMergePolicy(project.id);
+      const agent = task.assignedAgentId ? this.db.getAgent(task.assignedAgentId) : null;
+      const branch = agent?.worktreeBranch || task.worktreeBranch;
+      const worktreePath = agent?.worktreePath ?? "";
+      const canAutoMerge =
+        latestReport !== null &&
+        Boolean(branch && branch !== "main") &&
+        !this.db.hasInFlightTaskMergeEffect(task.id) &&
+        evaluateMergeAuthority(policy, latestReport, {
+          pmApproved: true,
+          pmApprovedAt: now,
+          expectedTaskId: task.id,
+        }).authorized;
+
+      if (canAutoMerge && branch) {
+        resObj.autoMergeTriggered = true;
+        effects.push({
+          effectType: "task.merge.run",
+          payload: {
+            projectId: project.id,
+            taskId: task.id,
+            agentId: agent?.id ?? null,
+            worktreePath,
+            branch,
+            strategy: "squash",
+            commitMessage: `auto-merge(${policy.mode}): PM-approved verified task ${task.id}`,
+          },
+        });
+      }
+
+      return {
+        result: resObj,
+        applyProjections: () => {
+          const fresh = this.db.getTask(task.id);
+          if (!fresh) throw new Error(`task_not_found:${task.id}`);
+          if (fresh.status !== "verified") {
+            throw new Error(`task_not_verified_for_pm_approval:${fresh.status}`);
+          }
+          const updated = this.db.setTaskPmApproval(task.id, cleanApprover, now);
+          if (!updated) throw new Error(`task_not_found:${task.id}`);
+          resObj.task = updated;
+          this.db.addInboxNotice(
+            "info",
+            `PM '${cleanApprover}' approved merge for task '${fresh.title}'${cleanNote ? `: ${cleanNote}` : ""}`,
+            { projectId: project.id },
+          );
+          boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [boardEvt, statusEvt],
+        effects,
+      };
+    });
   }
 }

@@ -489,8 +489,9 @@ export class SecretScrubber {
         out = out.split(secret).join("[REDACTED_SECRET]");
       }
     }
-    out = out.replace(/(Bearer\s+)[A-Za-z0-9._\-]{16,}/gi, "$1[REDACTED_TOKEN]");
-    out = out.replace(/((?:api[_-]?key|token|secret)\s*[:=]\s*["']?)[A-Za-z0-9._\-]{16,}/gi, "$1[REDACTED]");
+    out = out.replace(/(Bearer\s+)[A-Za-z0-9._\-+/=%]{16,}/gi, "$1[REDACTED_TOKEN]");
+    out = out.replace(/\b(bfmcp|bf)_[0-9a-f]{24,}\b/gi, "$1_[REDACTED_TOKEN]");
+    out = out.replace(/((?:api[_-]?key|token|secret)["']?\s*[:=]\s*["']?)[A-Za-z0-9._\-+/=%]{16,}/gi, "$1[REDACTED]");
     return out;
   }
 }

@@ -12,13 +12,14 @@ def require_env(name: str) -> str:
 
 def assert_all_images_loaded(page, *, require_bear_avatar: bool = True) -> None:
     if require_bear_avatar:
-        bear_imgs = page.locator(".bear-avatar-wrap img.bear-avatar-img")
-        if bear_imgs.count() == 0:
-            raise AssertionError("Expected at least one .bear-avatar-wrap img.bear-avatar-img element")
-        eye_rigs = page.locator(".bear-avatar-wrap svg.bear-eye-rig")
-        if eye_rigs.count() == 0:
-            raise AssertionError("Expected at least one .bear-avatar-wrap svg.bear-eye-rig SVG element")
-        expect(eye_rigs.first).to_be_visible()
+        celestial_svgs = page.locator(".celestial-avatar-wrap svg.celestial-avatar-svg")
+        if celestial_svgs.count() == 0:
+            raise AssertionError("Expected at least one .celestial-avatar-wrap svg.celestial-avatar-svg element")
+        expect(celestial_svgs.first).to_be_visible()
+        visor_rigs = page.locator(".celestial-avatar-wrap .celestial-visor-rig")
+        if visor_rigs.count() == 0:
+            raise AssertionError("Expected at least one .celestial-avatar-wrap .celestial-visor-rig element")
+        expect(visor_rigs.first).to_be_visible()
 
     broken = page.evaluate(
         """() => {
@@ -78,12 +79,18 @@ def main() -> int:
         expect(page.locator(".auth-gate-backdrop")).to_have_count(0)
         expect(page.locator(".ws-banner")).to_have_count(0)
 
-        # 1b. Vanta Black default theme + Light Mode toggle round-trip
+        # 1b. Dark Glassmorphism charcoal default theme + Light Mode toggle round-trip (DEC-006 / P7)
         html_el = page.locator("html")
         expect(html_el).to_have_attribute("data-theme", "vanta")
         vanta_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if vanta_bg != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected Vanta Black canvas rgb(0, 0, 0), got {vanta_bg}")
+        if vanta_bg != "rgb(11, 11, 16)":
+            raise AssertionError(f"Expected Dark Glass charcoal canvas rgb(11, 11, 16), got {vanta_bg}")
+        vanta_bg_img = shell.evaluate("el => getComputedStyle(el).backgroundImage")
+        if "radial-gradient" not in vanta_bg_img:
+            raise AssertionError(f"Expected ambient radial-gradient on .app-shell-v3, got {vanta_bg_img}")
+        rail_backdrop = page.locator(".icon-rail").evaluate("el => getComputedStyle(el).backdropFilter")
+        if "blur(" not in rail_backdrop:
+            raise AssertionError(f"Expected frosted backdrop-filter blur on .icon-rail, got {rail_backdrop}")
 
         theme_toggle_btn = page.locator('[data-testid="theme-toggle-btn"]')
         expect(theme_toggle_btn).to_be_visible()
@@ -96,8 +103,8 @@ def main() -> int:
         theme_toggle_btn.click()
         expect(html_el).to_have_attribute("data-theme", "vanta")
         restored_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if restored_bg != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected restored Vanta Black canvas rgb(0, 0, 0), got {restored_bg}")
+        if restored_bg != "rgb(11, 11, 16)":
+            raise AssertionError(f"Expected restored Dark Glass charcoal canvas rgb(11, 11, 16), got {restored_bg}")
 
         # 1c. Bear avatars + SVG eye rigs + zero broken images
         assert_all_images_loaded(page, require_bear_avatar=True)
@@ -134,7 +141,7 @@ def main() -> int:
         assistant_turn = assistant_row.locator(".chat-prose-assistant.role-orchestrator")
         expect(assistant_turn).to_be_visible()
         expect(assistant_turn).not_to_be_empty()
-        expect(assistant_row.locator(".bear-eye-rig")).to_be_visible()
+        expect(assistant_row.locator(".celestial-visor-rig")).to_be_visible()
         assert_all_images_loaded(page, require_bear_avatar=True)
 
         # 4. Open Docs, Image, 3D Model, and Diff in 2-row In-App Browser (V2 Inline Edit + Comment->Chat)

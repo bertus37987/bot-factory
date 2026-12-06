@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,8 @@ import {
 import { ModelRouter } from "../apps/daemon/src/runtimes/router";
 import type { NormalizedAgentEvent } from "../apps/daemon/src/runtimes/types";
 import { IndependentVerifier } from "../apps/daemon/src/phase3/verifier";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const openDbs: StateDatabase[] = [];

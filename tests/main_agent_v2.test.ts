@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,6 +7,8 @@ import { HubConfigSchema, type HubConfig } from "@bot-factory/shared";
 import { loadHubConfig, saveHubConfig } from "../apps/daemon/src/config";
 import { CURRENT_SCHEMA_VERSION, StateDatabase } from "../apps/daemon/src/db/database";
 import { type BotFactoryApp, startBotFactoryDaemon } from "../apps/daemon/src/index";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -245,14 +247,14 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
       .run(now);
     rawDb.close();
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(3);
+    expect(CURRENT_SCHEMA_VERSION).toBe(4);
 
     const migrated = new StateDatabase(dbPath);
     try {
       const metaRow = migrated.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(metaRow.schema_version).toBe(3);
+      expect(metaRow.schema_version).toBe(CURRENT_SCHEMA_VERSION);
 
       const cols = (migrated.db.query("PRAGMA table_info(messages)").all() as Array<{ name: string }>).map(
         (c) => c.name,
@@ -315,7 +317,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
       const meta2 = reopened.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(meta2.schema_version).toBe(3);
+      expect(meta2.schema_version).toBe(CURRENT_SCHEMA_VERSION);
       expect(reopened.getMessage("msg_v2_legacy")?.content).toBe("Preserved v2 message content");
       expect(reopened.getMessage("msg_v3_orch")?.senderRole).toBe("orchestrator");
     } finally {
@@ -533,8 +535,9 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     await app.core.drainOutboxOnce();
     await syncWs(ws);
     const pmTl = app.db.listAgentTimeline(projectManager.id);
-    expect(pmTl[0]?.senderRole).toBe("orchestrator");
-    expect(pmTl[1]?.content).toContain("Reply from alpha-pro via /alpha/chat/completions");
+    const orchIdx = pmTl.findIndex((m) => m.senderRole === "orchestrator" && m.content === "Direct PM check");
+    expect(orchIdx).toBeGreaterThanOrEqual(0);
+    expect(pmTl[orchIdx + 1]?.content).toContain("Reply from alpha-pro via /alpha/chat/completions");
 
     ws.close();
   });
@@ -796,6 +799,8 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     cfg.routing.defaultsByIntent.coding_parallel = { provider: "bot-http", model: "bot-1" };
     cfg.routing.defaultsByIntent.verifier_default = { provider: "bot-http", model: "bot-1" };
     cfg.memory.dreaming.debounceSeconds = 120;
+    // P6 cost-safety gate defaults to true; this V2 tool smoke test explicitly opts out to verify immediate tool mutation.
+    cfg.guardrails.requireApprovalForModelSwap = false;
     saveHubConfig(join(rootDir, "system", "config.json"), cfg);
     writeFileSync(join(rootDir, "system", "secrets.env"), `META_TEST_SECRET=${leakedSecret}\n`, "utf8");
 

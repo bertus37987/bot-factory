@@ -122,6 +122,8 @@ export const HubConfigSchema = z.object({
     acpWorktreeBoundaryEnforced: z.boolean().default(true),
     redactSecretsInLogsAndMemory: z.boolean().default(true),
     selfModRequiresStagingAndVerifier: z.boolean().default(true),
+    requireApprovalForModelSwap: z.boolean().default(true),
+    requireApprovalForBotFire: z.boolean().default(true),
   }),
 });
 export type HubConfig = z.infer<typeof HubConfigSchema>;
@@ -154,6 +156,32 @@ export const TaskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
+/**
+ * Task statuses an agent may write through its own tools (`bf_task_update`).
+ *
+ * `verified` and `merged` are deliberately excluded. They are gate outcomes: only
+ * `IndependentVerifier` (a fresh cross-family session with no author history) may
+ * produce `verified`, and only the merge handler may produce `merged`. Leaving them
+ * agent-writable let a worker certify its own work, which defeats the review gate
+ * entirely and makes the board claim merges that never ran.
+ *
+ * Reading and filtering by any `TaskStatus` stays legal, so `bf_task_list` keeps the
+ * full enum.
+ */
+export const AgentWritableTaskStatusSchema = z.enum([
+  "backlog",
+  "ready",
+  "claimed",
+  "in_review",
+  "blocked",
+]);
+export type AgentWritableTaskStatus = z.infer<typeof AgentWritableTaskStatusSchema>;
+
+/** True when an agent may set `status` itself. Gate outcomes return false. */
+export function isAgentWritableTaskStatus(status: TaskStatus): status is AgentWritableTaskStatus {
+  return AgentWritableTaskStatusSchema.safeParse(status).success;
+}
+
 export const AnnotationStatusSchema = z.enum([
   "open",
   "in_progress",
@@ -176,6 +204,39 @@ export type VerificationVerdict = z.infer<typeof VerificationVerdictSchema>;
 
 export const SelfModKindSchema = z.enum(["plugin", "config_patch"]);
 export type SelfModKind = z.infer<typeof SelfModKindSchema>;
+
+export const MergeAuthorityModeSchema = z.enum(["review_team", "single_bot", "pm", "manual"]);
+export type MergeAuthorityMode = z.infer<typeof MergeAuthorityModeSchema>;
+
+export interface ProjectMergePolicy {
+  projectId: string;
+  mode: MergeAuthorityMode;
+  autoMergeOnPass: boolean;
+  requireCleanChecks: boolean;
+  updatedBy: "setup" | "main_agent" | "operator";
+  updatedAt: number;
+}
+
+export const SelfReviewCategorySchema = z.enum(["failure_mode", "style", "verification", "tooling"]);
+export type SelfReviewCategory = z.infer<typeof SelfReviewCategorySchema>;
+
+export const SelfReviewSeveritySchema = z.enum(["low", "medium", "high"]);
+export type SelfReviewSeverity = z.infer<typeof SelfReviewSeveritySchema>;
+
+export interface BotSelfReviewRecord {
+  id: string;
+  projectId: string;
+  agentId: string;
+  personaRole: string;
+  category: SelfReviewCategory;
+  lesson: string;
+  severity: SelfReviewSeverity;
+  status: "active" | "pruned";
+  prunedBy: string | null;
+  pruneReason: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export const SelfModStatusSchema = z.enum(["staged", "verifying", "verified", "rejected", "promoted", "rolled_back"]);
 export type SelfModStatus = z.infer<typeof SelfModStatusSchema>;
@@ -302,6 +363,8 @@ export interface TaskRecord {
   retryCount: number;
   dependsOn?: string[];
   autoRetryCount?: number;
+  pmApprovedAt?: number | null;
+  pmApprovedBy?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -492,6 +555,93 @@ export interface TeamGoalRecord {
   updatedAt: number;
 }
 
+export const DecisionStatusSchema = z.enum(["locked", "superseded"]);
+export type DecisionStatus = z.infer<typeof DecisionStatusSchema>;
+
+export const DecisionSourceKindSchema = z.enum([
+  "chat",
+  "idea",
+  "choice_card",
+  "choice_widget",
+  "variant_picker",
+  "annotation",
+  "manual",
+]);
+export type DecisionSourceKind = z.infer<typeof DecisionSourceKindSchema>;
+
+export const DecisionRecordSchema = z.object({
+  id: z.string().regex(/^DEC-\d{3,}$/),
+  projectId: z.string().min(1),
+  seqNum: z.number().int().positive(),
+  title: z.string().min(1).max(200),
+  summary: z.string().min(1).max(4000),
+  category: z.string().min(1).max(64).default("general"),
+  tags: z.array(z.string().min(1).max(48)).max(16).default([]),
+  status: DecisionStatusSchema.default("locked"),
+  supersededBy: z.string().nullable().default(null),
+  sourceKind: DecisionSourceKindSchema.default("manual"),
+  sourceMessageId: z.string().nullable().default(null),
+  sourceWidgetId: z.string().nullable().default(null),
+  sourceAnnotationId: z.string().nullable().default(null),
+  artifactSnippet: z.string().max(12000).nullable().default(null),
+  userComments: z.string().max(4000).nullable().default(null),
+  createdBy: z.string().min(1).default("user"),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type DecisionRecord = z.infer<typeof DecisionRecordSchema>;
+
+export const ConflictResolutionChoiceSchema = z.enum(["keep_exact", "adjust_decision", "discuss"]);
+export type ConflictResolutionChoice = z.infer<typeof ConflictResolutionChoiceSchema>;
+
+export const ConflictStatusSchema = z.enum(["open", "resolved"]);
+export type ConflictStatus = z.infer<typeof ConflictStatusSchema>;
+
+export const DecisionConflictRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  decisionId: z.string().regex(/^DEC-\d{3,}$/),
+  decisionTitle: z.string().min(1).max(200),
+  agentId: z.string().nullable().default(null),
+  taskId: z.string().nullable().default(null),
+  reason: z.string().min(1).max(2000),
+  proposedAlternative: z.string().min(1).max(2000),
+  tradeOffSummary: z.string().min(1).max(2000),
+  status: ConflictStatusSchema.default("open"),
+  resolution: ConflictResolutionChoiceSchema.nullable().default(null),
+  resolutionNote: z.string().max(2000).nullable().default(null),
+  supersededByDecisionId: z.string().nullable().default(null),
+  resolvedAt: z.number().int().nullable().default(null),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type DecisionConflictRecord = z.infer<typeof DecisionConflictRecordSchema>;
+
+export const CostApprovalKindSchema = z.enum(["model_swap", "bot_fire"]);
+export type CostApprovalKind = z.infer<typeof CostApprovalKindSchema>;
+
+export const CostApprovalStatusSchema = z.enum(["pending", "approved", "denied"]);
+export type CostApprovalStatus = z.infer<typeof CostApprovalStatusSchema>;
+
+export const CostApprovalRecordSchema = z.object({
+  id: z.string().min(1),
+  kind: CostApprovalKindSchema,
+  projectId: z.string().nullable().default(null),
+  agentId: z.string().min(1),
+  agentName: z.string().min(1),
+  requestedByAgentId: z.string().min(1),
+  reason: z.string().max(1000).default(""),
+  currentProvider: z.string(),
+  currentModel: z.string(),
+  targetProvider: z.string().nullable().default(null),
+  targetModel: z.string().nullable().default(null),
+  status: CostApprovalStatusSchema.default("pending"),
+  resolutionNote: z.string().max(1000).nullable().default(null),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type CostApprovalRecord = z.infer<typeof CostApprovalRecordSchema>;
+
 export interface QuietStatusProjection {
   activeProjects: number;
   runningBots: number;
@@ -508,6 +658,10 @@ export interface QuietStatusProjection {
   }>;
   pendingPermissionsCount?: number;
   pendingPermissions?: PermissionRequestRecord[];
+  openConflictsCount?: number;
+  openConflicts?: DecisionConflictRecord[];
+  pendingApprovalsCount?: number;
+  pendingApprovals?: CostApprovalRecord[];
   activeGoals?: TeamGoalRecord[];
   inboxNotices: Array<{
     id: string;
@@ -518,6 +672,108 @@ export interface QuietStatusProjection {
     createdAt: number;
   }>;
 }
+
+// --- Phase P10: Visual & Interactive Multiple-Choice Decision Cards & Design System Sprint ---
+
+export const ChoiceCardOptionKindSchema = z.enum(["text", "image", "widget"]);
+export type ChoiceCardOptionKind = z.infer<typeof ChoiceCardOptionKindSchema>;
+
+export const DesignSprintStepSchema = z.enum(["layout", "typography", "surfaces", "buttons", "data"]);
+export type DesignSprintStep = z.infer<typeof DesignSprintStepSchema>;
+
+export const ChoiceCardOptionSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(160),
+  description: z.string().max(1200).optional(),
+  kind: ChoiceCardOptionKindSchema.default("text"),
+  imageDataUrl: z.string().max(500_000).optional(),
+  widgetHtml: z.string().max(48_000).optional(),
+  tokens: z.record(z.string(), z.string().max(240)).optional(),
+  codeSnippet: z.string().max(12_000).optional(),
+});
+export type ChoiceCardOption = z.infer<typeof ChoiceCardOptionSchema>;
+
+export const ChoiceCardResponsePayloadSchema = z.object({
+  selectedOptionIds: z.array(z.string().min(1).max(64)).min(1).max(8),
+  commentsByOption: z.record(z.string(), z.string().max(2000)).default({}),
+  customReply: z.string().max(4000).optional(),
+  extractedTokens: z.record(z.string(), z.string().max(240)).default({}),
+  extractedCode: z.string().max(16_000).optional(),
+  frozenSnapshots: z.record(z.string(), z.string().max(24_000)).default({}),
+  decisionId: z.string().max(64).optional(),
+});
+export type ChoiceCardResponsePayload = z.infer<typeof ChoiceCardResponsePayloadSchema>;
+
+export const ChoiceCardRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string().nullable(),
+  agentId: z.string().nullable(),
+  title: z.string(),
+  prompt: z.string(),
+  category: z.string().default("design"),
+  multiSelect: z.boolean().default(false),
+  sprintId: z.string().nullable().default(null),
+  sprintStep: DesignSprintStepSchema.nullable().default(null),
+  sprintStepIndex: z.number().int().min(0).max(5).nullable().default(null),
+  sprintTotalSteps: z.number().int().min(1).max(5).nullable().default(null),
+  options: z.array(ChoiceCardOptionSchema).min(2).max(6),
+  status: z.enum(["open", "answered", "dismissed"]).default("open"),
+  response: ChoiceCardResponsePayloadSchema.nullable().default(null),
+  createdAt: z.number(),
+  answeredAt: z.number().nullable().default(null),
+});
+export type ChoiceCardRecord = z.infer<typeof ChoiceCardRecordSchema>;
+
+// --- Phase P13: Boundary Tracing & Reusable Persistent Bot Teams ---
+
+export const BoundaryTraceKindSchema = z.enum([
+  "acp",
+  "cli",
+  "mcp",
+  "git",
+  "browser",
+  "desktop",
+  "handoff",
+  "codemode",
+  "team",
+]);
+export type BoundaryTraceKind = z.infer<typeof BoundaryTraceKindSchema>;
+
+export const BoundaryTraceRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string().nullable(),
+  agentId: z.string().nullable(),
+  boundary: BoundaryTraceKindSchema,
+  action: z.string(),
+  status: z.enum(["ok", "error"]),
+  durationMs: z.number(),
+  detailJson: z.string(),
+  createdAt: z.number(),
+});
+export type BoundaryTraceRecord = z.infer<typeof BoundaryTraceRecordSchema>;
+
+export const TeamTemplateMemberSchema = z.object({
+  name: z.string().min(1).max(80),
+  scope: z.enum(["peer", "verifier"]).default("peer"),
+  roleHint: z.string().max(120).optional(),
+  provider: z.string().max(80).optional(),
+  model: z.string().max(120).optional(),
+  autonomyLevel: AutonomyLevelSchema.optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  skills: z.array(z.string().max(64)).max(12).optional(),
+});
+export type TeamTemplateMember = z.infer<typeof TeamTemplateMemberSchema>;
+
+export const TeamTemplateRecordSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1).max(120),
+  description: z.string().max(600).default(""),
+  sourceProjectId: z.string().nullable().default(null),
+  members: z.array(TeamTemplateMemberSchema).min(1).max(8),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type TeamTemplateRecord = z.infer<typeof TeamTemplateRecordSchema>;
 
 // --- Typed WebSocket RPC & Scoped Subscriptions ---
 
@@ -576,6 +832,9 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     commandId: z.string(),
     type: z.literal("bot.stop"),
     agentId: z.string(),
+    initiatedBy: z.enum(["user", "agent"]).optional(),
+    requestedByAgentId: z.string().optional(),
+    reason: z.string().max(1000).optional(),
   }),
   z.object({
     commandId: z.string(),
@@ -588,6 +847,9 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     agentId: z.string().min(1),
     provider: z.string().min(1),
     model: z.string().min(1),
+    initiatedBy: z.enum(["user", "agent"]).optional(),
+    requestedByAgentId: z.string().optional(),
+    reason: z.string().max(1000).optional(),
   }),
   z.object({
     commandId: z.string(),
@@ -759,6 +1021,162 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     commandId: z.string(),
     type: z.literal("inbox.dismiss"),
     noticeId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.lock"),
+    projectId: z.string().min(1),
+    title: z.string().min(1).max(200),
+    summary: z.string().min(1).max(4000),
+    category: z.string().min(1).max(64).optional(),
+    tags: z.array(z.string().min(1).max(48)).max(16).optional(),
+    sourceKind: DecisionSourceKindSchema.optional(),
+    sourceMessageId: z.string().optional(),
+    sourceWidgetId: z.string().optional(),
+    sourceAnnotationId: z.string().max(128).optional(),
+    artifactSnippet: z.string().max(12000).optional(),
+    userComments: z.string().max(4000).optional(),
+    createdBy: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.supersede"),
+    projectId: z.string().min(1),
+    decisionId: z.string().regex(/^DEC-\d{3,}$/),
+    newTitle: z.string().min(1).max(200).optional(),
+    newSummary: z.string().min(1).max(4000),
+    category: z.string().min(1).max(64).optional(),
+    tags: z.array(z.string().min(1).max(48)).max(16).optional(),
+    artifactSnippet: z.string().max(12000).optional(),
+    userComments: z.string().max(4000).optional(),
+    createdBy: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.list"),
+    projectId: z.string().min(1),
+    includeSuperseded: z.boolean().optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.conflict.open"),
+    projectId: z.string().min(1),
+    decisionId: z.string().regex(/^DEC-\d{3,}$/),
+    decisionTitle: z.string().min(1).max(200).optional(),
+    agentId: z.string().optional(),
+    taskId: z.string().optional(),
+    reason: z.string().min(1).max(2000),
+    proposedAlternative: z.string().min(1).max(2000),
+    tradeOffSummary: z.string().min(1).max(2000),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.conflict.resolve"),
+    projectId: z.string().min(1),
+    conflictId: z.string().min(1),
+    resolution: ConflictResolutionChoiceSchema,
+    note: z.string().max(2000).optional(),
+    adjustedSummary: z.string().max(4000).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("approval.respond"),
+    approvalId: z.string().min(1),
+    decision: z.enum(["approve", "deny"]),
+    note: z.string().max(1000).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("project.set_merge_authority"),
+    projectId: z.string().min(1),
+    mode: MergeAuthorityModeSchema,
+    autoMergeOnPass: z.boolean().default(true),
+    requireCleanChecks: z.boolean().default(true),
+    updatedBy: z.enum(["setup", "main_agent", "operator"]).default("operator"),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("bot.self_review.record"),
+    projectId: z.string().min(1),
+    agentId: z.string().min(1),
+    category: SelfReviewCategorySchema.default("failure_mode"),
+    lesson: z.string().min(4).max(600),
+    severity: SelfReviewSeveritySchema.default("medium"),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("bot.self_review.prune"),
+    reviewId: z.string().min(1),
+    prunedBy: z.string().min(1).max(80).default("manager"),
+    reason: z.string().min(1).max(300).default("Pruned by manager as obsolete or noisy"),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("choice_card.create"),
+    projectId: z.string().optional(),
+    agentId: z.string().optional(),
+    title: z.string().min(1).max(160),
+    prompt: z.string().min(1).max(2000),
+    category: z.string().min(1).max(64).optional(),
+    multiSelect: z.boolean().optional(),
+    sprintId: z.string().optional(),
+    sprintStep: DesignSprintStepSchema.optional(),
+    sprintStepIndex: z.number().int().min(0).max(5).optional(),
+    sprintTotalSteps: z.number().int().min(1).max(5).optional(),
+    options: z.array(ChoiceCardOptionSchema).min(2).max(6),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("choice_card.respond"),
+    cardId: z.string().min(1),
+    selectedOptionIds: z.array(z.string().min(1).max(64)).min(1).max(8),
+    commentsByOption: z.record(z.string(), z.string().max(2000)).optional(),
+    customReply: z.string().max(4000).optional(),
+    frozenSnapshots: z.record(z.string(), z.string().max(24_000)).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("design_sprint.start"),
+    projectId: z.string().optional(),
+    title: z.string().min(1).max(160).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("idea.brainstorm"),
+    prompt: z.string().min(1).max(4000),
+    projectId: z.string().optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("system.profile.apply_recommended"),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("team_template.save"),
+    name: z.string().min(1).max(120),
+    description: z.string().max(600).optional(),
+    sourceProjectId: z.string().optional(),
+    members: z.array(TeamTemplateMemberSchema).min(1).max(8).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("team_template.instantiate"),
+    templateId: z.string().min(1),
+    projectId: z.string().min(1),
+    namePrefix: z.string().max(32).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("task.pm_approve_merge"),
+    projectId: z.string().min(1),
+    taskId: z.string().min(1),
+    approvedBy: z.string().min(1).max(80).default("pm"),
+    note: z.string().max(400).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("team_template.delete"),
+    templateId: z.string().min(1),
   }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;

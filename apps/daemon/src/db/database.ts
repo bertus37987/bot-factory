@@ -1,6 +1,18 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import {
   newId,
   type AgentRecord,
@@ -9,27 +21,49 @@ import {
   type AnnotationAnchor,
   type AnnotationRecord,
   type AnnotationStatus,
+  type BotSelfReviewRecord,
+  type BoundaryTraceKind,
+  type BoundaryTraceRecord,
+  type ChoiceCardOption,
+  type ChoiceCardRecord,
+  type ChoiceCardResponsePayload,
+  type ConflictResolutionChoice,
+  type ConflictStatus,
+  type CostApprovalKind,
+  type CostApprovalRecord,
+  type CostApprovalStatus,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
+  type DecisionConflictRecord,
+  type DecisionRecord,
+  type DecisionSourceKind,
+  type DecisionStatus,
+  type DesignSprintStep,
   type MemoryFactRecord,
   type MemoryKind,
   type MemoryRelation,
+  type MergeAuthorityMode,
+  type ProjectMergePolicy,
   type ProjectRecord,
   type RouteTarget,
   type RuntimeKind,
   type SelfModKind,
   type SelfModProposalRecord,
   type SelfModStatus,
+  type SelfReviewCategory,
+  type SelfReviewSeverity,
   type TaskRecord,
   type TaskStatus,
+  type TeamTemplateMember,
+  type TeamTemplateRecord,
   type TimelineItem,
   type VerificationCheckResult,
   type VerificationReportRecord,
   type VerificationVerdict,
 } from "@bot-factory/shared";
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 export interface OutboxEffectRow {
   id: string;
@@ -67,6 +101,46 @@ export interface AdmissionRow {
   updatedAt: number;
 }
 
+function escapeLikePattern(input: string): string {
+  return input.replace(/[\\%_]/g, "\\$&");
+}
+
+export interface StateDatabaseOptions {
+  backupsDir?: string;
+  maxBackups?: number;
+  backupOnClose?: boolean;
+}
+
+export interface DatabaseRecoveryInfo {
+  quarantinedCorruptPath: string;
+  restoredFromBackupPath: string | null;
+  reason: string;
+}
+
+const BACKUP_FILE_PATTERN = /^db-\d+-\d+\.sqlite$/;
+let backupSequenceCounter = 0;
+
+function isFtsOnlyIntegrityError(details: string[]): boolean {
+  const lines = details
+    .flatMap((row) => row.split(/\r?\n/))
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^\*\*\* in database /i.test(l));
+  if (lines.length === 0) return false;
+  if (lines.some((l) => /\bfreelist\b|\bused twice\b|\bnever used\b/i.test(l))) {
+    return false;
+  }
+  return lines.every((line) => /(?:messages|chunks|facts)_fts(?:_[a-z]+)?/i.test(line));
+}
+
+function isCorruptionOpenError(reason: string, code: unknown): boolean {
+  return (
+    code === "SQLITE_NOTADB" ||
+    code === "SQLITE_CORRUPT" ||
+    code === "SQLITE_CORRUPT_VTAB" ||
+    /SQLITE_NOTADB|SQLITE_CORRUPT|file is not a database|database disk image is malformed/i.test(reason)
+  );
+}
+
 function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   if (pid === process.pid) return true;
@@ -83,27 +157,367 @@ export class StateDatabase {
   public readonly db: Database;
   public readonly epoch: number;
   public readonly instanceId: string;
+  public readonly recoveryInfo: DatabaseRecoveryInfo | null = null;
   private readonly lockPath: string;
+  private readonly backupsDir: string | null;
+  private readonly maxBackups: number;
+  private readonly backupOnClose: boolean;
   private ownsLock = false;
   private ftsStale = false;
   private quarantined = false;
   private closed = false;
 
-  constructor(private readonly dbPath: string) {
-    mkdirSync(dirname(dbPath), { recursive: true });
-    this.lockPath = `${dbPath}.writer.lock`;
-    this.acquireWriterLock();
+  constructor(
+    private readonly dbPath: string,
+    options?: StateDatabaseOptions,
+  ) {
+    this.backupsDir = options?.backupsDir ?? null;
+    this.maxBackups = Math.max(1, Math.trunc(options?.maxBackups ?? 5));
+    this.backupOnClose = options?.backupOnClose ?? Boolean(this.backupsDir);
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true });
+      this.lockPath = `${dbPath}.writer.lock`;
+      this.acquireWriterLock();
+    } else {
+      this.lockPath = "";
+    }
 
-    this.db = new Database(dbPath, { create: true, strict: false });
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA synchronous = NORMAL;");
-    this.db.exec("PRAGMA foreign_keys = ON;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
+    let openedDb: Database | null = null;
+    try {
+      const opened = this.openOrRecoverDatabase();
+      openedDb = opened.db;
+      this.db = opened.db;
+      this.recoveryInfo = opened.recoveryInfo;
 
-    this.instanceId = newId("inst");
-    this.migrate();
-    this.epoch = this.bumpRuntimeEpoch();
-    this.checkAndRecoverFtsOnBoot();
+      this.instanceId = newId("inst");
+      this.migrate();
+      this.epoch = this.bumpRuntimeEpoch();
+      this.checkAndRecoverFtsOnBoot();
+      if (this.backupsDir && this.backupOnClose && !this.hasAnyBackupFile(this.backupsDir)) {
+        try {
+          this.createBackupSnapshot(this.backupsDir);
+        } catch {
+          // Best-effort baseline snapshot on first boot
+        }
+      }
+    } catch (err) {
+      if (openedDb) {
+        try {
+          openedDb.close(false);
+        } catch {
+          // ignore
+        }
+      }
+      this.releaseWriterLock();
+      throw err;
+    }
+  }
+
+  private hasAnyBackupFile(dir: string): boolean {
+    if (!existsSync(dir)) return false;
+    try {
+      return readdirSync(dir).some((name) => BACKUP_FILE_PATTERN.test(name));
+    } catch {
+      return false;
+    }
+  }
+
+  private releaseWriterLock(): void {
+    if (this.ownsLock && existsSync(this.lockPath)) {
+      try {
+        unlinkSync(this.lockPath);
+      } catch {
+        // ignore
+      }
+      this.ownsLock = false;
+    }
+  }
+
+  private areAllCanonicalTablesHealthy(candidate: Database, rawDetails: string[] = []): boolean {
+    try {
+      const flatDetails = rawDetails
+        .flatMap((row) => row.split(/\r?\n/))
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (flatDetails.some((l) => /\bfreelist\b|\bused twice\b/i.test(l))) {
+        return false;
+      }
+      const schemaRows = candidate
+        .query('PRAGMA integrity_check("sqlite_schema")')
+        .all() as Array<{ integrity_check?: unknown }>;
+      if (schemaRows.length !== 1 || String(schemaRows[0]?.integrity_check ?? "").toLowerCase() !== "ok") {
+        return false;
+      }
+      const tables = candidate
+        .query(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'sqlite_sequence' OR name NOT LIKE 'sqlite_%') AND name NOT LIKE '%\\_fts%' ESCAPE '\\'",
+        )
+        .all() as Array<{ name: string }>;
+      if (tables.length === 0 || !tables.some((t) => t.name === "runtime_meta")) return false;
+      for (const { name } of tables) {
+        const quoted = `"${name.replace(/"/g, '""')}"`;
+        const rows = candidate
+          .query(`PRAGMA integrity_check(${quoted})`)
+          .all() as Array<{ integrity_check?: unknown }>;
+        if (rows.length !== 1 || String(rows[0]?.integrity_check ?? "").toLowerCase() !== "ok") {
+          return false;
+        }
+      }
+      // Confirm at least one FTS shadow/virtual table actually fails integrity_check before classifying as FTS-only
+      const ftsTables = candidate
+        .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%\\_fts%' ESCAPE '\\'")
+        .all() as Array<{ name: string }>;
+      let ftsDamaged = false;
+      for (const { name } of ftsTables) {
+        try {
+          const quoted = `"${name.replace(/"/g, '""')}"`;
+          const rows = candidate
+            .query(`PRAGMA integrity_check(${quoted})`)
+            .all() as Array<{ integrity_check?: unknown }>;
+          if (rows.length !== 1 || String(rows[0]?.integrity_check ?? "").toLowerCase() !== "ok") {
+            ftsDamaged = true;
+            break;
+          }
+        } catch {
+          ftsDamaged = true;
+          break;
+        }
+      }
+      return ftsDamaged;
+    } catch {
+      return false;
+    }
+  }
+
+  private tryOpenAndVerify(
+    targetPath: string,
+  ): { ok: true; db: Database } | { ok: false; reason: string; isCorruption: boolean } {
+    let candidate: Database | null = null;
+    try {
+      candidate = new Database(targetPath, { create: true, strict: false });
+      candidate.exec("PRAGMA journal_mode = WAL;");
+      candidate.exec("PRAGMA synchronous = NORMAL;");
+      candidate.exec("PRAGMA foreign_keys = ON;");
+      candidate.exec("PRAGMA busy_timeout = 5000;");
+
+      let details: string[] = [];
+      let checkFailedReason: string | null = null;
+      try {
+        const rows = candidate.query("PRAGMA integrity_check(10)").all() as Array<{ integrity_check?: unknown }>;
+        details = rows.map((r) => String(r.integrity_check ?? "")).filter(Boolean);
+      } catch (checkErr) {
+        checkFailedReason = checkErr instanceof Error ? checkErr.message : String(checkErr);
+      }
+
+      const strictlyOk = checkFailedReason === null && details.length === 1 && details[0]?.toLowerCase() === "ok";
+      if (!strictlyOk) {
+        // Distinguish FTS5 derived-index shadow-page corruption (recoverable without data loss)
+        // from canonical table / sqlite_sequence / freelist corruption.
+        if (this.areAllCanonicalTablesHealthy(candidate, details)) {
+          return { ok: true, db: candidate };
+        }
+        const reason = checkFailedReason ?? (details.join("; ") || "integrity_check_failed");
+        candidate.close(false);
+        return { ok: false, reason, isCorruption: true };
+      }
+      return { ok: true, db: candidate };
+    } catch (err) {
+      if (candidate) {
+        try {
+          candidate.close(false);
+        } catch {
+          // ignore
+        }
+      }
+      const reason = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: unknown })?.code;
+      return { ok: false, reason, isCorruption: isCorruptionOpenError(reason, code) };
+    }
+  }
+
+  private quarantineCorruptDatabaseFile(): string {
+    const stamp = `${Date.now()}-${process.pid}-${++backupSequenceCounter}`;
+    const quarantinedPath = `${this.dbPath}.corrupt-${stamp}`;
+    if (existsSync(this.dbPath)) {
+      renameSync(this.dbPath, quarantinedPath);
+    }
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = `${this.dbPath}${suffix}`;
+      if (existsSync(sidecar)) {
+        try {
+          renameSync(sidecar, `${quarantinedPath}${suffix}`);
+        } catch {
+          try {
+            unlinkSync(sidecar);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    return quarantinedPath;
+  }
+
+  private findNewestValidBackup(): string | null {
+    const backupsDir = this.backupsDir;
+    if (!backupsDir || !existsSync(backupsDir)) return null;
+    let candidates: string[];
+    try {
+      candidates = readdirSync(backupsDir)
+        .filter((name) => BACKUP_FILE_PATTERN.test(name))
+        .sort()
+        .reverse()
+        .map((name) => join(backupsDir, name));
+    } catch {
+      return null;
+    }
+
+    for (const candidatePath of candidates) {
+      let probe: Database | null = null;
+      try {
+        if (statSync(candidatePath).size === 0) continue;
+        probe = new Database(candidatePath, { readonly: true });
+        const rows = probe.query("PRAGMA integrity_check(1)").all() as Array<{ integrity_check?: unknown }>;
+        const first = String(rows[0]?.integrity_check ?? "").toLowerCase();
+        if (first !== "ok") continue;
+        const metaTable = probe
+          .query("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'runtime_meta'")
+          .get() as { ok: number } | null;
+        if (!metaTable) continue;
+        return candidatePath;
+      } catch {
+        // Skip corrupt or unreadable backup candidate
+      } finally {
+        if (probe) {
+          try {
+            probe.close(false);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  private openOrRecoverDatabase(): { db: Database; recoveryInfo: DatabaseRecoveryInfo | null } {
+    const initial = this.tryOpenAndVerify(this.dbPath);
+    if (initial.ok) {
+      return { db: initial.db, recoveryInfo: null };
+    }
+
+    if (this.dbPath === ":memory:" || !initial.isCorruption) {
+      throw new Error(`database_open_failed: ${initial.reason}`);
+    }
+
+    const quarantinedCorruptPath = this.quarantineCorruptDatabaseFile();
+    const validBackup = this.findNewestValidBackup();
+
+    if (validBackup) {
+      copyFileSync(validBackup, this.dbPath);
+      const restored = this.tryOpenAndVerify(this.dbPath);
+      if (restored.ok) {
+        process.stderr.write(
+          `[bot-factory] warning: corrupt state.db (${initial.reason}) quarantined to ${quarantinedCorruptPath}; restored from ${validBackup}\n`,
+        );
+        return {
+          db: restored.db,
+          recoveryInfo: {
+            quarantinedCorruptPath,
+            restoredFromBackupPath: validBackup,
+            reason: initial.reason,
+          },
+        };
+      }
+      // Restored copy unexpectedly failed verification; remove and fall through to fresh DB.
+      try {
+        unlinkSync(this.dbPath);
+      } catch {
+        // ignore
+      }
+    }
+
+    const fresh = this.tryOpenAndVerify(this.dbPath);
+    if (!fresh.ok) {
+      throw new Error(`database_recovery_failed: ${fresh.reason} (original: ${initial.reason})`);
+    }
+    process.stderr.write(
+      `[bot-factory] warning: corrupt state.db (${initial.reason}) quarantined to ${quarantinedCorruptPath}; started fresh database (no valid backup found)\n`,
+    );
+    return {
+      db: fresh.db,
+      recoveryInfo: {
+        quarantinedCorruptPath,
+        restoredFromBackupPath: null,
+        reason: initial.reason,
+      },
+    };
+  }
+
+  public checkIntegrity(maxErrors = 10): { ok: boolean; details: string[] } {
+    if (this.closed) {
+      return { ok: false, details: ["database_closed"] };
+    }
+    try {
+      const limit = Math.max(1, Math.trunc(maxErrors));
+      const rows = this.db.query(`PRAGMA integrity_check(${limit})`).all() as Array<{ integrity_check?: unknown }>;
+      const details = rows.map((r) => String(r.integrity_check ?? "")).filter(Boolean);
+      return {
+        ok: details.length === 1 && details[0]?.toLowerCase() === "ok",
+        details,
+      };
+    } catch (err) {
+      return { ok: false, details: [err instanceof Error ? err.message : String(err)] };
+    }
+  }
+
+  public createBackupSnapshot(targetDir?: string): string | null {
+    const dir = targetDir ?? this.backupsDir;
+    if (!dir || this.closed || this.quarantined || this.dbPath === ":memory:") {
+      return null;
+    }
+    const integrity = this.checkIntegrity(1);
+    if (!integrity.ok) {
+      return null;
+    }
+    mkdirSync(dir, { recursive: true });
+    const stamp = String(Date.now()).padStart(15, "0");
+    const seq = String(++backupSequenceCounter).padStart(4, "0");
+    const snapshotPath = join(dir, `db-${stamp}-${seq}.sqlite`);
+    const tempPath = `${snapshotPath}.tmp`;
+    try {
+      this.db.query("VACUUM INTO ?").run(tempPath);
+      renameSync(tempPath, snapshotPath);
+    } catch (err) {
+      try {
+        if (existsSync(tempPath)) unlinkSync(tempPath);
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+    this.pruneOldBackups(dir);
+    return snapshotPath;
+  }
+
+  private pruneOldBackups(dir: string): void {
+    try {
+      const files = readdirSync(dir)
+        .filter((name) => BACKUP_FILE_PATTERN.test(name))
+        .sort()
+        .reverse();
+      for (let i = this.maxBackups; i < files.length; i += 1) {
+        const name = files[i];
+        if (!name) continue;
+        try {
+          unlinkSync(join(dir, name));
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   private tryCreateExclusiveLock(): boolean {
@@ -477,6 +891,52 @@ export class StateDatabase {
         created_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS choice_cards (
+        id TEXT PRIMARY KEY,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        agent_id TEXT,
+        title TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'design',
+        multi_select INTEGER NOT NULL DEFAULT 0,
+        sprint_id TEXT,
+        sprint_step TEXT,
+        sprint_step_index INTEGER,
+        sprint_total_steps INTEGER,
+        options_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('open','answered','dismissed')) DEFAULT 'open',
+        response_json TEXT,
+        created_at INTEGER NOT NULL,
+        answered_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_choice_cards_created ON choice_cards(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_choice_cards_sprint ON choice_cards(sprint_id, sprint_step_index);
+
+      CREATE TABLE IF NOT EXISTS traces (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        agent_id TEXT,
+        boundary TEXT NOT NULL,
+        action TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('ok','error')),
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_traces_created ON traces(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_traces_project ON traces(project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS team_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        source_project_id TEXT,
+        members_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_templates_updated ON team_templates(updated_at DESC);
+
       CREATE TABLE IF NOT EXISTS debates (
         id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -543,6 +1003,94 @@ export class StateDatabase {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_selfmod_status ON self_mod_proposals(status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS decisions (
+        id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        seq_num INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'general',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL CHECK(status IN ('locked','superseded')) DEFAULT 'locked',
+        superseded_by TEXT,
+        source_kind TEXT NOT NULL DEFAULT 'manual',
+        source_message_id TEXT,
+        source_widget_id TEXT,
+        source_annotation_id TEXT,
+        artifact_snippet TEXT,
+        user_comments TEXT,
+        created_by TEXT NOT NULL DEFAULT 'user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (project_id, id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_project_seq ON decisions(project_id, seq_num);
+      CREATE INDEX IF NOT EXISTS idx_decisions_project_status ON decisions(project_id, status, seq_num);
+
+      CREATE TABLE IF NOT EXISTS decision_conflicts (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL,
+        decision_title TEXT NOT NULL,
+        agent_id TEXT,
+        task_id TEXT,
+        reason TEXT NOT NULL,
+        proposed_alternative TEXT NOT NULL,
+        trade_off_summary TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('open','resolved')) DEFAULT 'open',
+        resolution TEXT CHECK(resolution IS NULL OR resolution IN ('keep_exact','adjust_decision','discuss')),
+        resolution_note TEXT,
+        superseded_by_decision_id TEXT,
+        resolved_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_conflicts_project_status ON decision_conflicts(project_id, status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS cost_approvals (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN ('model_swap','bot_fire')),
+        project_id TEXT,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        requested_by_agent_id TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        current_provider TEXT NOT NULL,
+        current_model TEXT NOT NULL,
+        target_provider TEXT,
+        target_model TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending','approved','denied')) DEFAULT 'pending',
+        resolution_note TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cost_approvals_status ON cost_approvals(status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS project_merge_policies (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL CHECK(mode IN ('review_team','single_bot','pm','manual')) DEFAULT 'review_team',
+        auto_merge_on_pass INTEGER NOT NULL DEFAULT 0,
+        require_clean_checks INTEGER NOT NULL DEFAULT 1,
+        updated_by TEXT NOT NULL DEFAULT 'setup',
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS bot_self_reviews (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        persona_role TEXT NOT NULL,
+        category TEXT NOT NULL CHECK(category IN ('failure_mode','style','verification','tooling')),
+        lesson TEXT NOT NULL,
+        severity TEXT NOT NULL CHECK(severity IN ('low','medium','high')) DEFAULT 'medium',
+        status TEXT NOT NULL CHECK(status IN ('active','pruned')) DEFAULT 'active',
+        pruned_by TEXT,
+        prune_reason TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_self_reviews_agent_status ON bot_self_reviews(project_id, agent_id, status, updated_at DESC);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -552,6 +1100,8 @@ export class StateDatabase {
     this.ensureColumn("agents", "subagent_mode", "TEXT");
     this.ensureColumn("tasks", "depends_on_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("tasks", "auto_retry_count", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("tasks", "pm_approved_at", "INTEGER");
+    this.ensureColumn("tasks", "pm_approved_by", "TEXT");
 
     // Idempotent v3 column upgrades for pre-existing v1/v2 databases
     this.ensureColumn("messages", "sender_agent_id", "TEXT");
@@ -683,27 +1233,57 @@ export class StateDatabase {
     return nextEpoch;
   }
 
+  private dropFtsVirtualTables(): void {
+    this.db.exec(`
+      DROP TABLE IF EXISTS messages_fts;
+      DROP TABLE IF EXISTS chunks_fts;
+      DROP TABLE IF EXISTS facts_fts;
+    `);
+  }
+
   private checkAndRecoverFtsOnBoot(): void {
     if (!this.ftsStale) return;
-    try {
+    const attemptRebuild = () => {
       this.installFtsObjects();
       this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');");
       this.db.exec("INSERT INTO facts_fts(facts_fts) VALUES('rebuild');");
       this.db.query("UPDATE runtime_meta SET fts_stale = 0 WHERE id = 1").run();
       this.ftsStale = false;
+    };
+    try {
+      attemptRebuild();
     } catch {
-      this.detachFtsTriggers();
+      // A corrupt FTS5 shadow b-tree cannot be rebuilt in place; drop and recreate from canonical tables.
+      try {
+        this.dropFtsTriggers();
+        this.dropFtsVirtualTables();
+        attemptRebuild();
+      } catch {
+        this.detachFtsTriggers();
+      }
     }
   }
 
   public detachFtsTriggers(): void {
     this.ftsStale = true;
     try {
-      this.dropFtsTriggers();
-      this.db.query("UPDATE runtime_meta SET fts_stale = 1 WHERE id = 1").run();
+      const detachTx = this.db.transaction(() => {
+        this.dropFtsTriggers();
+        this.db.query("UPDATE runtime_meta SET fts_stale = 1 WHERE id = 1").run();
+      });
+      detachTx();
     } catch {
-      // Best-effort detach
+      try {
+        this.dropFtsTriggers();
+      } catch {
+        // Best-effort detach
+      }
+      try {
+        this.db.query("UPDATE runtime_meta SET fts_stale = 1 WHERE id = 1").run();
+      } catch {
+        // Best-effort persist
+      }
     }
   }
 
@@ -711,15 +1291,30 @@ export class StateDatabase {
     return this.ftsStale;
   }
 
+  public isQuarantined(): boolean {
+    return this.quarantined;
+  }
+
   public isClosed(): boolean {
     return this.closed;
   }
 
-  private isFtsError(msg: string): boolean {
+  private isFtsError(msg: string, code?: unknown): boolean {
+    if (code === "SQLITE_CORRUPT_VTAB") {
+      return true;
+    }
     if (/\b(fts5|vtable|messages_fts|chunks_fts|facts_fts)\b/i.test(msg)) {
       return true;
     }
     return /malformed/i.test(msg) && /fts/i.test(msg);
+  }
+
+  private isSqliteCorruptError(msg: string, code?: unknown): boolean {
+    return (
+      code === "SQLITE_CORRUPT" ||
+      code === "SQLITE_CORRUPT_VTAB" ||
+      /SQLITE_CORRUPT|database disk image is malformed|file is not a database/i.test(msg)
+    );
   }
 
   public runAtomicWrite<T>(fn: () => T): T {
@@ -730,14 +1325,27 @@ export class StateDatabase {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const code = (err as { code?: unknown })?.code;
-      if (this.isFtsError(msg)) {
+      const ftsError = this.isFtsError(msg, code);
+      const corruptError = this.isSqliteCorruptError(msg, code);
+
+      // Invariant 5: FTS5 is derived and detachable. Real FTS shadow-table corruption often
+      // surfaces as generic SQLITE_CORRUPT ("database disk image is malformed"), so while FTS
+      // triggers are attached we detach them and retry once before quarantining the whole DB.
+      if (ftsError || (corruptError && !this.ftsStale)) {
         this.detachFtsTriggers();
-        return tx();
+        try {
+          return tx();
+        } catch (retryErr) {
+          const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          const retryCode = (retryErr as { code?: unknown })?.code;
+          if (this.isSqliteCorruptError(retryMsg, retryCode)) {
+            this.quarantined = true;
+          }
+          throw retryErr;
+        }
       }
-      if (
-        code === "SQLITE_CORRUPT" ||
-        /SQLITE_CORRUPT|database disk image is malformed|file is not a database/i.test(msg)
-      ) {
+
+      if (corruptError) {
         this.quarantined = true;
       }
       throw err;
@@ -776,16 +1384,25 @@ export class StateDatabase {
   // --- Receipts, Events, Outbox ---
 
   public getCommandReceipt(commandId: string): unknown | null {
-    const row = this.db.query("SELECT result_json FROM command_receipts WHERE command_id = ?").get(commandId) as {
-      result_json: string;
-    } | null;
-    return row ? JSON.parse(row.result_json) : null;
+    const rec = this.getCommandReceiptRecord(commandId);
+    return rec.found ? rec.result : null;
+  }
+
+  public getCommandReceiptRecord(
+    commandId: string,
+  ): { found: true; commandType: string; result: unknown } | { found: false } {
+    const row = this.db
+      .query("SELECT command_type, result_json FROM command_receipts WHERE command_id = ?")
+      .get(commandId) as { command_type: string; result_json: string } | null;
+    if (!row) return { found: false };
+    return { found: true, commandType: row.command_type, result: JSON.parse(row.result_json) };
   }
 
   public saveCommandReceipt(commandId: string, commandType: string, result: unknown): void {
+    const serialized = result === undefined ? "null" : JSON.stringify(result);
     this.db
-      .query("INSERT OR REPLACE INTO command_receipts (command_id, command_type, result_json, created_at) VALUES (?, ?, ?, ?)")
-      .run(commandId, commandType, JSON.stringify(result), Date.now());
+      .query("INSERT INTO command_receipts (command_id, command_type, result_json, created_at) VALUES (?, ?, ?, ?)")
+      .run(commandId, commandType, serialized, Date.now());
   }
 
   public appendEvent(topic: string, eventType: string, payload: unknown): { seq: number; id: string } {
@@ -1253,10 +1870,12 @@ export class StateDatabase {
     keepEvents = 10_000,
     keepReceipts = 5_000,
     keepOutbox = 2_000,
-  ): { eventsDeleted: number; receiptsDeleted: number; outboxDeleted: number } {
+    keepTraces = 5_000,
+  ): { eventsDeleted: number; receiptsDeleted: number; outboxDeleted: number; tracesDeleted: number } {
     const evtLimit = Math.max(0, Math.floor(keepEvents));
     const rcptLimit = Math.max(0, Math.floor(keepReceipts));
     const obxLimit = Math.max(0, Math.floor(keepOutbox));
+    const traceLimit = Math.max(0, Math.floor(keepTraces));
     return this.runAtomicWrite(() => {
       const evtRes = this.db
         .query("DELETE FROM events WHERE seq NOT IN (SELECT seq FROM events ORDER BY seq DESC LIMIT ?)")
@@ -1278,10 +1897,14 @@ export class StateDatabase {
              )`,
         )
         .run(obxLimit);
+      const traceRes = this.db
+        .query("DELETE FROM traces WHERE rowid NOT IN (SELECT rowid FROM traces ORDER BY created_at DESC, rowid DESC LIMIT ?)")
+        .run(traceLimit);
       return {
         eventsDeleted: evtRes.changes,
         receiptsDeleted: rcptRes.changes,
         outboxDeleted: obxRes.changes,
+        tracesDeleted: traceRes.changes,
       };
     });
   }
@@ -1292,6 +1915,7 @@ export class StateDatabase {
   }
 
   public appendMessage(item: TimelineItem): void {
+    this.assertWritable();
     const seq = item.seq > 0 ? item.seq : this.nextMessageSeq(item.sessionId);
     item.seq = seq;
     this.db
@@ -1398,9 +2022,8 @@ export class StateDatabase {
     const q = query.trim();
     if (!q) return [];
     if (!this.ftsStale) {
-      try {
-        const ftsQuery = q.replace(/["'*]/g, " ").trim();
-        if (ftsQuery) {
+      for (const ftsQuery of this.buildFtsMatchQueries(q)) {
+        try {
           const rows = this.db
             .query(
               `SELECT m.id, m.agent_id, m.content, m.created_at
@@ -1410,20 +2033,28 @@ export class StateDatabase {
                ORDER BY bm25(messages_fts) LIMIT ?`,
             )
             .all(ftsQuery, limit) as Array<Record<string, unknown>>;
-          return rows.map((r) => ({
-            id: String(r.id),
-            agentId: String(r.agent_id),
-            content: String(r.content),
-            createdAt: Number(r.created_at),
-          }));
+          if (rows.length > 0) {
+            return rows.map((r) => ({
+              id: String(r.id),
+              agentId: String(r.agent_id),
+              content: String(r.content),
+              createdAt: Number(r.created_at),
+            }));
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = (err as { code?: unknown })?.code;
+          if (this.isFtsError(msg, code) || this.isSqliteCorruptError(msg, code)) {
+            this.detachFtsTriggers();
+            break;
+          }
         }
-      } catch {
-        // Fall through to LIKE fallback without mutating live index
       }
     }
+    const like = `%${escapeLikePattern(q)}%`;
     const rows = this.db
-      .query("SELECT id, agent_id, content, created_at FROM messages WHERE content LIKE ? ORDER BY created_at DESC LIMIT ?")
-      .all(`%${q}%`, limit) as Array<Record<string, unknown>>;
+      .query("SELECT id, agent_id, content, created_at FROM messages WHERE content LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT ?")
+      .all(like, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       agentId: String(r.agent_id),
@@ -1435,6 +2066,7 @@ export class StateDatabase {
   // --- Tasks ---
 
   public upsertTask(t: TaskRecord): void {
+    this.assertWritable();
     this.db
       .query(
         `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, created_at, updated_at)
@@ -1450,6 +2082,8 @@ export class StateDatabase {
            retry_count = excluded.retry_count,
            depends_on_json = CASE WHEN ? = 1 THEN excluded.depends_on_json ELSE tasks.depends_on_json END,
            auto_retry_count = CASE WHEN ? = 1 THEN excluded.auto_retry_count ELSE tasks.auto_retry_count END,
+           pm_approved_at = CASE WHEN excluded.status IN ('verified', 'merged') THEN tasks.pm_approved_at ELSE NULL END,
+           pm_approved_by = CASE WHEN excluded.status IN ('verified', 'merged') THEN tasks.pm_approved_by ELSE NULL END,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -1504,9 +2138,43 @@ export class StateDatabase {
       retryCount: Number(r.retry_count),
       dependsOn: JSON.parse(String(r.depends_on_json || "[]")) as string[],
       autoRetryCount: Number(r.auto_retry_count ?? 0),
+      pmApprovedAt: r.pm_approved_at !== null && r.pm_approved_at !== undefined ? Number(r.pm_approved_at) : null,
+      pmApprovedBy: r.pm_approved_by ? String(r.pm_approved_by) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
+  }
+
+  public setTaskPmApproval(taskId: string, approvedBy: string, approvedAt = Date.now()): TaskRecord | null {
+    this.assertWritable();
+    this.db
+      .query("UPDATE tasks SET pm_approved_at = ?, pm_approved_by = ?, updated_at = ? WHERE id = ?")
+      .run(approvedAt, approvedBy, approvedAt, taskId);
+    return this.getTask(taskId);
+  }
+
+  public clearTaskPmApproval(taskId: string): void {
+    this.assertWritable();
+    this.db
+      .query("UPDATE tasks SET pm_approved_at = NULL, pm_approved_by = NULL WHERE id = ? AND pm_approved_at IS NOT NULL")
+      .run(taskId);
+  }
+
+  public hasInFlightTaskMergeEffect(taskId: string): boolean {
+    const rows = this.db
+      .query(
+        "SELECT payload_json FROM outbox_effects WHERE effect_type = 'task.merge.run' AND status IN ('pending', 'running') AND epoch = ?",
+      )
+      .all(this.epoch) as Array<{ payload_json: string }>;
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.payload_json) as { taskId?: string };
+        if (parsed.taskId === taskId) return true;
+      } catch {
+        // ignore malformed row
+      }
+    }
+    return false;
   }
 
   // --- Annotations ---
@@ -1740,22 +2408,28 @@ export class StateDatabase {
                 )
                 .all(ftsQuery, limit) as Array<Record<string, unknown>>);
           if (rows.length > 0) return rows.map((r) => this.mapMemoryFact(r));
-        } catch {
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = (err as { code?: unknown })?.code;
+          if (this.isFtsError(msg, code) || this.isSqliteCorruptError(msg, code)) {
+            this.detachFtsTriggers();
+            break;
+          }
           // Fallback to next query / LIKE
         }
       }
     }
 
-    const like = `%${q}%`;
+    const like = `%${escapeLikePattern(q)}%`;
     const rows = ns
       ? (this.db
           .query(
-            "SELECT * FROM live_memory_facts WHERE namespace = ? AND (fact_text LIKE ? OR entity LIKE ?) ORDER BY updated_at DESC LIMIT ?",
+            "SELECT * FROM live_memory_facts WHERE namespace = ? AND (fact_text LIKE ? ESCAPE '\\' OR entity LIKE ? ESCAPE '\\') ORDER BY updated_at DESC LIMIT ?",
           )
           .all(ns, like, like, limit) as Array<Record<string, unknown>>)
       : (this.db
           .query(
-            "SELECT * FROM live_memory_facts WHERE (fact_text LIKE ? OR entity LIKE ?) ORDER BY updated_at DESC LIMIT ?",
+            "SELECT * FROM live_memory_facts WHERE (fact_text LIKE ? ESCAPE '\\' OR entity LIKE ? ESCAPE '\\') ORDER BY updated_at DESC LIMIT ?",
           )
           .all(like, like, limit) as Array<Record<string, unknown>>);
     return rows.map((r) => this.mapMemoryFact(r));
@@ -1867,6 +2541,7 @@ export class StateDatabase {
   // --- Inbox Notices ---
 
   public addInboxNotice(level: "info" | "warn" | "action", message: string, opts?: { projectId?: string; agentId?: string }): string {
+    this.assertWritable();
     const id = newId("ntc");
     this.db
       .query("INSERT INTO inbox_notices (id, level, project_id, agent_id, message, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -2187,21 +2862,662 @@ export class StateDatabase {
     };
   }
 
+  public createLockedDecision(input: {
+    projectId: string;
+    title: string;
+    summary: string;
+    category?: string;
+    tags?: string[];
+    sourceKind?: DecisionSourceKind;
+    sourceMessageId?: string | null;
+    sourceWidgetId?: string | null;
+    sourceAnnotationId?: string | null;
+    artifactSnippet?: string | null;
+    userComments?: string | null;
+    createdBy?: string;
+    now?: number;
+  }): DecisionRecord {
+    this.assertWritable();
+    const row = this.db
+      .query("SELECT COALESCE(MAX(seq_num), 0) AS max_seq FROM decisions WHERE project_id = ?")
+      .get(input.projectId) as { max_seq: number } | null;
+    const seqNum = Number(row?.max_seq ?? 0) + 1;
+    const id = `DEC-${String(seqNum).padStart(3, "0")}`;
+    const now = input.now ?? Date.now();
+    const record: DecisionRecord = {
+      id,
+      projectId: input.projectId,
+      seqNum,
+      title: input.title,
+      summary: input.summary,
+      category: input.category?.trim() || "general",
+      tags: input.tags ?? [],
+      status: "locked",
+      supersededBy: null,
+      sourceKind: input.sourceKind ?? "manual",
+      sourceMessageId: input.sourceMessageId ?? null,
+      sourceWidgetId: input.sourceWidgetId ?? null,
+      sourceAnnotationId: input.sourceAnnotationId ?? null,
+      artifactSnippet: input.artifactSnippet ?? null,
+      userComments: input.userComments ?? null,
+      createdBy: input.createdBy ?? "user",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.db
+      .query(
+        `INSERT INTO decisions (
+          id, project_id, seq_num, title, summary, category, tags_json, status, superseded_by,
+          source_kind, source_message_id, source_widget_id, source_annotation_id,
+          artifact_snippet, user_comments, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.id,
+        record.projectId,
+        record.seqNum,
+        record.title,
+        record.summary,
+        record.category,
+        JSON.stringify(record.tags),
+        record.status,
+        record.supersededBy,
+        record.sourceKind,
+        record.sourceMessageId,
+        record.sourceWidgetId,
+        record.sourceAnnotationId,
+        record.artifactSnippet,
+        record.userComments,
+        record.createdBy,
+        record.createdAt,
+        record.updatedAt,
+      );
+    return record;
+  }
+
+  public supersedeDecision(input: {
+    projectId: string;
+    oldDecisionId: string;
+    newTitle?: string;
+    newSummary: string;
+    category?: string;
+    tags?: string[];
+    artifactSnippet?: string | null;
+    userComments?: string | null;
+    createdBy?: string;
+    now?: number;
+  }): { superseded: DecisionRecord; replacement: DecisionRecord } {
+    this.assertWritable();
+    const existing = this.getDecision(input.projectId, input.oldDecisionId);
+    if (!existing) {
+      throw new Error(`decision_not_found:${input.oldDecisionId}`);
+    }
+    if (existing.status === "superseded") {
+      throw new Error(`decision_already_superseded:${input.oldDecisionId}:${existing.supersededBy ?? "unknown"}`);
+    }
+    const now = input.now ?? Date.now();
+    const replacement = this.createLockedDecision({
+      projectId: input.projectId,
+      title: input.newTitle?.trim() || existing.title,
+      summary: input.newSummary,
+      category: input.category?.trim() || existing.category,
+      tags: input.tags ?? existing.tags,
+      sourceKind: existing.sourceKind,
+      sourceMessageId: existing.sourceMessageId,
+      sourceWidgetId: existing.sourceWidgetId,
+      sourceAnnotationId: existing.sourceAnnotationId,
+      artifactSnippet: input.artifactSnippet !== undefined ? input.artifactSnippet : existing.artifactSnippet,
+      userComments: input.userComments !== undefined ? input.userComments : existing.userComments,
+      createdBy: input.createdBy ?? "user",
+      now,
+    });
+    this.db
+      .query("UPDATE decisions SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE project_id = ? AND id = ?")
+      .run(replacement.id, now, input.projectId, existing.id);
+    const superseded: DecisionRecord = {
+      ...existing,
+      status: "superseded",
+      supersededBy: replacement.id,
+      updatedAt: now,
+    };
+    return { superseded, replacement };
+  }
+
+  public getDecision(projectId: string, decisionId: string): DecisionRecord | null {
+    const r = this.db
+      .query("SELECT * FROM decisions WHERE project_id = ? AND id = ?")
+      .get(projectId, decisionId) as Record<string, unknown> | null;
+    return r ? this.mapDecision(r) : null;
+  }
+
+  public listDecisions(
+    projectId: string,
+    opts?: { status?: DecisionStatus | "all" },
+  ): DecisionRecord[] {
+    const status = opts?.status ?? "all";
+    const rows =
+      status === "all"
+        ? (this.db
+            .query("SELECT * FROM decisions WHERE project_id = ? ORDER BY seq_num ASC")
+            .all(projectId) as Array<Record<string, unknown>>)
+        : (this.db
+            .query("SELECT * FROM decisions WHERE project_id = ? AND status = ? ORDER BY seq_num ASC")
+            .all(projectId, status) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapDecision(r));
+  }
+
+  private mapDecision(r: Record<string, unknown>): DecisionRecord {
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(String(r.tags_json ?? "[]"));
+      if (Array.isArray(parsed)) tags = parsed.map((v) => String(v));
+    } catch {
+      tags = [];
+    }
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      seqNum: Number(r.seq_num),
+      title: String(r.title),
+      summary: String(r.summary),
+      category: String(r.category ?? "general"),
+      tags,
+      status: String(r.status) as DecisionStatus,
+      supersededBy: r.superseded_by ? String(r.superseded_by) : null,
+      sourceKind: String(r.source_kind ?? "manual") as DecisionSourceKind,
+      sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
+      sourceWidgetId: r.source_widget_id ? String(r.source_widget_id) : null,
+      sourceAnnotationId: r.source_annotation_id ? String(r.source_annotation_id) : null,
+      artifactSnippet: r.artifact_snippet ? String(r.artifact_snippet) : null,
+      userComments: r.user_comments ? String(r.user_comments) : null,
+      createdBy: String(r.created_by ?? "user"),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public getProjectMergePolicy(projectId: string): ProjectMergePolicy | null {
+    const r = this.db
+      .query("SELECT * FROM project_merge_policies WHERE project_id = ?")
+      .get(projectId) as Record<string, unknown> | null;
+    if (!r) return null;
+    return {
+      projectId: String(r.project_id),
+      mode: String(r.mode) as MergeAuthorityMode,
+      autoMergeOnPass: Number(r.auto_merge_on_pass) === 1,
+      requireCleanChecks: Number(r.require_clean_checks) === 1,
+      updatedBy: (String(r.updated_by) as ProjectMergePolicy["updatedBy"]) || "operator",
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertDecisionConflict(c: DecisionConflictRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO decision_conflicts (
+          id, project_id, decision_id, decision_title, agent_id, task_id,
+          reason, proposed_alternative, trade_off_summary, status,
+          resolution, resolution_note, superseded_by_decision_id, resolved_at,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          resolution = excluded.resolution,
+          resolution_note = excluded.resolution_note,
+          superseded_by_decision_id = excluded.superseded_by_decision_id,
+          resolved_at = excluded.resolved_at,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        c.id,
+        c.projectId,
+        c.decisionId,
+        c.decisionTitle,
+        c.agentId,
+        c.taskId,
+        c.reason,
+        c.proposedAlternative,
+        c.tradeOffSummary,
+        c.status,
+        c.resolution,
+        c.resolutionNote,
+        c.supersededByDecisionId,
+        c.resolvedAt,
+        c.createdAt,
+        c.updatedAt,
+      );
+  }
+
+  public getDecisionConflict(id: string): DecisionConflictRecord | null {
+    const r = this.db
+      .query("SELECT * FROM decision_conflicts WHERE id = ?")
+      .get(id) as Record<string, unknown> | null;
+    return r ? this.mapDecisionConflict(r) : null;
+  }
+
+  public listDecisionConflicts(opts?: {
+    projectId?: string;
+    status?: ConflictStatus | "all";
+    limit?: number;
+  }): DecisionConflictRecord[] {
+    const status = opts?.status ?? "all";
+    const limit = opts?.limit ?? 100;
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (status !== "all") {
+      clauses.push("status = ?");
+      params.push(status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.db
+      .query(`SELECT * FROM decision_conflicts ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapDecisionConflict(r));
+  }
+
+  private mapDecisionConflict(r: Record<string, unknown>): DecisionConflictRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      decisionId: String(r.decision_id),
+      decisionTitle: String(r.decision_title),
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      taskId: r.task_id ? String(r.task_id) : null,
+      reason: String(r.reason),
+      proposedAlternative: String(r.proposed_alternative),
+      tradeOffSummary: String(r.trade_off_summary),
+      status: String(r.status) as ConflictStatus,
+      resolution: r.resolution ? (String(r.resolution) as ConflictResolutionChoice) : null,
+      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      supersededByDecisionId: r.superseded_by_decision_id ? String(r.superseded_by_decision_id) : null,
+      resolvedAt: r.resolved_at !== null && r.resolved_at !== undefined ? Number(r.resolved_at) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertCostApproval(a: CostApprovalRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO cost_approvals (
+          id, kind, project_id, agent_id, agent_name, requested_by_agent_id, reason,
+          current_provider, current_model, target_provider, target_model,
+          status, resolution_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          resolution_note = excluded.resolution_note,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        a.id,
+        a.kind,
+        a.projectId,
+        a.agentId,
+        a.agentName,
+        a.requestedByAgentId,
+        a.reason,
+        a.currentProvider,
+        a.currentModel,
+        a.targetProvider,
+        a.targetModel,
+        a.status,
+        a.resolutionNote,
+        a.createdAt,
+        a.updatedAt,
+      );
+  }
+
+  public getCostApproval(id: string): CostApprovalRecord | null {
+    const r = this.db.query("SELECT * FROM cost_approvals WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapCostApproval(r) : null;
+  }
+
+  public listCostApprovals(opts?: { status?: CostApprovalStatus | "all"; limit?: number }): CostApprovalRecord[] {
+    const status = opts?.status ?? "all";
+    const limit = opts?.limit ?? 50;
+    const rows =
+      status === "all"
+        ? (this.db.query("SELECT * FROM cost_approvals ORDER BY created_at DESC LIMIT ?").all(limit) as Array<
+            Record<string, unknown>
+          >)
+        : (this.db
+            .query("SELECT * FROM cost_approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?")
+            .all(status, limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapCostApproval(r));
+  }
+
+  private mapCostApproval(r: Record<string, unknown>): CostApprovalRecord {
+    return {
+      id: String(r.id),
+      kind: String(r.kind) as CostApprovalKind,
+      projectId: r.project_id ? String(r.project_id) : null,
+      agentId: String(r.agent_id),
+      agentName: String(r.agent_name),
+      requestedByAgentId: String(r.requested_by_agent_id),
+      reason: String(r.reason ?? ""),
+      currentProvider: String(r.current_provider),
+      currentModel: String(r.current_model),
+      targetProvider: r.target_provider ? String(r.target_provider) : null,
+      targetModel: r.target_model ? String(r.target_model) : null,
+      status: String(r.status) as CostApprovalStatus,
+      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertProjectMergePolicy(policy: ProjectMergePolicy): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO project_merge_policies (project_id, mode, auto_merge_on_pass, require_clean_checks, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           mode = excluded.mode,
+           auto_merge_on_pass = excluded.auto_merge_on_pass,
+           require_clean_checks = excluded.require_clean_checks,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        policy.projectId,
+        policy.mode,
+        policy.autoMergeOnPass ? 1 : 0,
+        policy.requireCleanChecks ? 1 : 0,
+        policy.updatedBy,
+        policy.updatedAt,
+      );
+  }
+
+  public upsertBotSelfReview(rec: BotSelfReviewRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO bot_self_reviews (id, project_id, agent_id, persona_role, category, lesson, severity, status, pruned_by, prune_reason, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           severity = excluded.severity,
+           status = excluded.status,
+           pruned_by = excluded.pruned_by,
+           prune_reason = excluded.prune_reason,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        rec.id,
+        rec.projectId,
+        rec.agentId,
+        rec.personaRole,
+        rec.category,
+        rec.lesson,
+        rec.severity,
+        rec.status,
+        rec.prunedBy,
+        rec.pruneReason,
+        rec.createdAt,
+        rec.updatedAt,
+      );
+  }
+
+  public getBotSelfReview(id: string): BotSelfReviewRecord | null {
+    const r = this.db.query("SELECT * FROM bot_self_reviews WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapBotSelfReview(r) : null;
+  }
+
+  public listBotSelfReviews(opts: {
+    projectId?: string;
+    agentId?: string;
+    status?: "active" | "pruned";
+    limit?: number;
+  }): BotSelfReviewRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (opts.agentId) {
+      clauses.push("agent_id = ?");
+      params.push(opts.agentId);
+    }
+    if (opts.status) {
+      clauses.push("status = ?");
+      params.push(opts.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(200, Math.trunc(opts.limit ?? 50)));
+    params.push(limit);
+    const rows = this.db
+      .query(`SELECT * FROM bot_self_reviews ${where} ORDER BY updated_at DESC, rowid DESC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapBotSelfReview(r));
+  }
+
+  private mapBotSelfReview(r: Record<string, unknown>): BotSelfReviewRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      agentId: String(r.agent_id),
+      personaRole: String(r.persona_role),
+      category: String(r.category) as SelfReviewCategory,
+      lesson: String(r.lesson),
+      severity: String(r.severity) as SelfReviewSeverity,
+      status: String(r.status) as "active" | "pruned",
+      prunedBy: r.pruned_by ? String(r.pruned_by) : null,
+      pruneReason: r.prune_reason ? String(r.prune_reason) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertChoiceCard(card: ChoiceCardRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO choice_cards (
+           id, project_id, agent_id, title, prompt, category, multi_select,
+           sprint_id, sprint_step, sprint_step_index, sprint_total_steps,
+           options_json, status, response_json, created_at, answered_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           response_json = excluded.response_json,
+           answered_at = excluded.answered_at`,
+      )
+      .run(
+        card.id,
+        card.projectId,
+        card.agentId,
+        card.title,
+        card.prompt,
+        card.category,
+        card.multiSelect ? 1 : 0,
+        card.sprintId,
+        card.sprintStep,
+        card.sprintStepIndex,
+        card.sprintTotalSteps,
+        JSON.stringify(card.options),
+        card.status,
+        card.response ? JSON.stringify(card.response) : null,
+        card.createdAt,
+        card.answeredAt,
+      );
+  }
+
+  public getChoiceCard(id: string): ChoiceCardRecord | null {
+    const row = this.db.query("SELECT * FROM choice_cards WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? this.mapChoiceCard(row) : null;
+  }
+
+  public listChoiceCards(limit = 30): ChoiceCardRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM choice_cards ORDER BY created_at DESC, rowid DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((r) => this.mapChoiceCard(r));
+  }
+
+  public listSprintChoiceCards(sprintId: string): ChoiceCardRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM choice_cards WHERE sprint_id = ? ORDER BY sprint_step_index ASC, created_at ASC")
+      .all(sprintId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapChoiceCard(r));
+  }
+
+  private mapChoiceCard(r: Record<string, unknown>): ChoiceCardRecord {
+    return {
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      title: String(r.title),
+      prompt: String(r.prompt),
+      category: String(r.category ?? "design"),
+      multiSelect: Boolean(Number(r.multi_select ?? 0)),
+      sprintId: r.sprint_id ? String(r.sprint_id) : null,
+      sprintStep: r.sprint_step ? (String(r.sprint_step) as DesignSprintStep) : null,
+      sprintStepIndex: r.sprint_step_index !== null && r.sprint_step_index !== undefined ? Number(r.sprint_step_index) : null,
+      sprintTotalSteps:
+        r.sprint_total_steps !== null && r.sprint_total_steps !== undefined ? Number(r.sprint_total_steps) : null,
+      options: JSON.parse(String(r.options_json ?? "[]")) as ChoiceCardOption[],
+      status: String(r.status ?? "open") as ChoiceCardRecord["status"],
+      response: r.response_json ? (JSON.parse(String(r.response_json)) as ChoiceCardResponsePayload) : null,
+      createdAt: Number(r.created_at),
+      answeredAt: r.answered_at !== null && r.answered_at !== undefined ? Number(r.answered_at) : null,
+    };
+  }
+
+  public insertBoundaryTrace(trace: BoundaryTraceRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO traces (id, project_id, agent_id, boundary, action, status, duration_ms, detail_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        trace.id,
+        trace.projectId,
+        trace.agentId,
+        trace.boundary,
+        trace.action,
+        trace.status,
+        trace.durationMs,
+        trace.detailJson,
+        trace.createdAt,
+      );
+  }
+
+  public listBoundaryTraces(opts?: {
+    projectId?: string;
+    boundary?: string;
+    limit?: number;
+  }): BoundaryTraceRecord[] {
+    const limit = Math.max(1, Math.min(200, opts?.limit ?? 60));
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.projectId) {
+      where.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (opts?.boundary) {
+      where.push("boundary = ?");
+      params.push(opts.boundary);
+    }
+    params.push(limit);
+    const sql = `SELECT * FROM traces ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, rowid DESC LIMIT ?`;
+    const rows = this.db.query(sql).all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      boundary: String(r.boundary) as BoundaryTraceKind,
+      action: String(r.action),
+      status: String(r.status) as "ok" | "error",
+      durationMs: Number(r.duration_ms ?? 0),
+      detailJson: String(r.detail_json ?? "{}"),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  public upsertTeamTemplate(tpl: TeamTemplateRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO team_templates (id, name, description, source_project_id, members_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           members_json = excluded.members_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        tpl.id,
+        tpl.name,
+        tpl.description,
+        tpl.sourceProjectId,
+        JSON.stringify(tpl.members),
+        tpl.createdAt,
+        tpl.updatedAt,
+      );
+  }
+
+  public getTeamTemplate(id: string): TeamTemplateRecord | null {
+    const row = this.db.query("SELECT * FROM team_templates WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? this.mapTeamTemplate(row) : null;
+  }
+
+  public listTeamTemplates(limit = 50): TeamTemplateRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM team_templates ORDER BY updated_at DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTeamTemplate(r));
+  }
+
+  public deleteTeamTemplate(id: string): boolean {
+    this.assertWritable();
+    const res = this.db.query("DELETE FROM team_templates WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  private mapTeamTemplate(r: Record<string, unknown>): TeamTemplateRecord {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description ?? ""),
+      sourceProjectId: r.source_project_id ? String(r.source_project_id) : null,
+      members: JSON.parse(String(r.members_json ?? "[]")) as TeamTemplateMember[],
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
   public close(): void {
     if (this.closed) return;
-    this.closed = true;
     try {
-      if (!this.quarantined) {
-        this.db.close(false);
+      if (!this.quarantined && this.backupOnClose && this.backupsDir) {
+        try {
+          this.createBackupSnapshot(this.backupsDir);
+        } catch {
+          // Best-effort snapshot must never block clean DB shutdown or lock release
+        }
       }
     } finally {
-      if (this.ownsLock && existsSync(this.lockPath)) {
+      this.closed = true;
+      try {
         try {
-          unlinkSync(this.lockPath);
+          this.db.close(false);
         } catch {
-          // ignore
+          // Always release SQLite OS file handles even when quarantined (prevents Windows EBUSY on restart)
         }
-        this.ownsLock = false;
+      } finally {
+        this.releaseWriterLock();
       }
     }
   }

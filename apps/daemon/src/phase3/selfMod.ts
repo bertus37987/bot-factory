@@ -340,15 +340,15 @@ export class SelfModManager {
 
     if (kind === "plugin") {
       if (!PLUGIN_TARGET_ID_RE.test(params.targetId)) throw new Error("invalid_selfmod_target_id");
+      if (this.scrubber.scrub(params.content) !== params.content) {
+        throw new Error("secret_detected_in_selfmod");
+      }
     } else if (kind === "config_patch") {
       if (params.targetId !== "config" && params.targetId !== "hub-config") {
         throw new Error("invalid_selfmod_target_id");
       }
     } else {
       throw new Error("invalid_selfmod_kind");
-    }
-    if (this.scrubber.scrub(params.content) !== params.content) {
-      throw new Error("secret_detected_in_selfmod");
     }
 
     let liveRoot: string;
@@ -371,6 +371,9 @@ export class SelfModManager {
       }
       if (!isPlainObject(patch)) throw new Error("invalid_config_patch_json");
       const merged = this.resolveMergedConfig(patch);
+      if (this.scrubber.scrub(params.content) !== params.content) {
+        throw new Error("secret_detected_in_selfmod");
+      }
       liveRoot = this.runtimeCfg.rootDir;
       livePath = this.runtimeCfg.configPath;
       stagingFileName = "config.json";

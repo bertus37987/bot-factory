@@ -1,5 +1,8 @@
 import type {
+  BotSelfReviewRecord,
   HubConfig,
+  MergeAuthorityMode,
+  ProjectMergePolicy,
   ProjectRecord,
   ProviderConfig,
   RouteTarget,
@@ -8,6 +11,7 @@ import {
   CheckCircle2,
   Cpu,
   KeyRound,
+  Monitor,
   Plus,
   RefreshCw,
   Route,
@@ -36,7 +40,86 @@ export interface SettingsViewProps {
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
 }
 
-type SettingsTab = "providers" | "secrets" | "routing" | "guardrails";
+type SettingsTab = "providers" | "secrets" | "routing" | "guardrails" | "profile" | "teams_traces" | "desktop";
+
+interface MachineProfilePayload {
+  probedAt: string;
+  host: {
+    platform: string;
+    arch: string;
+    osRelease: string;
+    cpuCount: number;
+    totalRamGb: number;
+  };
+  recommendations: {
+    maxConcurrentPeers: number;
+    maxSubagentsPerPeer: number;
+    tier: "compact" | "standard" | "workstation";
+  };
+  harnesses: Array<{
+    id: string;
+    label: string;
+    command: string;
+    category: "acp_cli" | "toolchain";
+    installed: boolean;
+    resolvedPath: string | null;
+  }>;
+}
+
+interface ProviderQuotaPayload {
+  provider: string;
+  exposed: boolean;
+  statusLabel: string;
+  requestsLimit: number | null;
+  requestsRemaining: number | null;
+  requestsPercentRemaining: number | null;
+  tokensLimit: number | null;
+  tokensRemaining: number | null;
+  tokensPercentRemaining: number | null;
+  resetAt: string | null;
+  updatedAt: number | null;
+}
+
+interface BoundaryTraceEntry {
+  id: string;
+  projectId: string | null;
+  agentId: string | null;
+  boundary: string;
+  action: string;
+  status: "ok" | "error";
+  durationMs: number;
+  detailJson: string;
+  createdAt: number;
+}
+
+interface TeamTemplateEntry {
+  id: string;
+  name: string;
+  description: string;
+  sourceProjectId: string | null;
+  members: Array<{ name: string; scope: "peer" | "verifier"; model?: string }>;
+  createdAt: number;
+}
+
+interface DesktopStatusView {
+  consent: { enabled: boolean; updatedAt: number | null; reason: string | null };
+  platform: string;
+  accessibilityBackend: string;
+  agentDesktop: { installed: boolean; binaryPath: string | null; installHint: string };
+  isolation: { vmRequired: boolean; mode: string; notes: string };
+  tauriShell: { scaffoldPresent: boolean; cratePath: string; daemonBoundary: string };
+  auditLog: Array<{ id: string; at: number; action: string; ok: boolean; detail: string }>;
+}
+
+interface DesktopSnapshotView {
+  capturedAt: number;
+  mode: string;
+  platform: string;
+  fpsBudget: number;
+  surveillanceFrameDataUrl: string;
+  note: string;
+  tree: { id: string; role: string; name: string; children?: Array<{ id: string; role: string; name: string }> };
+}
 
 const STANDARD_INTENTS = [
   "meta_orchestrator",
@@ -103,6 +186,81 @@ export function SettingsView({
   const [maxDebateRounds, setMaxDebateRounds] = useState(3);
   const [maxAnnotationRetries, setMaxAnnotationRetries] = useState(2);
   const [crossFamilyVerification, setCrossFamilyVerification] = useState(true);
+  const [requireApprovalForModelSwap, setRequireApprovalForModelSwap] = useState(true);
+  const [requireApprovalForBotFire, setRequireApprovalForBotFire] = useState(true);
+
+  // Merge authority & persona self-review loop
+  const [mergeMode, setMergeMode] = useState<MergeAuthorityMode>("review_team");
+  const [autoMergeOnPass, setAutoMergeOnPass] = useState(false);
+  const [selfReviews, setSelfReviews] = useState<BotSelfReviewRecord[]>([]);
+
+  // Machine profile & honest provider quota telemetry
+  const [machineProfile, setMachineProfile] = useState<MachineProfilePayload | null>(null);
+  const [providerQuotas, setProviderQuotas] = useState<ProviderQuotaPayload[]>([]);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+
+  const fetchSystemDiagnostics = async (forceRefresh = false) => {
+    setLoadingProfile(true);
+    try {
+      const [profRes, quotaRes] = await Promise.all([
+        fetch(`/api/system/profile${forceRefresh ? "?refresh=1" : ""}`),
+        fetch("/api/system/quotas"),
+      ]);
+      if (profRes.ok) {
+        const data = (await profRes.json()) as { profile?: MachineProfilePayload };
+        if (data.profile) setMachineProfile(data.profile);
+      }
+      if (quotaRes.ok) {
+        const data = (await quotaRes.json()) as { quotas?: ProviderQuotaPayload[] };
+        if (Array.isArray(data.quotas)) setProviderQuotas(data.quotas);
+      }
+    } finally {
+      setLoadingProfile(false);
+    }
+  };
+
+  // Boundary Traces & Reusable Teams
+  const [traces, setTraces] = useState<BoundaryTraceEntry[]>([]);
+  const [teamTemplates, setTeamTemplates] = useState<TeamTemplateEntry[]>([]);
+  const [newTemplateName, setNewTemplateName] = useState("Core PR Review Squad");
+  const [traceFilter, setTraceFilter] = useState<string>("");
+
+  const fetchTracesAndTeams = async (boundary?: string) => {
+    const qs = boundary ? `?boundary=${encodeURIComponent(boundary)}` : "";
+    const [trRes, tmRes] = await Promise.all([fetch(`/api/traces${qs}`), fetch("/api/team-templates")]);
+    if (trRes.ok) {
+      const data = (await trRes.json()) as { traces?: BoundaryTraceEntry[] };
+      if (Array.isArray(data.traces)) setTraces(data.traces);
+    }
+    if (tmRes.ok) {
+      const data = (await tmRes.json()) as { templates?: TeamTemplateEntry[] };
+      if (Array.isArray(data.templates)) setTeamTemplates(data.templates);
+    }
+  };
+
+  // Desktop Computer Use & Tauri v2 Shell
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatusView | null>(null);
+  const [desktopSnapshot, setDesktopSnapshot] = useState<DesktopSnapshotView | null>(null);
+  const [desktopLoading, setDesktopLoading] = useState(false);
+
+  const loadDesktopStatus = async () => {
+    setDesktopLoading(true);
+    try {
+      const res = await fetch("/api/desktop/status");
+      if (!res.ok) throw new Error(`Desktop status failed (${res.status})`);
+      const data = (await res.json()) as DesktopStatusView;
+      setDesktopStatus(data);
+    } finally {
+      setDesktopLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || tab !== "desktop") return;
+    void loadDesktopStatus().catch((err) => {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    });
+  }, [open, tab]);
 
   useEffect(() => {
     if (!open) return;
@@ -111,6 +269,10 @@ export function SettingsView({
     void onRefresh().catch((err) => {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     });
+    void fetchSystemDiagnostics(false).catch(() => {
+      // ignore initial telemetry error
+    });
+    void fetchTracesAndTeams().catch(() => {});
   }, [open, onRefresh]);
 
   useEffect(() => {
@@ -133,6 +295,8 @@ export function SettingsView({
     setMaxDebateRounds(config.guardrails.maxDebateRounds);
     setMaxAnnotationRetries(config.guardrails.maxAnnotationFixRetries);
     setCrossFamilyVerification(config.routing.crossFamilyVerification);
+    setRequireApprovalForModelSwap(config.guardrails.requireApprovalForModelSwap ?? true);
+    setRequireApprovalForBotFire(config.guardrails.requireApprovalForBotFire ?? true);
   }, [config]);
 
   useEffect(() => {
@@ -148,6 +312,35 @@ export function SettingsView({
   useEffect(() => {
     setDraftOverrides({});
   }, [targetProject?.id]);
+
+  useEffect(() => {
+    if (!open || tab !== "guardrails" || !targetProject?.id) return;
+    let cancelled = false;
+    const loadGovernance = async () => {
+      const [polRes, revRes] = await Promise.all([
+        fetch(`/api/projects/${encodeURIComponent(targetProject.id)}/merge-authority`).catch(() => null),
+        fetch(`/api/projects/${encodeURIComponent(targetProject.id)}/self-reviews`).catch(() => null),
+      ]);
+      if (cancelled) return;
+      if (polRes?.ok) {
+        const data = (await polRes.json()) as { policy?: ProjectMergePolicy };
+        if (data.policy) {
+          setMergeMode(data.policy.mode);
+          setAutoMergeOnPass(data.policy.autoMergeOnPass);
+        }
+      }
+      if (revRes?.ok) {
+        const data = (await revRes.json()) as { reviews?: BotSelfReviewRecord[] };
+        if (Array.isArray(data.reviews)) {
+          setSelfReviews(data.reviews);
+        }
+      }
+    };
+    void loadGovernance();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, targetProject?.id]);
 
   const providerList = useMemo<Array<{ name: string; cfg: ProviderConfig | null; models: string[]; runtime: string }>>(
     () => {
@@ -294,6 +487,8 @@ export function SettingsView({
             maxSubagentsPerBot: Math.max(1, Math.min(6, Math.trunc(maxSubagentsPerBot))),
             maxDebateRounds: Math.max(1, Math.min(10, Math.trunc(maxDebateRounds))),
             maxAnnotationFixRetries: Math.max(1, Math.min(5, Math.trunc(maxAnnotationRetries))),
+            requireApprovalForModelSwap,
+            requireApprovalForBotFire,
           },
         }),
       });
@@ -411,6 +606,36 @@ export function SettingsView({
             >
               <Shield size={12} strokeWidth={1.6} />
               <span>Guardrails</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "profile" ? "active" : ""}`}
+              onClick={() => {
+                setTab("profile");
+                void fetchSystemDiagnostics(false).catch(() => {});
+              }}
+            >
+              <Cpu size={12} strokeWidth={1.6} />
+              <span>Setup &amp; Quotas</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "teams_traces" ? "active" : ""}`}
+              onClick={() => {
+                setTab("teams_traces");
+                void fetchTracesAndTeams(traceFilter || undefined).catch(() => {});
+              }}
+            >
+              <Cpu size={12} strokeWidth={1.6} />
+              <span>Traces &amp; Teams</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "desktop" ? "active" : ""}`}
+              onClick={() => setTab("desktop")}
+            >
+              <Monitor size={12} strokeWidth={1.6} />
+              <span>Desktop &amp; Tauri</span>
             </button>
           </div>
 
@@ -1150,6 +1375,56 @@ export function SettingsView({
                   </span>
                 </label>
 
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--bg-surface)",
+                    border: "var(--hairline)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="guardrail-model-swap-checkbox"
+                    checked={requireApprovalForModelSwap}
+                    disabled={busy}
+                    onChange={(e) => setRequireApprovalForModelSwap(e.target.checked)}
+                    style={{ accentColor: "var(--accent-orange)" }}
+                  />
+                  <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                    Require explicit user approval before agents swap bot models/tiers (cost safety)
+                  </span>
+                </label>
+
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--bg-surface)",
+                    border: "var(--hairline)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="guardrail-bot-fire-checkbox"
+                    checked={requireApprovalForBotFire}
+                    disabled={busy}
+                    onChange={(e) => setRequireApprovalForBotFire(e.target.checked)}
+                    style={{ accentColor: "var(--accent-orange)" }}
+                  />
+                  <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                    Require explicit user approval before agents fire/stop bots
+                  </span>
+                </label>
+
                 {config && (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <span className="mono-tag">
@@ -1176,6 +1451,592 @@ export function SettingsView({
                   >
                     Save Guardrails
                   </button>
+                </div>
+
+                {targetProject && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      paddingTop: 12,
+                      borderTop: "var(--hairline)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                      Autonomous PR Merge Authority ({targetProject.name})
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                          Review &amp; Merge Authority Mode
+                        </span>
+                        <select
+                          className="field-input"
+                          value={mergeMode}
+                          disabled={busy}
+                          onChange={(e) => setMergeMode(e.target.value as MergeAuthorityMode)}
+                        >
+                          <option value="review_team">Review Team (clean checks + 0 findings)</option>
+                          <option value="single_bot">Single Cross-Family Verifier Bot</option>
+                          <option value="pm">Project Manager (PM Oversight)</option>
+                          <option value="manual">Manual Operator Approval Only</option>
+                        </select>
+                      </label>
+
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          padding: "8px 10px",
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--bg-surface)",
+                          border: "var(--hairline)",
+                          alignSelf: "end",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={mergeMode !== "manual" && autoMergeOnPass}
+                          disabled={busy || mergeMode === "manual"}
+                          onChange={(e) => setAutoMergeOnPass(e.target.checked)}
+                          style={{ accentColor: "var(--accent-orange)" }}
+                        />
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                          Auto-merge verified worktrees on PASS
+                        </span>
+                      </label>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void runSafe(async () => {
+                            await onSendCommand({
+                              type: "project.set_merge_authority",
+                              projectId: targetProject.id,
+                              mode: mergeMode,
+                              autoMergeOnPass: mergeMode === "manual" ? false : autoMergeOnPass,
+                              requireCleanChecks: true,
+                              updatedBy: "operator",
+                            });
+                          }, `Saved merge authority (${mergeMode}).`)
+                        }
+                      >
+                        Save Merge Authority
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)", marginTop: 4 }}>
+                      Persona Self-Review Reflections ({selfReviews.filter((r) => r.status === "active").length} active)
+                    </div>
+                    {selfReviews.length === 0 ? (
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                        No persona self-review lessons recorded yet for this project.
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 180, overflowY: "auto" }}>
+                        {selfReviews.slice(0, 12).map((rev) => (
+                          <div
+                            key={rev.id}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              padding: "6px 8px",
+                              borderRadius: "var(--radius-sm)",
+                              border: "var(--hairline)",
+                              background: "var(--bg-surface)",
+                            }}
+                          >
+                            <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                              <span className="mono-tag" style={{ marginRight: 6 }}>
+                                {rev.personaRole} · {rev.severity} · {rev.status}
+                              </span>
+                              <span>{rev.lesson}</span>
+                            </div>
+                            {rev.status === "active" && (
+                              <button
+                                type="button"
+                                className="btn xs ghost"
+                                disabled={busy}
+                                onClick={() =>
+                                  void runSafe(async () => {
+                                    await onSendCommand({
+                                      type: "bot.self_review.prune",
+                                      reviewId: rev.id,
+                                      prunedBy: "operator",
+                                      reason: "Pruned from Studio Settings",
+                                    });
+                                    setSelfReviews((prev) =>
+                                      prev.map((item) =>
+                                        item.id === rev.id ? { ...item, status: "pruned", prunedBy: "operator" } : item,
+                                      ),
+                                    );
+                                  }, "Self-review reflection pruned.")
+                                }
+                              >
+                                Prune
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === "profile" && (
+            <div className="settings-profile-stack" data-testid="settings-profile-tab">
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <h3 className="settings-card-title">Auto-Detect Setup Wizard &amp; Machine Profile</h3>
+                    <p className="settings-card-sub">
+                      Persisted to <code>system/profile.json</code>. Probes installed CLI/ACP harnesses and host hardware without touching secrets.
+                    </p>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn xs"
+                      disabled={busy || loadingProfile}
+                      onClick={() => void fetchSystemDiagnostics(true)}
+                    >
+                      <RefreshCw size={11} strokeWidth={1.6} />
+                      <span>Re-scan</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn xs primary"
+                      disabled={busy || !machineProfile}
+                      onClick={() =>
+                        void runSafe(async () => {
+                          await onSendCommand({ type: "system.profile.apply_recommended" });
+                          await onRefresh();
+                        }, "Recommended concurrency profile applied.")
+                      }
+                    >
+                      Apply Recommended Concurrency
+                    </button>
+                  </div>
+                </div>
+
+                {machineProfile ? (
+                  <>
+                    <div className="profile-metrics-strip">
+                      <span className="mono-tag">
+                        Host: {machineProfile.host.platform}/{machineProfile.host.arch}
+                      </span>
+                      <span className="mono-tag">{machineProfile.host.cpuCount} CPU cores</span>
+                      <span className="mono-tag">{machineProfile.host.totalRamGb} GB RAM</span>
+                      <span className="mono-tag">Tier: {machineProfile.recommendations.tier}</span>
+                      <span className="mono-tag">
+                        Rec. Peers: {machineProfile.recommendations.maxConcurrentPeers} · Subagents:{" "}
+                        {machineProfile.recommendations.maxSubagentsPerPeer}
+                      </span>
+                    </div>
+
+                    <div className="profile-harness-grid">
+                      {machineProfile.harnesses.map((h) => (
+                        <div
+                          key={h.id}
+                          className={`profile-harness-chip ${h.installed ? "installed" : "missing"}`}
+                          data-harness-id={h.id}
+                        >
+                          <strong>{h.label}</strong>
+                          <span className="mono-tag">{h.installed ? "Installed" : "Not found"}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                    {loadingProfile ? "Probing local harnesses and hardware..." : "Machine profile unavailable."}
+                  </div>
+                )}
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <h3 className="settings-card-title">Provider Quota Telemetry</h3>
+                    <p className="settings-card-sub">
+                      Shows live remaining quota meters strictly when exposed by provider HTTP rate-limit headers.
+                    </p>
+                  </div>
+                </div>
+                <div className="quota-telemetry-grid">
+                  {providerQuotas.map((q) => (
+                    <div key={q.provider} className="quota-card" data-quota-provider={q.provider}>
+                      <div className="quota-card-head">
+                        <strong>{q.provider}</strong>
+                        <span className="mono-tag">{q.statusLabel}</span>
+                      </div>
+                      {q.exposed ? (
+                        <div className="quota-bars">
+                          {q.requestsPercentRemaining !== null && (
+                            <div className="quota-meter-row">
+                              <span>
+                                Requests: {q.requestsRemaining}/{q.requestsLimit} ({q.requestsPercentRemaining}%)
+                              </span>
+                              <div className="quota-meter-track">
+                                <div
+                                  className="quota-meter-fill"
+                                  style={{ width: `${q.requestsPercentRemaining}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                          {q.tokensPercentRemaining !== null && (
+                            <div className="quota-meter-row">
+                              <span>
+                                Tokens: {q.tokensRemaining}/{q.tokensLimit} ({q.tokensPercentRemaining}%)
+                              </span>
+                              <div className="quota-meter-track">
+                                <div
+                                  className="quota-meter-fill"
+                                  style={{ width: `${q.tokensPercentRemaining}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="quota-not-exposed">Quota not exposed by provider</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "teams_traces" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="settings-teams-traces-tab">
+              <div className="settings-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                  <strong>Reusable Persistent Bot Teams ({teamTemplates.length})</strong>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input
+                      type="text"
+                      className="input sm"
+                      value={newTemplateName}
+                      onChange={(e) => setNewTemplateName(e.target.value)}
+                      placeholder="Template name"
+                      aria-label="Reusable team template name"
+                    />
+                    <button
+                      type="button"
+                      className="btn xs primary"
+                      disabled={busy || !newTemplateName.trim()}
+                      onClick={() =>
+                        void runSafe(async () => {
+                          await onSendCommand({
+                            type: "team_template.save",
+                            name: newTemplateName.trim(),
+                            sourceProjectId: activeProject?.id,
+                            members: activeProject
+                              ? undefined
+                              : [
+                                  { name: "Ares-Builder", scope: "peer" },
+                                  { name: "Meteor-Verifier", scope: "verifier" },
+                                ],
+                          });
+                          await fetchTracesAndTeams(traceFilter || undefined);
+                        }, "Reusable bot team saved.")
+                      }
+                    >
+                      Save Team Template
+                    </button>
+                  </div>
+                </div>
+                {teamTemplates.length === 0 ? (
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                    No saved team templates yet. Save a reusable multi-bot roster above to instantiate across projects.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {teamTemplates.map((tpl) => (
+                      <div
+                        key={tpl.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          border: "1px solid var(--border-hairline)",
+                          background: "var(--bg-canvas)",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: "var(--text-xs)" }}>{tpl.name}</div>
+                          <div className="mono-tag" style={{ marginTop: 3 }}>
+                            {tpl.members.map((m) => `${m.name} (${m.scope})`).join(" · ")}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          {activeProject && (
+                            <button
+                              type="button"
+                              className="btn xs"
+                              disabled={busy}
+                              onClick={() =>
+                                void runSafe(async () => {
+                                  await onSendCommand({
+                                    type: "team_template.instantiate",
+                                    templateId: tpl.id,
+                                    projectId: activeProject.id,
+                                  });
+                                  await fetchTracesAndTeams(traceFilter || undefined);
+                                }, `Instantiated "${tpl.name}" into ${activeProject.name}.`)
+                              }
+                            >
+                              Instantiate
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn xs ghost"
+                            disabled={busy}
+                            onClick={() =>
+                              void runSafe(async () => {
+                                await onSendCommand({ type: "team_template.delete", templateId: tpl.id });
+                                await fetchTracesAndTeams(traceFilter || undefined);
+                              }, "Team template deleted.")
+                            }
+                          >
+                            <Trash2 size={11} strokeWidth={1.6} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="settings-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                  <strong>Bot &amp; Harness Boundary Traces ({traces.length})</strong>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <select
+                      className="input sm"
+                      value={traceFilter}
+                      aria-label="Filter trace boundary"
+                      onChange={(e) => {
+                        setTraceFilter(e.target.value);
+                        void fetchTracesAndTeams(e.target.value || undefined);
+                      }}
+                    >
+                      <option value="">All Boundaries</option>
+                      <option value="mcp">MCP</option>
+                      <option value="codemode">CodeMode</option>
+                      <option value="team">Team</option>
+                      <option value="acp">ACP</option>
+                      <option value="git">Git</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="btn xs"
+                      onClick={() => void fetchTracesAndTeams(traceFilter || undefined)}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+                {traces.length === 0 ? (
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                    No boundary spans recorded yet. MCP, CodeMode, and Team actions appear here automatically.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" }}>
+                    {traces.slice(0, 30).map((tr) => (
+                      <div
+                        key={tr.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          padding: "5px 8px",
+                          borderRadius: 6,
+                          background: "var(--bg-canvas)",
+                          fontSize: "11px",
+                          fontFamily: "var(--font-mono)",
+                        }}
+                      >
+                        <span>
+                          [{tr.boundary}] {tr.action}
+                        </span>
+                        <span className="mono-tag">
+                          {tr.status} · {tr.durationMs}ms
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === "desktop" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: "var(--radius-md)",
+                  border: "var(--hairline)",
+                  background: "var(--bg-canvas)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div>
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                      Headless Native Desktop Computer Use (agent-desktop)
+                    </div>
+                    <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                      Fail-closed by default. Requires explicit operator consent before snapshots or desktop actions run.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn sm ${desktopStatus?.consent.enabled ? "danger" : "primary"}`}
+                    disabled={busy || desktopLoading}
+                    onClick={() =>
+                      void runSafe(async () => {
+                        const nextEnabled = !(desktopStatus?.consent.enabled ?? false);
+                        const res = await fetch("/api/desktop/consent", {
+                          method: "POST",
+                          headers: { "content-type": "application/json" },
+                          body: JSON.stringify({
+                            enabled: nextEnabled,
+                            reason: nextEnabled ? "operator_settings_toggle_on" : "operator_settings_toggle_off",
+                          }),
+                        });
+                        if (!res.ok) throw new Error(`Consent update failed (${res.status})`);
+                        const data = (await res.json()) as { status?: DesktopStatusView };
+                        if (data.status) setDesktopStatus(data.status);
+                        if (!nextEnabled) setDesktopSnapshot(null);
+                      }, desktopStatus?.consent.enabled ? "Desktop Computer Use consent revoked." : "Desktop Computer Use consent enabled.")
+                    }
+                  >
+                    {desktopStatus?.consent.enabled ? "Revoke Consent" : "Enable Consent"}
+                  </button>
+                </div>
+
+                {desktopStatus && (
+                  <>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      <span className="mono-tag">consent: {desktopStatus.consent.enabled ? "ENABLED" : "DISABLED (fail-closed)"}</span>
+                      <span className="mono-tag">platform: {desktopStatus.platform}</span>
+                      <span className="mono-tag">backend: {desktopStatus.accessibilityBackend}</span>
+                      <span className="mono-tag">
+                        agent-desktop: {desktopStatus.agentDesktop.installed ? "INSTALLED" : "NOT INSTALLED"}
+                      </span>
+                      <span className="mono-tag">vmRequired: {String(desktopStatus.isolation.vmRequired)}</span>
+                    </div>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                      {desktopStatus.isolation.notes}
+                    </div>
+                    {!desktopStatus.agentDesktop.installed && (
+                      <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                        {desktopStatus.agentDesktop.installHint}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy || desktopLoading || !desktopStatus.consent.enabled}
+                        onClick={() =>
+                          void runSafe(async () => {
+                            const res = await fetch("/api/desktop/snapshot");
+                            const data = (await res.json()) as { ok?: boolean; snapshot?: DesktopSnapshotView; error?: string };
+                            if (!res.ok || !data.ok || !data.snapshot) {
+                              throw new Error(data.error ?? `Snapshot failed (${res.status})`);
+                            }
+                            setDesktopSnapshot(data.snapshot);
+                            await loadDesktopStatus();
+                          }, "Desktop surveillance snapshot captured.")
+                        }
+                      >
+                        Capture 1-FPS Surveillance Snapshot
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        disabled={busy || desktopLoading}
+                        onClick={() => void runSafe(() => loadDesktopStatus(), "Desktop status refreshed.")}
+                      >
+                        Refresh Status
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {desktopSnapshot && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      padding: 10,
+                      borderRadius: "var(--radius-sm)",
+                      border: "var(--hairline)",
+                      background: "var(--bg-surface)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                      {desktopSnapshot.note} ({desktopSnapshot.mode}, {desktopSnapshot.fpsBudget} FPS tile)
+                    </div>
+                    <img
+                      src={desktopSnapshot.surveillanceFrameDataUrl}
+                      alt="Desktop surveillance grid preview tile"
+                      style={{ width: "100%", maxWidth: 480, borderRadius: "var(--radius-sm)", border: "var(--hairline)" }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: "var(--radius-md)",
+                  border: "var(--hairline)",
+                  background: "var(--bg-canvas)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                  Rust / Tauri v2 Desktop Shell Boundary
+                </div>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                  Native macOS &amp; Windows desktop shell crate supervising the local loopback JSON-RPC / WebSocket daemon.
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <span className="mono-tag">crate: {desktopStatus?.tauriShell.cratePath ?? "apps/desktop/src-tauri"}</span>
+                  <span className="mono-tag">
+                    scaffold:{" "}
+                    {desktopStatus ? (desktopStatus.tauriShell.scaffoldPresent ? "PRESENT" : "MISSING") : "CHECKING"}
+                  </span>
+                  <span className="mono-tag">
+                    boundary: {desktopStatus?.tauriShell.daemonBoundary ?? "http://127.0.0.1"}
+                  </span>
                 </div>
               </div>
             </div>

@@ -108,8 +108,9 @@ export const MCP_TOOLS: McpToolDef[] = [
         taskId: { type: "string", description: "ID of the task to update." },
         status: {
           type: "string",
-          enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"],
-          description: "New TaskStatus value.",
+          enum: ["backlog", "ready", "claimed", "in_review", "blocked"],
+          description:
+            "Agent-writable status. `verified`/`merged` are gate outcomes set by the independent verifier and the merge handler, so they are not writable through this tool.",
         },
       },
       required: ["taskId"],
@@ -194,6 +195,23 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: "bf_decision_conflict",
+    description:
+      "Escalate a structured Conflict Card to the user when implementing a task genuinely conflicts with a locked user decision (DEC-NNN). Never silently deviate from locked decisions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        decisionId: { type: "string", description: "Locked decision ID (e.g. DEC-001)." },
+        decisionTitle: { type: "string", description: "Optional title of the locked decision." },
+        taskId: { type: "string", description: "Optional task ID encountering the conflict." },
+        reason: { type: "string", description: "Why implementing the exact decision creates a technical conflict." },
+        proposedAlternative: { type: "string", description: "Concrete alternative approach proposed." },
+        tradeOffSummary: { type: "string", description: "Concrete trade-off if keeping the exact decision as locked." },
+      },
+      required: ["decisionId", "reason", "proposedAlternative", "tradeOffSummary"],
+    },
+  },
+  {
     name: "bf_subagent_spawn",
     description: "Spawn a depth-1 sidekick subagent to assist the current peer bot (readonly analysis or isolated code worktree).",
     inputSchema: {
@@ -267,6 +285,55 @@ export const MCP_TOOLS: McpToolDef[] = [
         subagentId: { type: "string", description: "ID of the 'code' subagent whose patch should be applied." },
       },
       required: ["subagentId"],
+    },
+  },
+  {
+    name: "bf_codemode_eval",
+    description:
+      "Execute a sandboxed JS orchestration script in an isolated child process (empty env, no fs/net/process access, 3-8s timeout) with a typed `await tools.call(name, args)` proxy to compose multiple MCP tool calls cleanly.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: {
+          type: "string",
+          description: "Async JS body returning a JSON-serializable result. Call MCP tools via `await tools.call('bf_task_list', {})`.",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Optional execution timeout in milliseconds (250-8000, default 3000).",
+        },
+      },
+      required: ["code"],
+    },
+  },
+  {
+    name: "bf_desktop_snapshot",
+    description:
+      "Capture a headless OS accessibility-tree snapshot via agent-desktop. Strictly fail-closed unless the operator explicitly enabled Desktop Computer Use consent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetApp: {
+          type: "string",
+          description: "Optional target application name to scope the accessibility tree snapshot.",
+        },
+      },
+    },
+  },
+  {
+    name: "bf_desktop_action",
+    description:
+      "Execute a headless native desktop action (snapshot, list_windows, click, type, press) via agent-desktop using an accessibility ref. Strictly fail-closed unless Desktop Computer Use consent is enabled.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["snapshot", "list_windows", "click", "type", "press"], description: "Action kind." },
+        ref: { type: "string", description: "Accessibility ref_id matching @<scope>:e<N> (e.g. @demo:e1) for click/type." },
+        text: { type: "string", description: "Text to type for action='type'." },
+        key: { type: "string", description: "Key combo for action='press' (e.g. Enter, Ctrl+S)." },
+        targetApp: { type: "string", description: "Target application name (required for action='press')." },
+      },
+      required: ["action"],
     },
   },
 ];

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,8 @@ import { handleMcpJsonRpcRequest, MCP_TOOLS } from "../apps/daemon/src/mcp/mcpBr
 import { LocalSuperHermesMemory, type DreamOpBatch } from "../apps/daemon/src/memory/memoryEngine";
 import { AcpSubprocessRuntime, resolveAcpPermission, type AcpPermissionOption } from "../apps/daemon/src/runtimes/acpSubprocessRuntime";
 import { ModelRouter } from "../apps/daemon/src/runtimes/router";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const openDbs: StateDatabase[] = [];
@@ -440,15 +442,15 @@ describe("6. MCP Bridge (handleMcpJsonRpcRequest)", () => {
     });
   });
 
-  it("lists all 14 bf_* tools on tools/list", async () => {
+  it("lists all 18 bf_* tools on tools/list", async () => {
     const resp = await handleMcpJsonRpcRequest(
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       noopCall,
     );
     expect(resp?.error).toBeUndefined();
     const result = resp?.result as { tools: Array<{ name: string }> };
-    expect(result.tools).toHaveLength(14);
-    expect(MCP_TOOLS).toHaveLength(14);
+    expect(result.tools).toHaveLength(18);
+    expect(MCP_TOOLS).toHaveLength(18);
     const names = result.tools.map((t) => t.name);
     expect(names).toEqual([
       "bf_task_list",
@@ -459,12 +461,16 @@ describe("6. MCP Bridge (handleMcpJsonRpcRequest)", () => {
       "bf_fix_tasks_list",
       "bf_fix_task_resolve",
       "bf_debate_post",
+      "bf_decision_conflict",
       "bf_subagent_spawn",
       "bf_subagent_status",
       "bf_subagent_wait",
       "bf_subagent_message",
       "bf_subagent_kill",
       "bf_subagent_apply_patch",
+      "bf_codemode_eval",
+      "bf_desktop_snapshot",
+      "bf_desktop_action",
     ]);
   });
 

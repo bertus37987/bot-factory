@@ -11,9 +11,6 @@ import {
   Layers,
   Lock,
   Moon,
-  OctagonX,
-  Pause,
-  Play,
   Plus,
   Search,
   Settings,
@@ -26,7 +23,7 @@ import type { AgentRecord, ArtifactEntry, RepoFileEntry } from "@bot-factory/sha
 import { BotsTab, type BotsSubView } from "./bots/BotsTab";
 import { BrowserWorkspaceShell } from "./browser/BrowserWorkspaceShell";
 import { InAppBrowser, type BrowserTab, type BrowserTabKind } from "./browser/InAppBrowser";
-import type { BrowserDockMode, ComposerAttachment } from "./browser/types";
+import { inferBrowserTabKind, type BrowserDockMode, type ComposerAttachment } from "./browser/types";
 import { ChatTab } from "./chat/ChatTab";
 import { useBotFactory } from "./client/useBotFactory";
 import { BotAvatar, GroupAvatarCluster, JobTitlePill, resolveBotRole } from "./components/BotAvatars";
@@ -48,6 +45,7 @@ import { ResizeSplitter } from "./components/ResizeSplitter";
 import { BotSpawnModal } from "./studio/BotSpawnModal";
 import { EscalationInbox } from "./studio/EscalationInbox";
 import { MemoryL1Studio } from "./studio/MemoryL1Studio";
+import { OnboardingWizardModal } from "./studio/OnboardingWizardModal";
 import { ProjectModal } from "./studio/ProjectModal";
 import { SettingsView } from "./studio/SettingsView";
 
@@ -115,7 +113,13 @@ type PaletteEntry =
   | { kind: "artifact"; id: string; title: string; subtitle: string; projectId: string; artifact: ArtifactEntry }
   | { kind: "file"; id: string; title: string; subtitle: string; projectId: string; file: RepoFileEntry };
 
-function artifactKindToTabKind(kind: ArtifactEntry["kind"]): BrowserTabKind {
+function artifactKindToTabKind(kind: ArtifactEntry["kind"], relativePath?: string): BrowserTabKind {
+  if (relativePath) {
+    const inferred = inferBrowserTabKind(relativePath);
+    if (inferred === "pdf" || inferred === "video" || inferred === "image" || inferred === "model_3d") {
+      return inferred;
+    }
+  }
   if (kind === "image") return "image";
   if (kind === "model_3d") return "model_3d";
   return "doc";
@@ -172,9 +176,15 @@ export function App() {
   const [botSpawnModalOpen, setBotSpawnModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [memoryStudioOpen, setMemoryStudioOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [firstRunAvailable, setFirstRunAvailable] = useState(false);
+  const onboardingCheckedRef = useRef(false);
+  const onboardingQueryRequestedRef = useRef(
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("onboarding") === "1",
+  );
 
   const [expandedSubagentParents, setExpandedSubagentParents] = useState<Record<string, boolean>>({});
-  const [safetyBusy, setSafetyBusy] = useState(false);
+  const [highlightedDecisionId, setHighlightedDecisionId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [unlockToken, setUnlockToken] = useState("");
@@ -189,6 +199,27 @@ export function App() {
   const browserTabsRef = useRef<BrowserTab[]>([]);
   browserTabsRef.current = browserTabs;
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    if (!bf.hydrated || !bf.connected || bf.authRequired || onboardingCheckedRef.current) return;
+    onboardingCheckedRef.current = true;
+    if (onboardingQueryRequestedRef.current) {
+      setOnboardingOpen(true);
+      return;
+    }
+    try {
+      if (window.localStorage.getItem("bf.onboarding.completed") === "1") return;
+    } catch {
+      // ignore storage errors
+    }
+    if (bf.projects.length > 0) return;
+    fetch("/api/system/profile")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { firstRun?: boolean } | null) => {
+        if (data?.firstRun) setFirstRunAvailable(true);
+      })
+      .catch(() => {});
+  }, [bf.hydrated, bf.connected, bf.authRequired, bf.projects.length]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -208,6 +239,8 @@ export function App() {
     }, 5000);
     toastTimersRef.current.set(id, timer);
   }, []);
+
+  const handleNotifyError = useCallback((msg: string) => pushToast(msg, "error"), [pushToast]);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -256,6 +289,7 @@ export function App() {
   const activeGitDiff = activeProject ? bf.gitDiffByProject[activeProject.id] ?? null : null;
   const activeTasks = activeProject ? bf.tasksByProject[activeProject.id] ?? [] : [];
   const activeGoals = activeProject ? bf.goalsByProject[activeProject.id] ?? [] : [];
+  const activeDecisions = activeProject ? bf.decisionsByProject[activeProject.id] ?? [] : [];
   const activeDebates = activeProject ? bf.debatesByProject[activeProject.id] ?? [] : [];
   const activeVerifications = activeProject ? bf.verificationsByProject[activeProject.id] ?? [] : [];
   const activeCheckpoints = activeProject ? bf.checkpointsByProject[activeProject.id] ?? [] : [];
@@ -414,7 +448,7 @@ export function App() {
   const openBrowserItem = useCallback(
     (
       projectId: string,
-      kind: "doc" | "image" | "model_3d" | "code" | "diff",
+      kind: BrowserTabKind,
       target: string,
       label?: string,
     ) => {
@@ -435,7 +469,7 @@ export function App() {
     (artifact: ArtifactEntry) => {
       openBrowserTab({
         projectId: artifact.projectId,
-        kind: artifactKindToTabKind(artifact.kind),
+        kind: artifactKindToTabKind(artifact.kind, artifact.relativePath),
         target: artifact.relativePath,
         label: artifact.name,
       });
@@ -614,9 +648,11 @@ export function App() {
 
   const inboxAlertCount = useMemo(() => {
     const permCount = bf.pendingPermissions.length;
+    const conflictCount = bf.quietStatus.openConflicts?.length ?? 0;
+    const approvalCount = bf.quietStatus.pendingApprovals?.length ?? 0;
     const unknownCount = bf.quietStatus.unknownAdmissions?.length ?? 0;
     const actionNotices = bf.quietStatus.inboxNotices.filter((n) => n.level === "action").length;
-    return permCount + unknownCount + actionNotices;
+    return permCount + conflictCount + approvalCount + unknownCount + actionNotices;
   }, [bf.pendingPermissions.length, bf.quietStatus]);
 
   // Unified Ctrl+K Palette entries (Bots + Subagents + Projects + Artifacts + Repo Files)
@@ -1318,6 +1354,16 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    data-testid="nav-decisions-btn"
+                    className={`drawer-item ${botsSubView === "decisions" ? "active" : ""}`}
+                    onClick={() => setBotsSubView("decisions")}
+                  >
+                    <Lock size={14} strokeWidth={1.6} />
+                    <span className="drawer-item-label">Decisions</span>
+                    <span className="mono-tag">{activeDecisions.filter((d) => d.status === "locked").length}</span>
+                  </button>
+                  <button
+                    type="button"
                     className={`drawer-item ${botsSubView === "checkpoints" ? "active" : ""}`}
                     onClick={() => setBotsSubView("checkpoints")}
                   >
@@ -1433,14 +1479,28 @@ export function App() {
                 <span className="center-header-title">
                   {botsSubView === "board"
                     ? `Task Board · ${activeProject?.name ?? ""}`
-                    : botsSubView === "checkpoints"
-                      ? `Checkpoints & Merge · ${activeProject?.name ?? ""}`
-                      : "Self-Mod Sandbox"}
+                    : botsSubView === "decisions"
+                      ? `Decision Ledger · ${activeProject?.name ?? ""}`
+                      : botsSubView === "checkpoints"
+                        ? `Checkpoints & Merge · ${activeProject?.name ?? ""}`
+                        : "Self-Mod Sandbox"}
                 </span>
               )}
             </div>
 
             <div className="center-header-right">
+              {firstRunAvailable && (
+                <button
+                  type="button"
+                  data-testid="first-run-setup-btn"
+                  className="btn xs accent"
+                  onClick={() => setOnboardingOpen(true)}
+                  title="Open Guided First-Run Setup Wizard"
+                >
+                  <span>Setup Wizard</span>
+                </button>
+              )}
+
               {bf.pendingPermissions.length > 0 && (
                 <button
                   type="button"
@@ -1451,74 +1511,6 @@ export function App() {
                   <Bell size={12} strokeWidth={1.7} />
                   <span>{bf.pendingPermissions.length} Permission</span>
                 </button>
-              )}
-
-              {(world === "bots" || (splitChatOpen && focusedChatPane === "bots")) &&
-                activeAgent &&
-                (botsSubView === "chat_single" || botsSubView === "chat_group") && (
-                <div className="safety-controls">
-                  {(activeAgent.status === "paused" ||
-                    activeAgent.status === "stopped" ||
-                    activeAgent.status === "error") && (
-                    <button
-                      type="button"
-                      className="btn xs"
-                      disabled={safetyBusy}
-                      onClick={async () => {
-                        setSafetyBusy(true);
-                        try {
-                          await bf.sendCommand({ type: "bot.resume", agentId: activeAgent.id });
-                        } catch (err) {
-                          pushToast(err instanceof Error ? err.message : String(err), "error");
-                        } finally {
-                          setSafetyBusy(false);
-                        }
-                      }}
-                      title="Resume bot session"
-                    >
-                      <Play size={12} strokeWidth={1.6} />
-                      <span>Resume</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn xs"
-                    disabled={safetyBusy || activeAgent.status === "paused" || activeAgent.status === "stopped"}
-                    onClick={async () => {
-                      setSafetyBusy(true);
-                      try {
-                        await bf.sendCommand({ type: "bot.pause", agentId: activeAgent.id });
-                      } catch (err) {
-                        pushToast(err instanceof Error ? err.message : String(err), "error");
-                      } finally {
-                        setSafetyBusy(false);
-                      }
-                    }}
-                    title="Soft pause active bot"
-                  >
-                    <Pause size={12} strokeWidth={1.6} />
-                    <span>Pause</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn xs danger"
-                    disabled={safetyBusy || activeAgent.status === "stopped"}
-                    onClick={async () => {
-                      setSafetyBusy(true);
-                      try {
-                        await bf.sendCommand({ type: "bot.stop", agentId: activeAgent.id });
-                      } catch (err) {
-                        pushToast(err instanceof Error ? err.message : String(err), "error");
-                      } finally {
-                        setSafetyBusy(false);
-                      }
-                    }}
-                    title="Hard process stop"
-                  >
-                    <OctagonX size={12} strokeWidth={1.6} />
-                    <span>Stop</span>
-                  </button>
-                </div>
               )}
 
               <button
@@ -1559,6 +1551,8 @@ export function App() {
               <ChatTab
                 messages={bf.chatMessages}
                 cards={bf.chatCards}
+                choiceCards={bf.choiceCards}
+                theme={theme === "light" ? "light" : "dark"}
                 streamingText={bf.streamingChatText}
                 streamingThought={bf.streamingChatThought}
                 projects={bf.projects}
@@ -1596,15 +1590,34 @@ export function App() {
                   });
                 }}
                 onOpenNewProjectModal={() => setProjectModalOpen(true)}
+                onRespondChoiceCard={async (input) => {
+                  await bf.sendCommand({
+                    type: "choice_card.respond",
+                    cardId: input.cardId,
+                    selectedOptionIds: input.selectedOptionIds,
+                    commentsByOption: input.commentsByOption,
+                    customReply: input.customReply,
+                    frozenSnapshots: input.frozenSnapshots,
+                  });
+                }}
+                onStartDesignSprint={async (projectId) => {
+                  await bf.sendCommand({
+                    type: "design_sprint.start",
+                    projectId: projectId ?? activeProject?.id ?? bf.projects[0]?.id,
+                  });
+                }}
+                onIdeaBrainstorm={async (prompt, projectId) => {
+                  await bf.sendCommand({
+                    type: "idea.brainstorm",
+                    prompt,
+                    projectId: projectId ?? activeProject?.id,
+                  });
+                }}
                 onOpenProjectPreview={(projectId, artifactPath) => {
                   setSelectedProjectId(projectId);
                   const path = artifactPath ?? "plans/roadmap.md";
-                  const kind: BrowserTabKind =
-                    path.endsWith(".glb") || path.endsWith(".gltf")
-                      ? "model_3d"
-                      : /\.(png|jpg|jpeg|svg|webp)$/i.test(path)
-                        ? "image"
-                        : "doc";
+                  const inferred = inferBrowserTabKind(path);
+                  const kind: BrowserTabKind = inferred === "code" ? "doc" : inferred;
                   openBrowserTab({
                     projectId,
                     kind,
@@ -1620,6 +1633,12 @@ export function App() {
                   setWorld("bots");
                   setFocusedChatPane("bots");
                 }}
+                onOpenDecision={(decisionId) => {
+                  setHighlightedDecisionId(decisionId);
+                  setBotsSubView("decisions");
+                  setWorld("bots");
+                  setFocusedChatPane("bots");
+                }}
                 onOpenMemoryStudio={() => {
                   setMemoryStudioOpen(true);
                   void bf.fetchMemoryStudio(activeProject?.id).catch(() => {});
@@ -1632,6 +1651,26 @@ export function App() {
                     strategy: "squash",
                   });
                   pushToast("Task squash-merge queued for main", "success");
+                }}
+                onResolveConflict={async (params) => {
+                  await bf.sendCommand({
+                    type: "decision.conflict.resolve",
+                    projectId: params.projectId,
+                    conflictId: params.conflictId,
+                    resolution: params.resolution,
+                    ...(params.note ? { note: params.note } : {}),
+                    ...(params.adjustedSummary ? { adjustedSummary: params.adjustedSummary } : {}),
+                  });
+                  pushToast(`Conflict resolved (${params.resolution})`, "success");
+                }}
+                onRespondApproval={async (approvalId, decision, note) => {
+                  await bf.sendCommand({
+                    type: "approval.respond",
+                    approvalId,
+                    decision,
+                    ...(note ? { note } : {}),
+                  });
+                  pushToast(decision === "approve" ? "Action approved & executed" : "Action denied", "success");
                 }}
               />
             </div>
@@ -1667,6 +1706,8 @@ export function App() {
                 providers={bf.providers}
                 tasks={activeTasks}
                 goals={activeGoals}
+                decisions={activeDecisions}
+                highlightedDecisionId={highlightedDecisionId}
                 timelinesByAgent={bf.timelinesByAgent}
                 streamingBotTextByAgent={bf.streamingBotTextByAgent}
                 streamingBotThoughtByAgent={bf.streamingBotThoughtByAgent}
@@ -1691,7 +1732,7 @@ export function App() {
                 onOpenBrowserItem={openBrowserItem}
                 onSendCommand={bf.sendCommand}
                 onFetchCheckpoints={bf.fetchCheckpoints}
-                onNotifyError={(msg) => pushToast(msg, "error")}
+                onNotifyError={handleNotifyError}
               />
             </div>
           </main>
@@ -1774,6 +1815,26 @@ export function App() {
         onPermissionRespond={async (permissionId, decision) => {
           await bf.sendCommand({ type: "permission.respond", permissionId, decision });
         }}
+        onResolveConflict={async (params) => {
+          await bf.sendCommand({
+            type: "decision.conflict.resolve",
+            projectId: params.projectId,
+            conflictId: params.conflictId,
+            resolution: params.resolution,
+            ...(params.note ? { note: params.note } : {}),
+            ...(params.adjustedSummary ? { adjustedSummary: params.adjustedSummary } : {}),
+          });
+          pushToast(`Conflict resolved (${params.resolution})`, "success");
+        }}
+        onRespondApproval={async (approvalId, decision, note) => {
+          await bf.sendCommand({
+            type: "approval.respond",
+            approvalId,
+            decision,
+            ...(note ? { note } : {}),
+          });
+          pushToast(decision === "approve" ? "Action approved & executed" : "Action denied", "success");
+        }}
         onResolveUnknown={async (admissionId, expectedGeneration) => {
           await bf.sendCommand({ type: "session.resolve_unknown", admissionId, expectedGeneration });
         }}
@@ -1832,6 +1893,40 @@ export function App() {
         }}
       />
 
+      <OnboardingWizardModal
+        open={onboardingOpen}
+        onClose={() => {
+          setOnboardingOpen(false);
+          setFirstRunAvailable(false);
+        }}
+        onApplyRecommendedConcurrency={async () => {
+          await bf.sendCommand({ type: "system.profile.apply_recommended" });
+          pushToast("Applied hardware-recommended concurrency limits", "success");
+        }}
+        onSelectDefaultMergeMode={async (mode) => {
+          try {
+            window.localStorage.setItem("bf.default_merge_mode", mode);
+          } catch {
+            // ignore storage errors
+          }
+          const targetProject = activeProject ?? bf.projects[0];
+          if (targetProject) {
+            await bf.sendCommand({
+              type: "project.set_merge_authority",
+              projectId: targetProject.id,
+              mode,
+              autoMergeOnPass: mode !== "manual",
+              requireCleanChecks: true,
+              updatedBy: "setup",
+            });
+            pushToast(`Merge authority set to '${mode}'`, "success");
+          } else {
+            pushToast(`Saved default merge preference '${mode}' for your first project`, "info");
+          }
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
       <SettingsView
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -1860,11 +1955,12 @@ export function App() {
 
       {/* Ctrl+K Quick-Jump Command Palette */}
       {paletteOpen && (
-        <div className="modal-backdrop" onClick={() => setPaletteOpen(false)}>
+        <div className="modal-backdrop" role="presentation" onClick={() => setPaletteOpen(false)}>
           <div
             className="palette-card"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
+            aria-modal="true"
             aria-label="Quick Jump Palette"
           >
             <div className="palette-search-row">

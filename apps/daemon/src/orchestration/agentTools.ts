@@ -3,10 +3,12 @@ import { join, relative, resolve, sep } from "node:path";
 import {
   AgentScopeSchema,
   AutonomyLevelSchema,
+  isAgentWritableTaskStatus,
   MemoryKindSchema,
   MemoryL1TargetSchema,
   newId,
   ReasoningEffortSchema,
+  RpcCommandSchema,
   TaskStatusSchema,
   VerifyCheckSchema,
   type AgentRecord,
@@ -246,6 +248,19 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
     },
   },
   {
+    name: "bf_idea_brainstorm",
+    description:
+      "Convene 3 prompt-adapted specialist bots to brainstorm an idea, synthesize 3 trade-off options, and save a structured Plan.md draft.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Product or technical idea to brainstorm." },
+        projectId: { type: "string", description: "Optional project ID or slug to save plans/idea-<slug>.md." },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
     name: "bf_config_get",
     description:
       "Read scrubbed Bot-Factory runtime configuration (providers, models, routing defaults, hub host/port, memory and autonomy guardrails).",
@@ -277,6 +292,52 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
     },
   },
   {
+    name: "bf_choice_card_present",
+    description:
+      "Present a visual & interactive multiple-choice decision card in Main Chat (text, image, or sandboxed HTML/CSS/JS widgets). User selection locks a DEC-NNN entry into .botfactory/decisions.json and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug to bind the decision ledger." },
+        title: { type: "string", description: "Card title." },
+        prompt: { type: "string", description: "Question or guidance shown to the user." },
+        category: { type: "string", description: "Category such as design, architecture, ux, or security." },
+        multiSelect: { type: "boolean", description: "Allow selecting multiple options." },
+        options: {
+          type: "array",
+          description: "2 to 6 selectable options.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              description: { type: "string" },
+              kind: { type: "string", enum: ["text", "image", "widget"] },
+              imageDataUrl: { type: "string" },
+              widgetHtml: { type: "string" },
+              tokens: { type: "object" },
+              codeSnippet: { type: "string" },
+            },
+            required: ["id", "label"],
+          },
+        },
+      },
+      required: ["title", "prompt", "options"],
+    },
+  },
+  {
+    name: "bf_design_sprint_start",
+    description:
+      "Start a 5-round Guided Design System Sprint (Layout, Typography, Surfaces/Borders, Buttons/Inputs, Data/Cards) that compiles winning tokens into .botfactory/design-tokens.css, design-tokens.json, decisions.json, and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug." },
+        title: { type: "string", description: "Optional sprint prefix title." },
+      },
+    },
+  },
+  {
     name: "bf_bot_spawn",
     description: "Spawn a new project, peer, sidekick, or verifier bot inside a project.",
     parametersJsonSchema: {
@@ -301,7 +362,8 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_update_model",
-    description: "Switch an existing bot (or the Meta-Orchestrator) to a configured provider and model.",
+    description:
+      "Switch an existing bot (or the Meta-Orchestrator) to a configured provider and model. Subject to cost-safety user approval when guardrails.requireApprovalForModelSwap is enabled.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -309,8 +371,23 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
         projectId: { type: "string", description: "Optional project ID or slug when identifying a bot by name." },
         provider: { type: "string", description: "Configured provider ID." },
         model: { type: "string", description: "Configured model key or ID." },
+        reason: { type: "string", description: "Justification for swapping the model/tier." },
       },
       required: ["agentId", "provider", "model"],
+    },
+  },
+  {
+    name: "bf_bot_fire",
+    description:
+      "Request firing/stopping an existing bot. Subject to cost-safety user approval when guardrails.requireApprovalForBotFire is enabled.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        agentId: { type: "string", description: "Target agent ID or name." },
+        projectId: { type: "string", description: "Optional project ID or slug when identifying a bot by name." },
+        reason: { type: "string", description: "Justification for retiring/stopping this bot." },
+      },
+      required: ["agentId"],
     },
   },
   {
@@ -371,7 +448,9 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
         projectId: { type: "string", description: "Optional project ID or slug guard." },
         status: {
           type: "string",
-          enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"],
+          enum: ["backlog", "ready", "claimed", "in_review", "blocked"],
+          description:
+            "Agent-writable status. `verified`/`merged` are gate outcomes set by the independent verifier and the merge handler, and are rejected here.",
         },
         specMd: { type: "string" },
         priority: { type: "number" },
@@ -452,9 +531,119 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
       required: ["factId", "reason"],
     },
   },
+  {
+    name: "bf_decision_lock",
+    description:
+      "Lock a canonical user decision in the project Decision Ledger (.botfactory/decisions.json + Plan.md) with a stable DEC-NNN ID and provenance.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID." },
+        title: { type: "string", description: "Concise decision title." },
+        summary: { type: "string", description: "Binding decision statement." },
+        category: { type: "string", description: "Category (architecture, design, ux, api, data, security, general)." },
+        tags: { type: "array", items: { type: "string" }, description: "Optional tags." },
+        sourceKind: {
+          type: "string",
+          enum: ["chat", "idea", "choice_card", "variant_picker", "annotation", "manual"],
+        },
+        sourceMessageId: { type: "string" },
+        sourceWidgetId: { type: "string" },
+        sourceAnnotationId: { type: "string" },
+        artifactSnippet: { type: "string", description: "Exact chosen tokens/code/spec snippet." },
+        userComments: { type: "string", description: "User comments attached to the decision." },
+      },
+      required: ["projectId", "title", "summary"],
+    },
+  },
+  {
+    name: "bf_decision_supersede",
+    description:
+      "Supersede an existing locked DEC-NNN decision with a new locked DEC-MMM decision (updates .botfactory/decisions.json and Plan.md).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID." },
+        decisionId: { type: "string", description: "Existing decision ID (e.g. DEC-001)." },
+        newTitle: { type: "string" },
+        newSummary: { type: "string", description: "Replacement binding decision statement." },
+        category: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        artifactSnippet: { type: "string" },
+        userComments: { type: "string" },
+      },
+      required: ["projectId", "decisionId", "newSummary"],
+    },
+  },
+  {
+    name: "bf_approve_merge",
+    description:
+      "Record explicit PM merge approval for a verified task. Required when project merge authority mode is 'pm'.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Project ID containing the task." },
+        taskId: { type: "string", description: "ID of the task to approve for merge." },
+        note: { type: "string", description: "Short rationale for approval." },
+      },
+      required: ["projectId", "taskId"],
+    },
+  },
+  {
+    name: "bf_decision_list",
+    description: "List locked (and optionally superseded) canonical user decisions for a project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID." },
+        includeSuperseded: { type: "boolean", description: "Include superseded decisions (default true)." },
+      },
+      required: ["projectId"],
+    },
+  },
 ];
 
 export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
+  {
+    name: "bf_approve_merge",
+    description:
+      "Record explicit PM merge approval for a verified task. Required when project merge authority mode is 'pm'.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "ID of the task to approve for merge." },
+        note: { type: "string", description: "Short rationale for approval." },
+      },
+      required: ["taskId"],
+    },
+  },
+  {
+    name: "bf_decision_list",
+    description: "Inspect all locked user decisions (binding canon from .botfactory/decisions.json & Plan.md) for this project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        includeSuperseded: { type: "boolean", description: "Include superseded decisions (default false)." },
+      },
+    },
+  },
+  {
+    name: "bf_decision_conflict",
+    description:
+      "Raise a structured Conflict Card to the user when a task cannot cleanly satisfy a locked user decision (DEC-NNN) without an explicit trade-off or adjustment.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        decisionId: { type: "string", description: "Locked decision ID (e.g. DEC-001)." },
+        decisionTitle: { type: "string" },
+        taskId: { type: "string" },
+        reason: { type: "string" },
+        proposedAlternative: { type: "string" },
+        tradeOffSummary: { type: "string" },
+      },
+      required: ["decisionId", "reason", "proposedAlternative", "tradeOffSummary"],
+    },
+  },
   {
     name: "bf_repo_tree",
     description: "List the project repository file tree (strictly read-only, sensitive files redacted/excluded).",
@@ -523,11 +712,62 @@ export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
       type: "object",
       properties: {
         taskId: { type: "string" },
-        status: { type: "string", enum: ["backlog", "ready", "claimed", "in_review", "verified", "merged", "blocked"] },
+        status: {
+          type: "string",
+          enum: ["backlog", "ready", "claimed", "in_review", "blocked"],
+          description:
+            "Agent-writable status. `verified`/`merged` are gate outcomes and are rejected here.",
+        },
         specMd: { type: "string" },
         priority: { type: "number" },
       },
       required: ["taskId"],
+    },
+  },
+  {
+    name: "bf_choice_card_present",
+    description:
+      "Present a visual & interactive multiple-choice decision card in Main Chat (text, image, or sandboxed HTML/CSS/JS widgets). User selection locks a DEC-NNN entry into .botfactory/decisions.json and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug to bind the decision ledger." },
+        title: { type: "string", description: "Card title." },
+        prompt: { type: "string", description: "Question or guidance shown to the user." },
+        category: { type: "string", description: "Category such as design, architecture, ux, or security." },
+        multiSelect: { type: "boolean", description: "Allow selecting multiple options." },
+        options: {
+          type: "array",
+          description: "2 to 6 selectable options.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              description: { type: "string" },
+              kind: { type: "string", enum: ["text", "image", "widget"] },
+              imageDataUrl: { type: "string" },
+              widgetHtml: { type: "string" },
+              tokens: { type: "object" },
+              codeSnippet: { type: "string" },
+            },
+            required: ["id", "label"],
+          },
+        },
+      },
+      required: ["title", "prompt", "options"],
+    },
+  },
+  {
+    name: "bf_design_sprint_start",
+    description:
+      "Start a 5-round Guided Design System Sprint (Layout, Typography, Surfaces/Borders, Buttons/Inputs, Data/Cards) that compiles winning tokens into .botfactory/design-tokens.css, design-tokens.json, decisions.json, and Plan.md.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID or slug." },
+        title: { type: "string", description: "Optional sprint prefix title." },
+      },
     },
   },
   {
@@ -672,6 +912,12 @@ function commitTaskUpdate(
   allowAssign: boolean,
 ) {
   const nextStatus = args.status !== undefined ? TaskStatusSchema.parse(args.status) : existing.status;
+  // `verified`/`merged` are gate outcomes (independent verifier, merge handler). A worker
+  // writing them would certify its own work, so reject an explicit attempt here and leave
+  // non-status updates on an already-gated task untouched.
+  if (args.status !== undefined && !isAgentWritableTaskStatus(nextStatus)) {
+    throw new Error(`task_status_gate_outcome_not_agent_writable:${nextStatus}`);
+  }
   const nextSpecMd = typeof args.specMd === "string" ? ctx.scrubber.scrub(args.specMd) : existing.specMd;
   const nextPriority =
     typeof args.priority === "number" && Number.isFinite(args.priority)
@@ -914,6 +1160,20 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           teams,
         };
       }
+      case "bf_idea_brainstorm": {
+        const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+        if (!prompt) throw new Error("idea_prompt_required");
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId.trim()).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "idea.brainstorm",
+          prompt,
+          projectId,
+        });
+      }
       case "bf_config_get": {
         return ctx.getConfigSnapshot();
       }
@@ -928,6 +1188,13 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         if (hasPatch) {
           if (!args.patch || typeof args.patch !== "object" || Array.isArray(args.patch)) {
             throw new Error("invalid_config_patch_object");
+          }
+          const rawGuardrails = (args.patch as Record<string, unknown>).guardrails;
+          if (rawGuardrails && typeof rawGuardrails === "object" && !Array.isArray(rawGuardrails)) {
+            const gr = rawGuardrails as Record<string, unknown>;
+            if ("requireApprovalForModelSwap" in gr || "requireApprovalForBotFire" in gr) {
+              throw new Error("cost_safety_guardrail_operator_only");
+            }
           }
           configUpdate = ctx.executeCommand({
             commandId: newId("cmd"),
@@ -964,6 +1231,42 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           ...(configUpdate !== undefined ? { configUpdate } : {}),
           ...(routingOverride !== undefined ? { routingOverride } : {}),
         };
+      }
+      case "bf_choice_card_present": {
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+        const rawOptions = Array.isArray(args.options) ? args.options : [];
+        if (!title || !prompt || rawOptions.length < 2) {
+          throw new Error("invalid_choice_card_args");
+        }
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId.trim()).id
+            : undefined;
+        const parsed = RpcCommandSchema.parse({
+          commandId: newId("cmd"),
+          type: "choice_card.create",
+          projectId,
+          agentId: ctx.metaAgentId,
+          title,
+          prompt,
+          category: typeof args.category === "string" && args.category.trim() ? args.category.trim() : "design",
+          multiSelect: Boolean(args.multiSelect),
+          options: rawOptions,
+        });
+        return ctx.executeCommand(parsed);
+      }
+      case "bf_design_sprint_start": {
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId.trim()).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "design_sprint.start",
+          projectId,
+          title: typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined,
+        });
       }
       case "bf_bot_spawn": {
         const project = resolveProjectOrThrow(ctx.db, args.projectId);
@@ -1007,6 +1310,24 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           agentId: agent.id,
           provider,
           model,
+          initiatedBy: "agent",
+          requestedByAgentId: ctx.metaAgentId,
+          reason: typeof args.reason === "string" ? args.reason : undefined,
+        });
+      }
+      case "bf_bot_fire": {
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId).id
+            : undefined;
+        const agent = resolveAgentRef(ctx.db, args.agentId, projectId);
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "bot.stop",
+          agentId: agent.id,
+          initiatedBy: "agent",
+          requestedByAgentId: ctx.metaAgentId,
+          reason: typeof args.reason === "string" ? args.reason : "Manager requested firing/stopping this bot.",
         });
       }
       case "bf_bot_message": {
@@ -1132,6 +1453,77 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         const forgotten = ctx.memory.forgetFact(factId, reason);
         return { factId, forgotten };
       }
+      case "bf_decision_lock": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const summary = typeof args.summary === "string" ? args.summary.trim() : "";
+        if (!projectId || !title || !summary) throw new Error("projectId_title_summary_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.lock",
+          projectId,
+          title,
+          summary,
+          category: typeof args.category === "string" ? args.category : undefined,
+          tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+          sourceKind:
+            args.sourceKind === "chat" ||
+            args.sourceKind === "idea" ||
+            args.sourceKind === "choice_card" ||
+            args.sourceKind === "variant_picker" ||
+            args.sourceKind === "annotation"
+              ? args.sourceKind
+              : "chat",
+          sourceMessageId: typeof args.sourceMessageId === "string" ? args.sourceMessageId : undefined,
+          sourceWidgetId: typeof args.sourceWidgetId === "string" ? args.sourceWidgetId : undefined,
+          sourceAnnotationId: typeof args.sourceAnnotationId === "string" ? args.sourceAnnotationId : undefined,
+          artifactSnippet: typeof args.artifactSnippet === "string" ? args.artifactSnippet : undefined,
+          userComments: typeof args.userComments === "string" ? args.userComments : undefined,
+          createdBy: ctx.metaAgentId,
+        });
+      }
+      case "bf_decision_supersede": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const decisionId = typeof args.decisionId === "string" ? args.decisionId.trim() : "";
+        const newSummary = typeof args.newSummary === "string" ? args.newSummary.trim() : "";
+        if (!projectId || !decisionId || !newSummary) throw new Error("projectId_decisionId_newSummary_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.supersede",
+          projectId,
+          decisionId,
+          newTitle: typeof args.newTitle === "string" ? args.newTitle : undefined,
+          newSummary,
+          category: typeof args.category === "string" ? args.category : undefined,
+          tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+          artifactSnippet: typeof args.artifactSnippet === "string" ? args.artifactSnippet : undefined,
+          userComments: typeof args.userComments === "string" ? args.userComments : undefined,
+          createdBy: ctx.metaAgentId,
+        });
+      }
+      case "bf_approve_merge": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
+        if (!projectId || !taskId) throw new Error("invalid_approve_merge_args");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "task.pm_approve_merge",
+          projectId,
+          taskId,
+          approvedBy: ctx.metaAgentId,
+          note: typeof args.note === "string" ? args.note.trim().slice(0, 400) : undefined,
+        });
+      }
+      case "bf_decision_list": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        if (!projectId) throw new Error("projectId_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.list",
+          projectId,
+          includeSuperseded: typeof args.includeSuperseded === "boolean" ? args.includeSuperseded : true,
+        });
+      }
       default:
         throw new Error(`unknown_main_manager_tool:${name}`);
     }
@@ -1144,6 +1536,47 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
 
   return async ({ name, args }) => {
     switch (name) {
+      case "bf_approve_merge": {
+        const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
+        if (!taskId) throw new Error("invalid_approve_merge_task_id");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "task.pm_approve_merge",
+          projectId: project.id,
+          taskId,
+          approvedBy: pmAgent.name || pmAgent.id,
+          note: typeof args.note === "string" ? args.note.trim().slice(0, 400) : undefined,
+        });
+      }
+      case "bf_decision_list": {
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.list",
+          projectId: project.id,
+          includeSuperseded: typeof args.includeSuperseded === "boolean" ? args.includeSuperseded : false,
+        });
+      }
+      case "bf_decision_conflict": {
+        const decisionId = typeof args.decisionId === "string" ? args.decisionId.trim() : "";
+        const reason = typeof args.reason === "string" ? args.reason.trim() : "";
+        const proposedAlternative = typeof args.proposedAlternative === "string" ? args.proposedAlternative.trim() : "";
+        const tradeOffSummary = typeof args.tradeOffSummary === "string" ? args.tradeOffSummary.trim() : "";
+        if (!decisionId || !reason || !proposedAlternative || !tradeOffSummary) {
+          throw new Error("invalid_decision_conflict_args");
+        }
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.conflict.open",
+          projectId: project.id,
+          decisionId,
+          decisionTitle: typeof args.decisionTitle === "string" ? args.decisionTitle.trim() || undefined : undefined,
+          agentId: pmAgent.id,
+          taskId: typeof args.taskId === "string" ? args.taskId.trim() || undefined : undefined,
+          reason,
+          proposedAlternative,
+          tradeOffSummary,
+        });
+      }
       case "bf_repo_tree": {
         const rawDepth = typeof args.maxDepth === "number" ? args.maxDepth : 4;
         const tree = listRepoTreeSafe(repoRoot, rawDepth, 400);
@@ -1308,6 +1741,34 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
         if (existing.projectId !== project.id) throw new Error("task_project_mismatch");
         return commitTaskUpdate(ctx, existing, args, false);
       }
+      case "bf_choice_card_present": {
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+        const rawOptions = Array.isArray(args.options) ? args.options : [];
+        if (!title || !prompt || rawOptions.length < 2) {
+          throw new Error("invalid_choice_card_args");
+        }
+        const parsed = RpcCommandSchema.parse({
+          commandId: newId("cmd"),
+          type: "choice_card.create",
+          projectId: project.id,
+          agentId: pmAgent.id,
+          title,
+          prompt,
+          category: typeof args.category === "string" && args.category.trim() ? args.category.trim() : "design",
+          multiSelect: Boolean(args.multiSelect),
+          options: rawOptions,
+        });
+        return ctx.executeCommand(parsed);
+      }
+      case "bf_design_sprint_start": {
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "design_sprint.start",
+          projectId: project.id,
+          title: typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined,
+        });
+      }
       case "bf_bot_spawn": {
         const botName = typeof args.name === "string" ? args.name.trim() : "";
         if (!botName) throw new Error("bot_name_required");
@@ -1404,7 +1865,7 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
           effects: [
             {
               effectType: "bot.message.turn",
-              payload: { projectId: project.id, agentId: bot.id, message: cleanMessage },
+              payload: { projectId: project.id, agentId: bot.id, message: cleanMessage, senderRole: "bot" },
             },
           ],
         }));

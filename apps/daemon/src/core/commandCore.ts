@@ -52,33 +52,44 @@ export class CommandCore {
   }
 
   public commitCommand<TResult>(commandId: string, commandType: string, decide: () => DecidedAction<TResult>): TResult {
-    const existing = this.db.getCommandReceipt(commandId);
-    if (existing !== null) {
-      return existing as TResult;
+    const pre = this.db.getCommandReceiptRecord(commandId);
+    if (pre.found) {
+      return pre.result as TResult;
     }
 
-    const committedEvents: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown; seq: number }> = [];
-    const enqueuedEffects: Array<{ id: string; effectType: string; payload: Record<string, unknown>; createdAt: number }> =
-      [];
-
-    const result = this.db.runAtomicWrite(() => {
+    const committed = this.db.runAtomicWrite(() => {
+      const existing = this.db.getCommandReceiptRecord(commandId);
+      if (existing.found) {
+        return {
+          deduplicated: true as const,
+          result: existing.result as TResult,
+          events: [] as Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown; seq: number }>,
+          effects: [] as Array<{ id: string; effectType: string; payload: Record<string, unknown>; createdAt: number }>,
+        };
+      }
+      const events: Array<{ topic: SubscriptionTopic; eventType: string; payload: unknown; seq: number }> = [];
+      const effects: Array<{ id: string; effectType: string; payload: Record<string, unknown>; createdAt: number }> = [];
       const action = decide();
       action.applyProjections();
 
       for (const evt of action.events) {
         const { seq } = this.db.appendEvent(evt.topic, evt.eventType, evt.payload);
-        committedEvents.push({ ...evt, seq });
+        events.push({ ...evt, seq });
       }
       for (const eff of action.effects) {
         const id = this.db.enqueueOutboxEffect(eff.effectType, eff.payload);
-        enqueuedEffects.push({ id, effectType: eff.effectType, payload: eff.payload, createdAt: Date.now() });
+        effects.push({ id, effectType: eff.effectType, payload: eff.payload, createdAt: Date.now() });
       }
 
       this.db.saveCommandReceipt(commandId, commandType, action.result);
-      return action.result;
+      return { deduplicated: false as const, result: action.result, events, effects };
     });
 
-    for (const evt of committedEvents) {
+    if (committed.deduplicated) {
+      return committed.result;
+    }
+
+    for (const evt of committed.events) {
       for (const listener of this.listeners) {
         try {
           listener(evt.topic, evt.eventType, evt.payload, evt.seq);
@@ -89,7 +100,7 @@ export class CommandCore {
     }
 
     // Immediate out-of-band dispatch for control-lane effects (e.g. bot.abort, permission.respond)
-    for (const eff of enqueuedEffects) {
+    for (const eff of committed.effects) {
       const reg = this.handlers.get(eff.effectType);
       if (reg?.lane === "control") {
         this.tryDispatchImmediateControl(eff, reg);
@@ -97,7 +108,7 @@ export class CommandCore {
     }
 
     this.dispatchReadyEffects();
-    return result;
+    return committed.result;
   }
 
   public emitDirectEvent(topic: SubscriptionTopic, eventType: string, payload: unknown): number {
@@ -116,7 +127,11 @@ export class CommandCore {
     this.stopped = false;
     if (this.timer) return;
     this.timer = setInterval(() => {
-      this.dispatchReadyEffects();
+      try {
+        this.dispatchReadyEffects();
+      } catch {
+        // Isolate transient/quarantine DB errors so timer ticks never crash the daemon
+      }
     }, intervalMs);
   }
 
@@ -129,9 +144,9 @@ export class CommandCore {
   }
 
   public async drainOutboxOnce(): Promise<number> {
-    if (this.stopped || this.db.isClosed()) return 0;
+    if (this.stopped || this.db.isClosed() || this.db.isQuarantined()) return 0;
     const startCompleted = this.completedSinceBoot;
-    while (!this.stopped && !this.db.isClosed()) {
+    while (!this.stopped && !this.db.isClosed() && !this.db.isQuarantined()) {
       const launched = this.dispatchReadyEffects();
       if (this.activePromises.size === 0) {
         if (launched === 0) break;
@@ -152,7 +167,7 @@ export class CommandCore {
     enqueued: { id: string; effectType: string; payload: Record<string, unknown>; createdAt: number },
     reg: RegisteredHandler,
   ): void {
-    if (this.stopped || this.db.isClosed() || this.inFlightIds.has(enqueued.id)) return;
+    if (this.stopped || this.db.isClosed() || this.db.isQuarantined() || this.inFlightIds.has(enqueued.id)) return;
     const preview: OutboxEffectRow = {
       id: enqueued.id,
       effectType: enqueued.effectType,
@@ -174,13 +189,13 @@ export class CommandCore {
   }
 
   private dispatchReadyEffects(): number {
-    if (this.stopped || this.db.isClosed()) return 0;
+    if (this.stopped || this.db.isClosed() || this.db.isQuarantined()) return 0;
     const scanLimit = Math.max(64, this.maxConcurrentWork * 8);
     const pending = this.db.listPendingOutboxEffects(scanLimit);
     let launched = 0;
 
     for (const candidate of pending) {
-      if (this.stopped || this.db.isClosed()) break;
+      if (this.stopped || this.db.isClosed() || this.db.isQuarantined()) break;
       if (this.inFlightIds.has(candidate.id)) continue;
 
       const reg = this.handlers.get(candidate.effectType);
@@ -229,9 +244,13 @@ export class CommandCore {
         this.workInFlightCount = Math.max(0, this.workInFlightCount - 1);
       }
       this.activePromises.delete(promise);
-      if (!this.stopped && !this.db.isClosed()) {
+      if (!this.stopped && !this.db.isClosed() && !this.db.isQuarantined()) {
         queueMicrotask(() => {
-          this.dispatchReadyEffects();
+          try {
+            this.dispatchReadyEffects();
+          } catch {
+            // Isolate quarantine/teardown race
+          }
         });
       }
     });
@@ -246,7 +265,7 @@ export class CommandCore {
   ): Promise<void> {
     try {
       await reg.handler(eff);
-      if (!this.stopped && !this.db.isClosed()) {
+      if (!this.db.isClosed() && !this.db.isQuarantined()) {
         try {
           this.db.settleOutboxEffect(eff.id, "done");
           this.completedSinceBoot += 1;
@@ -255,7 +274,7 @@ export class CommandCore {
         }
       }
     } catch (err) {
-      if (this.stopped || this.db.isClosed()) return;
+      if (this.db.isClosed() || this.db.isQuarantined()) return;
       const msg = err instanceof Error ? err.message : String(err);
       try {
         if (eff.attempts >= 3) {

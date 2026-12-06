@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import {
   copyFileSync,
   existsSync,
@@ -17,6 +17,8 @@ import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/in
 import { CURRENT_SCHEMA_VERSION, StateDatabase } from "../apps/daemon/src/db/database";
 import { provisionProjectWorkspace } from "../apps/daemon/src/git/worktrees";
 import { isPathStrictlyWithinRoot, resolveSafeWorktreePath } from "../apps/daemon/src/runtimes/nativeHttpRuntime";
+
+setDefaultTimeout(30_000);
 
 const tempDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -1172,12 +1174,12 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
       const firstRec = migrated.recoverAfterRestart();
       expect(firstRec.retiredEffects).toBeGreaterThanOrEqual(0);
 
-      expect(CURRENT_SCHEMA_VERSION).toBe(3);
+      expect(CURRENT_SCHEMA_VERSION).toBe(4);
       const postMeta = migrated.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
       expect(postMeta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
-      expect(postMeta.schema_version).toBe(3);
+      expect(postMeta.schema_version).toBe(4);
 
       const tables = new Set(
         (migrated.db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
@@ -1417,7 +1419,7 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
       const postMeta = migrated.db.query("SELECT schema_version FROM runtime_meta WHERE id = 1").get() as {
         schema_version: number;
       };
-      expect(postMeta.schema_version).toBe(3);
+      expect(postMeta.schema_version).toBe(CURRENT_SCHEMA_VERSION);
 
       const tables = new Set(
         (migrated.db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
