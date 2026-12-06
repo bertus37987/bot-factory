@@ -4025,3 +4025,145 @@ button:focus-visible > .celestial-avatar-wrap[data-status="idle"] .celestial-eye
     will-change: auto !important;
   }
 }
+
+/* ==========================================================================
+   Phase P4 — Enforced Decision Ledger & Clickable DEC-NNN Provenance Chips
+   ========================================================================== */
+
+.decision-ledger-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.decision-ledger-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: var(--hairline);
+}
+
+.decision-form-card,
+.decision-empty-card,
+.decision-card {
+  border: var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.decision-form-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.decision-form-row > .input {
+  flex: 1 1 200px;
+}
+
+.decision-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.decision-card.superseded {
+  opacity: 0.72;
+}
+
+.decision-card.highlighted {
+  border-color: var(--accent-orange);
+  box-shadow: 0 0 0 1px var(--accent-orange-border);
+}
+
+.decision-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.decision-id-chip,
+.md-decision-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-orange-ink);
+  background: var(--accent-orange-soft);
+  border: 1px solid var(--accent-orange-border);
+  line-height: 1.4;
+}
+
+.md-decision-chip {
+  cursor: pointer;
+  vertical-align: baseline;
+  margin: 0 2px;
+}
+
+.md-decision-chip:hover {
+  border-color: var(--accent-orange);
+}
+
+.decision-card-title {
+  color: var(--ink-primary);
+  font-size: 13.5px;
+}
+
+.decision-card-summary {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.decision-card-comment {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.decision-card-snippet {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: var(--hairline);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.decision-card-tags,
+.decision-card-provenance {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.decision-supersede-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: var(--hairline);
+}

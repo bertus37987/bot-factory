@@ -60,6 +60,7 @@ interface ChatTabProps {
   onOpenDiffInBrowser: (projectId?: string) => void;
   onOpenBrowser: () => void;
   onSwitchToBots: (projectId?: string) => void;
+  onOpenDecision?: (decisionId: string) => void;
   onOpenMemoryStudio: () => void;
   onMergeTask: (projectId: string, taskId: string) => Promise<void>;
 }
@@ -112,6 +113,7 @@ export function ChatTab({
   onOpenDiffInBrowser,
   onOpenBrowser,
   onSwitchToBots,
+  onOpenDecision,
   onOpenMemoryStudio,
   onMergeTask,
 }: ChatTabProps) {
@@ -269,7 +271,7 @@ export function ChatTab({
                           <span className="chat-turn-time">{formatTime(m.createdAt)}</span>
                         </div>
                         <div className="chat-prose-assistant role-orchestrator">
-                          <MarkdownRenderer content={m.content} />
+                          <MarkdownRenderer content={m.content} onClickDecision={onOpenDecision} />
                         </div>
                       </div>
                     </div>
@@ -416,7 +418,7 @@ export function ChatTab({
                   )}
                   {streamingText && (
                     <div className="chat-prose-assistant role-orchestrator">
-                      <MarkdownRenderer content={streamingText} />
+                      <MarkdownRenderer content={streamingText} onClickDecision={onOpenDecision} />
                     </div>
                   )}
                 </div>

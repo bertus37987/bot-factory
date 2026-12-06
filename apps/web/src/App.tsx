@@ -171,6 +171,7 @@ export function App() {
   const [memoryStudioOpen, setMemoryStudioOpen] = useState(false);
 
   const [expandedSubagentParents, setExpandedSubagentParents] = useState<Record<string, boolean>>({});
+  const [highlightedDecisionId, setHighlightedDecisionId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [unlockToken, setUnlockToken] = useState("");
@@ -252,6 +253,7 @@ export function App() {
   const activeGitDiff = activeProject ? bf.gitDiffByProject[activeProject.id] ?? null : null;
   const activeTasks = activeProject ? bf.tasksByProject[activeProject.id] ?? [] : [];
   const activeGoals = activeProject ? bf.goalsByProject[activeProject.id] ?? [] : [];
+  const activeDecisions = activeProject ? bf.decisionsByProject[activeProject.id] ?? [] : [];
   const activeDebates = activeProject ? bf.debatesByProject[activeProject.id] ?? [] : [];
   const activeVerifications = activeProject ? bf.verificationsByProject[activeProject.id] ?? [] : [];
   const activeCheckpoints = activeProject ? bf.checkpointsByProject[activeProject.id] ?? [] : [];
@@ -1314,6 +1316,16 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    data-testid="nav-decisions-btn"
+                    className={`drawer-item ${botsSubView === "decisions" ? "active" : ""}`}
+                    onClick={() => setBotsSubView("decisions")}
+                  >
+                    <Lock size={14} strokeWidth={1.6} />
+                    <span className="drawer-item-label">Decisions</span>
+                    <span className="mono-tag">{activeDecisions.filter((d) => d.status === "locked").length}</span>
+                  </button>
+                  <button
+                    type="button"
                     className={`drawer-item ${botsSubView === "checkpoints" ? "active" : ""}`}
                     onClick={() => setBotsSubView("checkpoints")}
                   >
@@ -1429,9 +1441,11 @@ export function App() {
                 <span className="center-header-title">
                   {botsSubView === "board"
                     ? `Task Board · ${activeProject?.name ?? ""}`
-                    : botsSubView === "checkpoints"
-                      ? `Checkpoints & Merge · ${activeProject?.name ?? ""}`
-                      : "Self-Mod Sandbox"}
+                    : botsSubView === "decisions"
+                      ? `Decision Ledger · ${activeProject?.name ?? ""}`
+                      : botsSubView === "checkpoints"
+                        ? `Checkpoints & Merge · ${activeProject?.name ?? ""}`
+                        : "Self-Mod Sandbox"}
                 </span>
               )}
             </div>
@@ -1548,6 +1562,12 @@ export function App() {
                   setWorld("bots");
                   setFocusedChatPane("bots");
                 }}
+                onOpenDecision={(decisionId) => {
+                  setHighlightedDecisionId(decisionId);
+                  setBotsSubView("decisions");
+                  setWorld("bots");
+                  setFocusedChatPane("bots");
+                }}
                 onOpenMemoryStudio={() => {
                   setMemoryStudioOpen(true);
                   void bf.fetchMemoryStudio(activeProject?.id).catch(() => {});
@@ -1595,6 +1615,8 @@ export function App() {
                 providers={bf.providers}
                 tasks={activeTasks}
                 goals={activeGoals}
+                decisions={activeDecisions}
+                highlightedDecisionId={highlightedDecisionId}
                 timelinesByAgent={bf.timelinesByAgent}
                 streamingBotTextByAgent={bf.streamingBotTextByAgent}
                 streamingBotThoughtByAgent={bf.streamingBotThoughtByAgent}

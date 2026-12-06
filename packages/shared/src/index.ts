@@ -518,6 +518,41 @@ export interface TeamGoalRecord {
   updatedAt: number;
 }
 
+export const DecisionStatusSchema = z.enum(["locked", "superseded"]);
+export type DecisionStatus = z.infer<typeof DecisionStatusSchema>;
+
+export const DecisionSourceKindSchema = z.enum([
+  "chat",
+  "idea",
+  "choice_card",
+  "variant_picker",
+  "annotation",
+  "manual",
+]);
+export type DecisionSourceKind = z.infer<typeof DecisionSourceKindSchema>;
+
+export const DecisionRecordSchema = z.object({
+  id: z.string().regex(/^DEC-\d{3,}$/),
+  projectId: z.string().min(1),
+  seqNum: z.number().int().positive(),
+  title: z.string().min(1).max(200),
+  summary: z.string().min(1).max(4000),
+  category: z.string().min(1).max(64).default("general"),
+  tags: z.array(z.string().min(1).max(48)).max(16).default([]),
+  status: DecisionStatusSchema.default("locked"),
+  supersededBy: z.string().nullable().default(null),
+  sourceKind: DecisionSourceKindSchema.default("manual"),
+  sourceMessageId: z.string().nullable().default(null),
+  sourceWidgetId: z.string().nullable().default(null),
+  sourceAnnotationId: z.string().nullable().default(null),
+  artifactSnippet: z.string().max(12000).nullable().default(null),
+  userComments: z.string().max(4000).nullable().default(null),
+  createdBy: z.string().min(1).default("user"),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type DecisionRecord = z.infer<typeof DecisionRecordSchema>;
+
 export interface QuietStatusProjection {
   activeProjects: number;
   runningBots: number;
@@ -785,6 +820,41 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     commandId: z.string(),
     type: z.literal("inbox.dismiss"),
     noticeId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.lock"),
+    projectId: z.string().min(1),
+    title: z.string().min(1).max(200),
+    summary: z.string().min(1).max(4000),
+    category: z.string().min(1).max(64).optional(),
+    tags: z.array(z.string().min(1).max(48)).max(16).optional(),
+    sourceKind: DecisionSourceKindSchema.optional(),
+    sourceMessageId: z.string().optional(),
+    sourceWidgetId: z.string().optional(),
+    sourceAnnotationId: z.string().max(128).optional(),
+    artifactSnippet: z.string().max(12000).optional(),
+    userComments: z.string().max(4000).optional(),
+    createdBy: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.supersede"),
+    projectId: z.string().min(1),
+    decisionId: z.string().regex(/^DEC-\d{3,}$/),
+    newTitle: z.string().min(1).max(200).optional(),
+    newSummary: z.string().min(1).max(4000),
+    category: z.string().min(1).max(64).optional(),
+    tags: z.array(z.string().min(1).max(48)).max(16).optional(),
+    artifactSnippet: z.string().max(12000).optional(),
+    userComments: z.string().max(4000).optional(),
+    createdBy: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.list"),
+    projectId: z.string().min(1),
+    includeSuperseded: z.boolean().optional(),
   }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;

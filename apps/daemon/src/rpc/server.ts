@@ -504,6 +504,27 @@ export class DaemonServer {
           return Response.json({ facts, total: facts.length });
         }
 
+        const decisionsMatch = /^\/api\/projects\/([^/]+)\/decisions$/.exec(url.pathname);
+        if (decisionsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(decisionsMatch[1]!);
+          if (projectId === null) {
+            return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+          }
+          const project = this.db.getProject(projectId);
+          if (!project) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          const statusParam = url.searchParams.get("status");
+          const status = statusParam === "locked" || statusParam === "superseded" ? statusParam : "all";
+          const decisions = this.db.listDecisions(project.id, { status });
+          return Response.json({
+            projectId: project.id,
+            decisions,
+            ledgerPath: ".botfactory/decisions.json",
+            planPath: "Plan.md",
+          });
+        }
+
         const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);
         if (artifactMatch && req.method === "GET") {
           const projectId = safeDecodeParam(artifactMatch[1]!);
@@ -641,8 +662,11 @@ export class DaemonServer {
           const relPath = url.searchParams.get("path") ?? "";
           if (!project || !relPath) return new Response("Not found", { status: 404 });
           const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
+          const normalizedRel = relPath.replace(/\\/g, "/");
+          const isManagedLedger = normalizedRel === "Plan.md" || normalizedRel === ".botfactory/decisions.json";
           try {
-            const result = readSafeRepoFile(codeRoot, relPath, (text) => this.scrubber.scrub(text));
+            const effectiveRoot = isManagedLedger ? project.repoPath : codeRoot;
+            const result = readSafeRepoFile(effectiveRoot, relPath, (text) => this.scrubber.scrub(text));
             return Response.json({
               path: result.relativePath,
               content: result.content,

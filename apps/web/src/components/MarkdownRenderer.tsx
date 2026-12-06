@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type JSX, type ReactNod
 export interface MarkdownRendererProps {
   content: string;
   className?: string;
+  onClickDecision?: (decisionId: string) => void;
 }
 
 type MdBlock =
@@ -46,7 +47,42 @@ export function isSafeLink(rawUrl: string): boolean {
   }
 }
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+function renderDecisionChips(
+  plain: string,
+  keyPrefix: string,
+  onClickDecision?: (decisionId: string) => void,
+): ReactNode[] {
+  if (!onClickDecision || !plain.includes("DEC-")) return [plain];
+  const out: ReactNode[] = [];
+  const re = /\b(DEC-\d{3,})\b/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let n = 0;
+  while ((m = re.exec(plain)) !== null) {
+    if (m.index > last) out.push(plain.slice(last, m.index));
+    const decId = m[1]!;
+    out.push(
+      <button
+        key={`${keyPrefix}-dec-${n++}`}
+        type="button"
+        className="md-decision-chip"
+        onClick={() => onClickDecision(decId)}
+        title={`Open ${decId} in Decision Ledger`}
+      >
+        {decId}
+      </button>,
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < plain.length) out.push(plain.slice(last));
+  return out;
+}
+
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  onClickDecision?: (decisionId: string) => void,
+): ReactNode[] {
   const out: ReactNode[] = [];
   const tokenRe = /(`[^`\n]+`|\[[^\]]+\]\([^)]+\)|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*|_[^_\n]+_)/g;
   let lastIndex = 0;
@@ -55,17 +91,32 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
 
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      out.push(text.slice(lastIndex, match.index));
+      out.push(...renderDecisionChips(text.slice(lastIndex, match.index), `${keyPrefix}-t-${idx}`, onClickDecision));
     }
     const token = match[0];
     const key = `${keyPrefix}-${idx++}`;
 
     if (token.startsWith("`") && token.endsWith("`") && token.length >= 2) {
-      out.push(
-        <code key={key} className="md-inline-code">
-          {token.slice(1, -1)}
-        </code>,
-      );
+      const inner = token.slice(1, -1);
+      if (onClickDecision && /^DEC-\d{3,}$/.test(inner)) {
+        out.push(
+          <button
+            key={key}
+            type="button"
+            className="md-decision-chip"
+            onClick={() => onClickDecision(inner)}
+            title={`Open ${inner} in Decision Ledger`}
+          >
+            {inner}
+          </button>,
+        );
+      } else {
+        out.push(
+          <code key={key} className="md-inline-code">
+            {inner}
+          </code>,
+        );
+      }
     } else if (token.startsWith("[")) {
       const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
       if (linkMatch && isSafeLink(linkMatch[2]!)) {
@@ -87,14 +138,14 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       (token.startsWith("**") && token.endsWith("**")) ||
       (token.startsWith("__") && token.endsWith("__"))
     ) {
-      out.push(<strong key={key}>{renderInline(token.slice(2, -2), `${key}-b`)}</strong>);
+      out.push(<strong key={key}>{renderInline(token.slice(2, -2), `${key}-b`, onClickDecision)}</strong>);
     } else if (token.startsWith("~~") && token.endsWith("~~")) {
-      out.push(<del key={key}>{renderInline(token.slice(2, -2), `${key}-d`)}</del>);
+      out.push(<del key={key}>{renderInline(token.slice(2, -2), `${key}-d`, onClickDecision)}</del>);
     } else if (
       (token.startsWith("*") && token.endsWith("*")) ||
       (token.startsWith("_") && token.endsWith("_"))
     ) {
-      out.push(<em key={key}>{renderInline(token.slice(1, -1), `${key}-i`)}</em>);
+      out.push(<em key={key}>{renderInline(token.slice(1, -1), `${key}-i`, onClickDecision)}</em>);
     } else {
       out.push(token);
     }
@@ -103,7 +154,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   }
 
   if (lastIndex < text.length) {
-    out.push(text.slice(lastIndex));
+    out.push(...renderDecisionChips(text.slice(lastIndex), `${keyPrefix}-end`, onClickDecision));
   }
 
   return out;
@@ -271,7 +322,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }): JSX.Element 
   );
 }
 
-export function MarkdownRenderer({ content, className }: MarkdownRendererProps): JSX.Element {
+export function MarkdownRenderer({ content, className, onClickDecision }: MarkdownRendererProps): JSX.Element {
   const blocks = useMemo(() => parseMarkdown(content ?? ""), [content]);
 
   return (
@@ -283,7 +334,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps):
             const Tag = block.level === 1 ? "h1" : block.level === 2 ? "h2" : block.level === 3 ? "h3" : "h4";
             return (
               <Tag key={key} className={`md-h${block.level}`}>
-                {renderInline(block.text, key)}
+                {renderInline(block.text, key, onClickDecision)}
               </Tag>
             );
           }
@@ -296,7 +347,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps):
               <blockquote key={key} className="md-blockquote">
                 {block.lines.map((line, li) => (
                   <p key={`${key}-q-${li}`} className="md-p">
-                    {renderInline(line, `${key}-q-${li}`)}
+                    {renderInline(line, `${key}-q-${li}`, onClickDecision)}
                   </p>
                 ))}
               </blockquote>
@@ -308,7 +359,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps):
                   <thead>
                     <tr>
                       {block.headers.map((h, hi) => (
-                        <th key={`${key}-th-${hi}`}>{renderInline(h, `${key}-th-${hi}`)}</th>
+                        <th key={`${key}-th-${hi}`}>{renderInline(h, `${key}-th-${hi}`, onClickDecision)}</th>
                       ))}
                     </tr>
                   </thead>
@@ -317,7 +368,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps):
                       <tr key={`${key}-tr-${ri}`}>
                         {block.headers.map((_, ci) => (
                           <td key={`${key}-td-${ri}-${ci}`}>
-                            {renderInline(row[ci] ?? "", `${key}-td-${ri}-${ci}`)}
+                            {renderInline(row[ci] ?? "", `${key}-td-${ri}-${ci}`, onClickDecision)}
                           </td>
                         ))}
                       </tr>
@@ -341,7 +392,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps):
                         {item.checked ? "✓" : ""}
                       </span>
                     )}
-                    <span>{renderInline(item.text, `${key}-li-${li}`)}</span>
+                    <span>{renderInline(item.text, `${key}-li-${li}`, onClickDecision)}</span>
                   </li>
                 ))}
               </ListTag>
@@ -353,7 +404,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps):
                 {block.lines.map((line, li) => (
                   <Fragment key={`${key}-p-${li}`}>
                     {li > 0 && <br />}
-                    {renderInline(line, `${key}-p-${li}`)}
+                    {renderInline(line, `${key}-p-${li}`, onClickDecision)}
                   </Fragment>
                 ))}
               </p>

@@ -14,6 +14,7 @@ import {
   type CheckpointRecord,
   type DebateMessageRecord,
   type DebateRecord,
+  type DecisionRecord,
   type HubConfig,
   type PermissionRequestRecord,
   type ProjectRecord,
@@ -31,6 +32,13 @@ import {
 import { resolveHubConfigInspection, saveHubConfig, type LoadedRuntimeConfig, type SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
+import {
+  DECISIONS_LEDGER_REL_PATH,
+  formatDecisionsForPrompt,
+  PLAN_MD_REL_PATH,
+  selectRelevantDecisions,
+  syncDecisionLedgerToRepo,
+} from "../decisions/decisionLedger";
 import {
   captureCheckpoint,
   createBotWorktree,
@@ -636,11 +644,14 @@ export class OrchestrationEngine {
           })
           .catch(() => {});
 
+        const lockedDecisions = this.db.listDecisions(projectId, { status: "locked" });
+        const decisionsBlock = formatDecisionsForPrompt(lockedDecisions);
         const goalPrompt = [
           `Delegated Goal (${goalId}) for project '${project.name}':`,
           goal,
+          ...(decisionsBlock ? ["", decisionsBlock] : []),
           "",
-          "Use your Team Lead tools (`bf_repo_tree`, `bf_repo_read`, `bf_task_create_batch`, `bf_bot_spawn`, `bf_task_dispatch`) to inspect the codebase, create a crisp task DAG, and dispatch ready root tasks with autonomous=true. The autonomous loop will verify completed tasks and wake you when all tasks pass verification or if any task blocks so you can report via `bf_report_to_manager`.",
+          "Use your Team Lead tools (`bf_decision_list`, `bf_repo_tree`, `bf_repo_read`, `bf_task_create_batch`, `bf_bot_spawn`, `bf_task_dispatch`) to inspect locked decisions and the codebase, create a crisp task DAG, and dispatch ready root tasks with autonomous=true. The autonomous loop will verify completed tasks and wake you when all tasks pass verification or if any task blocks so you can report via `bf_report_to_manager`.",
         ].join("\n");
 
         const turn = await this.runAgentTurn(pmAgentId, goalPrompt, {
@@ -946,6 +957,12 @@ export class OrchestrationEngine {
         return this.handleCheckpointRollback(cmd);
       case "inbox.dismiss":
         return this.handleInboxDismiss(cmd);
+      case "decision.lock":
+        return this.handleDecisionLock(cmd);
+      case "decision.supersede":
+        return this.handleDecisionSupersede(cmd);
+      case "decision.list":
+        return this.handleDecisionList(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -1741,9 +1758,20 @@ export class OrchestrationEngine {
     const annotation = task.sourceAnnotationId ? this.db.getAnnotation(task.sourceAnnotationId) : null;
     const cwd = agent.worktreePath ?? project.repoPath;
 
+    const lockedDecisions = this.db.listDecisions(projectId, { status: "locked" });
+    const relevantDecisions = selectRelevantDecisions(lockedDecisions, task.title, task.specMd);
+    const decisionsBlock = formatDecisionsForPrompt(relevantDecisions);
+    const taskPrompt = [
+      `Execute task ${task.id}: ${task.title}`,
+      "",
+      "Specification:",
+      task.specMd,
+      ...(decisionsBlock ? ["", decisionsBlock] : []),
+    ].join("\n");
+
     const turn = await this.runAgentTurn(
       agent.id,
-      `Execute task ${task.id}: ${task.title}\n\nSpecification:\n${task.specMd}`,
+      taskPrompt,
       {
         emitTopic: `bot:${agent.id}:timeline`,
         namespace: `project:${project.slug}`,
@@ -3610,6 +3638,15 @@ export class OrchestrationEngine {
         );
       });
 
+      const existingDecisions = this.db.listDecisions(project.id);
+      if (existingDecisions.length > 0) {
+        try {
+          syncDecisionLedgerToRepo(project.repoPath, project, existingDecisions);
+        } catch {
+          // Best-effort ledger sync after merge
+        }
+      }
+
       if (mergedTask) {
         this.core.emitDirectEvent(`project:${project.id}:board`, "task.updated", mergedTask);
       }
@@ -3792,17 +3829,207 @@ export class OrchestrationEngine {
     };
   }
 
+  private handleDecisionLock(cmd: Extract<RpcCommand, { type: "decision.lock" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+
+    const cleanTitle = this.scrubber.scrub(cmd.title.trim());
+    const cleanSummary = this.scrubber.scrub(cmd.summary.trim());
+    if (!cleanTitle || !cleanSummary) {
+      throw new Error("decision_title_and_summary_required");
+    }
+    const cleanCategory = cmd.category ? this.scrubber.scrub(cmd.category.trim()).slice(0, 64) : "general";
+    const cleanTags = (cmd.tags ?? [])
+      .map((t) => this.scrubber.scrub(t.trim()).slice(0, 48))
+      .filter((t) => t.length > 0);
+    const cleanSnippet = cmd.artifactSnippet ? this.scrubber.scrub(cmd.artifactSnippet) : null;
+    const cleanComments = cmd.userComments ? this.scrubber.scrub(cmd.userComments) : null;
+
+    const resultPayload: {
+      decision: DecisionRecord | null;
+      ledgerPath: string;
+      planPath: string;
+    } = {
+      decision: null,
+      ledgerPath: DECISIONS_LEDGER_REL_PATH,
+      planPath: PLAN_MD_REL_PATH,
+    };
+    let allDecisions: DecisionRecord[] = [];
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const decisionEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "decision.locked",
+      payload: null as unknown,
+    };
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+
+    const result = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resultPayload,
+      applyProjections: () => {
+        const locked = this.db.createLockedDecision({
+          projectId: project.id,
+          title: cleanTitle,
+          summary: cleanSummary,
+          category: cleanCategory,
+          tags: cleanTags,
+          sourceKind: cmd.sourceKind ?? "manual",
+          sourceMessageId: cmd.sourceMessageId ? this.scrubber.scrub(cmd.sourceMessageId) : null,
+          sourceWidgetId: cmd.sourceWidgetId ? this.scrubber.scrub(cmd.sourceWidgetId) : null,
+          sourceAnnotationId: cmd.sourceAnnotationId ? this.scrubber.scrub(cmd.sourceAnnotationId) : null,
+          artifactSnippet: cleanSnippet,
+          userComments: cleanComments,
+          createdBy: cmd.createdBy ? this.scrubber.scrub(cmd.createdBy.trim()) : "user",
+        });
+        resultPayload.decision = locked;
+        allDecisions = this.db.listDecisions(project.id);
+        this.db.addInboxNotice("info", `Locked decision ${locked.id}: ${locked.title}`, {
+          projectId: project.id,
+        });
+        decisionEvt.payload = locked;
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [decisionEvt, boardEvt, statusEvt],
+      effects: [],
+    }));
+
+    const toSync = allDecisions.length > 0 ? allDecisions : this.db.listDecisions(project.id);
+    if (toSync.length > 0) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, toSync);
+      } catch (err) {
+        console.warn(
+          `[bot-factory] Decision ledger repo sync warning (${project.slug}): ${this.scrubber.scrub(err instanceof Error ? err.message : String(err))}`,
+        );
+      }
+    }
+
+    return result;
+  }
+
+  private handleDecisionSupersede(cmd: Extract<RpcCommand, { type: "decision.supersede" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const existing = this.db.getDecision(project.id, cmd.decisionId);
+    if (!existing) throw new Error(`decision_not_found:${cmd.decisionId}`);
+
+    const cleanSummary = this.scrubber.scrub(cmd.newSummary.trim());
+    if (!cleanSummary) throw new Error("decision_summary_required");
+    const cleanTitle = cmd.newTitle ? this.scrubber.scrub(cmd.newTitle.trim()) : undefined;
+    const cleanCategory = cmd.category ? this.scrubber.scrub(cmd.category.trim()).slice(0, 64) : undefined;
+    const cleanTags = cmd.tags
+      ? cmd.tags.map((t) => this.scrubber.scrub(t.trim()).slice(0, 48)).filter((t) => t.length > 0)
+      : undefined;
+    const cleanSnippet = cmd.artifactSnippet !== undefined ? this.scrubber.scrub(cmd.artifactSnippet) : undefined;
+    const cleanComments = cmd.userComments !== undefined ? this.scrubber.scrub(cmd.userComments) : undefined;
+
+    const resultPayload: {
+      superseded: DecisionRecord | null;
+      replacement: DecisionRecord | null;
+      ledgerPath: string;
+      planPath: string;
+    } = {
+      superseded: null,
+      replacement: null,
+      ledgerPath: DECISIONS_LEDGER_REL_PATH,
+      planPath: PLAN_MD_REL_PATH,
+    };
+    let allDecisions: DecisionRecord[] = [];
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+    const supersededEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "decision.superseded",
+      payload: null as unknown,
+    };
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+
+    const result = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resultPayload,
+      applyProjections: () => {
+        const pair = this.db.supersedeDecision({
+          projectId: project.id,
+          oldDecisionId: cmd.decisionId,
+          newTitle: cleanTitle,
+          newSummary: cleanSummary,
+          category: cleanCategory,
+          tags: cleanTags,
+          artifactSnippet: cleanSnippet,
+          userComments: cleanComments,
+          createdBy: cmd.createdBy ? this.scrubber.scrub(cmd.createdBy.trim()) : "user",
+        });
+        resultPayload.superseded = pair.superseded;
+        resultPayload.replacement = pair.replacement;
+        allDecisions = this.db.listDecisions(project.id);
+        this.db.addInboxNotice(
+          "info",
+          `Superseded ${pair.superseded.id} with ${pair.replacement.id}: ${pair.replacement.title}`,
+          { projectId: project.id },
+        );
+        supersededEvt.payload = pair;
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [supersededEvt, boardEvt, statusEvt],
+      effects: [],
+    }));
+
+    const toSync = allDecisions.length > 0 ? allDecisions : this.db.listDecisions(project.id);
+    if (toSync.length > 0) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, toSync);
+      } catch (err) {
+        console.warn(
+          `[bot-factory] Decision ledger repo sync warning (${project.slug}): ${this.scrubber.scrub(err instanceof Error ? err.message : String(err))}`,
+        );
+      }
+    }
+
+    return result;
+  }
+
+  private handleDecisionList(cmd: Extract<RpcCommand, { type: "decision.list" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const decisions = this.db.listDecisions(project.id, {
+      status: cmd.includeSuperseded === false ? "locked" : "all",
+    });
+    return {
+      projectId: project.id,
+      decisions,
+      ledgerPath: DECISIONS_LEDGER_REL_PATH,
+      planPath: PLAN_MD_REL_PATH,
+    };
+  }
+
   public getProjectBoardSnapshot(projectId: string): {
     project: ProjectRecord | null;
     agents: AgentRecord[];
     tasks: TaskRecord[];
     goals: TeamGoalRecord[];
+    decisions: DecisionRecord[];
   } {
     return {
       project: this.db.getProject(projectId),
       agents: this.db.listAgents(projectId),
       tasks: this.db.listTasks(projectId),
       goals: this.autonomyLoop.listGoals(projectId),
+      decisions: this.db.listDecisions(projectId),
     };
   }
 
