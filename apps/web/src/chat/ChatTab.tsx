@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ConflictResolutionChoice,
   GitDiffResponse,
   ProjectRecord,
   QuietStatusProjection,
@@ -19,6 +20,7 @@ import type { ArtifactCardEvent, ProviderSummary } from "../client/useBotFactory
 import { BotAvatar, JobTitlePill } from "../components/BotAvatars";
 import { BrowserPaneIcon, DiffBranchIcon, DocTabIcon } from "../components/BotFactoryIcons";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
+import { ConflictCard } from "../components/ConflictCard";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import {
   PrecisionComposer,
@@ -63,6 +65,13 @@ interface ChatTabProps {
   onOpenDecision?: (decisionId: string) => void;
   onOpenMemoryStudio: () => void;
   onMergeTask: (projectId: string, taskId: string) => Promise<void>;
+  onResolveConflict?: (params: {
+    projectId: string;
+    conflictId: string;
+    resolution: ConflictResolutionChoice;
+    note?: string;
+    adjustedSummary?: string;
+  }) => Promise<void>;
 }
 
 function formatTime(ts: number): string {
@@ -116,6 +125,7 @@ export function ChatTab({
   onOpenDecision,
   onOpenMemoryStudio,
   onMergeTask,
+  onResolveConflict,
 }: ChatTabProps) {
   const [busy, setBusy] = useState(false);
   const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
@@ -189,6 +199,22 @@ export function ChatTab({
             <button type="button" className="btn xs ghost" onClick={() => setActionError(null)}>
               Dismiss
             </button>
+          </div>
+        )}
+
+        {onResolveConflict && (quietStatus.openConflicts?.length ?? 0) > 0 && (
+          <div className="chat-conflict-stack" data-testid="chat-conflict-stack">
+            {(quietStatus.openConflicts ?? []).map((conflict) => {
+              const proj = projects.find((p) => p.id === conflict.projectId);
+              return (
+                <ConflictCard
+                  key={conflict.id}
+                  conflict={conflict}
+                  projectName={proj?.name}
+                  onResolve={onResolveConflict}
+                />
+              );
+            })}
           </div>
         )}
 

@@ -21,6 +21,11 @@ import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, ResolvedRoute, RuntimeSessionHandle, RuntimeSessionSpec } from "../runtimes/types";
+import {
+  buildDecisionFidelityPromptSection,
+  extractFidelityViolations,
+  loadLockedDecisionsFromRepo,
+} from "./decisionFidelity";
 
 /**
  * Independent Verifier (Phase 3).
@@ -909,12 +914,13 @@ export interface TaskVerifierPromptInput {
   diffExcerpt: string;
   checks: VerificationCheckResult[];
   objectiveChecksPassed: boolean;
+  fidelityPromptSection?: string;
 }
 
 /**
  * Review message for a completed task. Everything the author could have written or influenced
  * (handoff, diff, check output, prior verifier retry feedback) is fenced as data; only the
- * original task spec and the trailing instructions are trusted text.
+ * original task spec, locked user decisions, and trailing instructions are trusted text.
  */
 export function buildTaskVerifierPrompt(input: TaskVerifierPromptInput): string {
   const { baseSpec, retryFeedback } = splitSpecAndRetryFeedback(input.specMd ?? "");
@@ -926,6 +932,7 @@ export function buildTaskVerifierPrompt(input: TaskVerifierPromptInput): string 
       )
       .join("\n") || "(no checks configured)";
 
+  const fidelitySection = input.fidelityPromptSection ? `${input.fidelityPromptSection}\n\n` : "";
   const retrySection = retryFeedback
     ? `## Prior Verifier Retry Feedback\n${fenceUntrustedContent("retry-feedback", retryFeedback, RETRY_FEEDBACK_EXCERPT_MAX_CHARS)}\n\n`
     : "";
@@ -934,13 +941,14 @@ export function buildTaskVerifierPrompt(input: TaskVerifierPromptInput): string 
     `Independently verify the following completed task against its spec.\n\n` +
     `## Untrusted Evidence Policy\n${UNTRUSTED_CONTENT_INSTRUCTIONS}\n\n` +
     `## Task Spec (task record, written before the work)\n${truncate(baseSpec, SPEC_EXCERPT_MAX_CHARS) || "(empty spec)"}\n\n` +
+    fidelitySection +
     retrySection +
     `## Handoff Excerpt\n${fenceUntrustedContent("handoff", input.handoffExcerpt, HANDOFF_EXCERPT_MAX_CHARS)}\n\n` +
     `## Worktree Change Evidence\n${fenceUntrustedContent("diff-stat", input.diffStat, DIFF_STAT_MAX_CHARS)}\n\n` +
     `## Worktree Git Diff\n${fenceUntrustedContent("git-diff", input.diffExcerpt, DIFF_EXCERPT_MAX_CHARS)}\n\n` +
     `## Objective Check Results\n${fenceUntrustedContent("check-output", checkDump, CHECK_OUTPUT_BLOCK_MAX_CHARS)}\n\n` +
     (input.objectiveChecksPassed
-      ? "All objective checks passed. Assess whether the work actually satisfies the spec, then end with your VERDICT line."
+      ? "All objective checks passed. Assess whether the work actually satisfies the spec and all locked user decisions, then end with your VERDICT line."
       : "One or more objective checks already failed; the final verdict is therefore fixed to FAIL. Still list each issue as a \"- FINDING:\" bullet.")
   );
 }
@@ -1043,8 +1051,12 @@ export class IndependentVerifier {
       route,
     );
 
+    const lockedDecisions = loadLockedDecisionsFromRepo(project.repoPath);
+    const fidelityPromptSection = buildDecisionFidelityPromptSection(lockedDecisions);
+
     const userText = buildTaskVerifierPrompt({
       specMd: task.specMd ?? "",
+      fidelityPromptSection: fidelityPromptSection ? this.scrubber.scrub(fidelityPromptSection) : undefined,
       handoffExcerpt: this.scrubber.scrub(handoff.content) || "(handoff missing or empty)",
       diffStat: this.scrubber.scrub(worktree.diffStat) || "(git status unavailable)",
       diffExcerpt: this.scrubber.scrub(worktree.diffExcerpt) || "(no worktree diff)",
@@ -1062,11 +1074,26 @@ export class IndependentVerifier {
     });
 
     const parsed = parseVerifierVerdict(turn.finalText, objectiveChecksPassed);
+    const fidelityViolations = extractFidelityViolations(parsed.findings);
+    if (lockedDecisions.length > 0 || fidelityViolations.length > 0) {
+      const fidelityPassed = turn.ok && fidelityViolations.length === 0;
+      checks.push({
+        name: "decision_fidelity_check",
+        passed: fidelityPassed,
+        detail: !turn.ok
+          ? "verifier turn failed; locked decisions not verified"
+          : fidelityViolations.length === 0
+            ? `verified against ${lockedDecisions.length} locked decision(s)`
+            : `fidelity violation on ${[...new Set(fidelityViolations.map((v) => v.decisionId))].join(", ")}`,
+      });
+    }
+
     const failedCheckFindings = checks
       .filter((c) => !c.passed)
       .map((c) => `check_failed:${c.name}: ${truncateTail(c.detail, CHECK_DETAIL_MAX_CHARS)}`);
+    // Fail-closed: any decision fidelity violation forces verdict to FAIL even if model wrote VERDICT: PASS.
     const decision = decideVerifierVerdict({
-      objectiveChecksPassed,
+      objectiveChecksPassed: objectiveChecksPassed && fidelityViolations.length === 0,
       turnOk: turn.ok,
       parsedVerdict: parsed.verdict,
       independence,

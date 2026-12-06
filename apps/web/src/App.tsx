@@ -612,9 +612,10 @@ export function App() {
 
   const inboxAlertCount = useMemo(() => {
     const permCount = bf.pendingPermissions.length;
+    const conflictCount = bf.quietStatus.openConflicts?.length ?? 0;
     const unknownCount = bf.quietStatus.unknownAdmissions?.length ?? 0;
     const actionNotices = bf.quietStatus.inboxNotices.filter((n) => n.level === "action").length;
-    return permCount + unknownCount + actionNotices;
+    return permCount + conflictCount + unknownCount + actionNotices;
   }, [bf.pendingPermissions.length, bf.quietStatus]);
 
   // Unified Ctrl+K Palette entries (Bots + Subagents + Projects + Artifacts + Repo Files)
@@ -1581,6 +1582,17 @@ export function App() {
                   });
                   pushToast("Task squash-merge queued for main", "success");
                 }}
+                onResolveConflict={async (params) => {
+                  await bf.sendCommand({
+                    type: "decision.conflict.resolve",
+                    projectId: params.projectId,
+                    conflictId: params.conflictId,
+                    resolution: params.resolution,
+                    ...(params.note ? { note: params.note } : {}),
+                    ...(params.adjustedSummary ? { adjustedSummary: params.adjustedSummary } : {}),
+                  });
+                  pushToast(`Conflict resolved (${params.resolution})`, "success");
+                }}
               />
             </div>
 
@@ -1723,6 +1735,17 @@ export function App() {
         projects={bf.projects}
         onPermissionRespond={async (permissionId, decision) => {
           await bf.sendCommand({ type: "permission.respond", permissionId, decision });
+        }}
+        onResolveConflict={async (params) => {
+          await bf.sendCommand({
+            type: "decision.conflict.resolve",
+            projectId: params.projectId,
+            conflictId: params.conflictId,
+            resolution: params.resolution,
+            ...(params.note ? { note: params.note } : {}),
+            ...(params.adjustedSummary ? { adjustedSummary: params.adjustedSummary } : {}),
+          });
+          pushToast(`Conflict resolved (${params.resolution})`, "success");
         }}
         onResolveUnknown={async (admissionId, expectedGeneration) => {
           await bf.sendCommand({ type: "session.resolve_unknown", admissionId, expectedGeneration });

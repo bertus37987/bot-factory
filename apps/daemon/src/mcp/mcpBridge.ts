@@ -195,6 +195,23 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: "bf_decision_conflict",
+    description:
+      "Escalate a structured Conflict Card to the user when implementing a task genuinely conflicts with a locked user decision (DEC-NNN). Never silently deviate from locked decisions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        decisionId: { type: "string", description: "Locked decision ID (e.g. DEC-001)." },
+        decisionTitle: { type: "string", description: "Optional title of the locked decision." },
+        taskId: { type: "string", description: "Optional task ID encountering the conflict." },
+        reason: { type: "string", description: "Why implementing the exact decision creates a technical conflict." },
+        proposedAlternative: { type: "string", description: "Concrete alternative approach proposed." },
+        tradeOffSummary: { type: "string", description: "Concrete trade-off if keeping the exact decision as locked." },
+      },
+      required: ["decisionId", "reason", "proposedAlternative", "tradeOffSummary"],
+    },
+  },
+  {
     name: "bf_subagent_spawn",
     description: "Spawn a depth-1 sidekick subagent to assist the current peer bot (readonly analysis or isolated code worktree).",
     inputSchema: {
