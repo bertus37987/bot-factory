@@ -760,6 +760,16 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("inbox.dismiss"),
     noticeId: z.string().min(1),
   }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("idea.brainstorm"),
+    prompt: z.string().min(1).max(4000),
+    projectId: z.string().optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("system.profile.apply_recommended"),
+  }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;
 

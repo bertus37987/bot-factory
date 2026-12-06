@@ -3811,6 +3811,192 @@ kbd {
   }
 }
 
+/* ==========================================================================
+   Phase P11 — Smart Interactive Token Chips, Machine Profile & Quota Telemetry
+   ========================================================================== */
+
+.smart-token-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.smart-token-wrap.compact {
+  margin-top: 5px;
+}
+
+.smart-token-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.smart-token-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.smart-token-chip.kind-command {
+  border-color: var(--accent-orange-border);
+  background: var(--accent-orange-soft);
+  color: var(--accent-orange-ink);
+}
+
+.smart-token-chip.kind-mention {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+
+.smart-token-chip.kind-skill {
+  border-color: rgba(167, 139, 250, 0.35);
+  background: rgba(167, 139, 250, 0.12);
+  color: #c4b5fd;
+}
+
+.smart-token-chip.kind-decision {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.12);
+  color: #86efac;
+}
+
+.smart-token-popover {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: var(--text-2xs);
+  color: var(--ink-secondary);
+}
+
+.settings-profile-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.settings-card-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.settings-card-sub {
+  margin: 2px 0 0;
+  font-size: var(--text-2xs);
+  color: var(--ink-muted);
+}
+
+.profile-metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.profile-harness-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.profile-harness-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  font-size: var(--text-2xs);
+  color: var(--ink-primary);
+}
+
+.profile-harness-chip.installed {
+  border-color: rgba(74, 222, 128, 0.32);
+}
+
+.quota-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.quota-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quota-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-primary);
+}
+
+.quota-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quota-meter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--text-2xs);
+  color: var(--ink-secondary);
+}
+
+.quota-meter-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--bg-surface-subtle);
+  overflow: hidden;
+}
+
+.quota-meter-fill {
+  height: 100%;
+  background: var(--accent-orange);
+  border-radius: 9999px;
+}
+
+.quota-not-exposed {
+  font-size: var(--text-2xs);
+  color: var(--ink-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pc-pop,
   .bf-effort-popover,

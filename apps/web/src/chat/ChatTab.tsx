@@ -20,6 +20,7 @@ import { BotAvatar, JobTitlePill } from "../components/BotAvatars";
 import { BrowserPaneIcon, DiffBranchIcon, DocTabIcon } from "../components/BotFactoryIcons";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
+import { SmartTokenChips } from "../components/SmartTokenChips";
 import {
   PrecisionComposer,
   type AutonomyLevel,
@@ -62,6 +63,7 @@ interface ChatTabProps {
   onSwitchToBots: (projectId?: string) => void;
   onOpenMemoryStudio: () => void;
   onMergeTask: (projectId: string, taskId: string) => Promise<void>;
+  onIdeaBrainstorm?: (prompt: string, projectId?: string) => Promise<void>;
 }
 
 function formatTime(ts: number): string {
@@ -114,6 +116,7 @@ export function ChatTab({
   onSwitchToBots,
   onOpenMemoryStudio,
   onMergeTask,
+  onIdeaBrainstorm,
 }: ChatTabProps) {
   const [busy, setBusy] = useState(false);
   const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
@@ -138,6 +141,23 @@ export function ChatTab({
 
   const handleSend = async (text: string) => {
     if (busy) return;
+    if (/^\/idea(?:\s+|$)/i.test(text.trim()) && onIdeaBrainstorm) {
+      const ideaBody = text.trim().replace(/^\/idea\s*/i, "").trim();
+      if (!ideaBody) {
+        setActionError("Provide an idea prompt after /idea (e.g. /idea Build a real-time dark-glass dashboard).");
+        return;
+      }
+      setBusy(true);
+      setActionError(null);
+      try {
+        await onIdeaBrainstorm(ideaBody, activeProject?.id);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     setActionError(null);
     try {
@@ -246,6 +266,17 @@ export function ChatTab({
                   {isUser ? (
                     <div className="chat-bubble-human">
                       <div>{m.content}</div>
+                      <SmartTokenChips
+                        text={m.content}
+                        compact
+                        onActivateToken={(tok) => {
+                          if (tok.kind === "command") handleSlash(tok.value);
+                          else if (tok.kind === "mention") onSwitchToBots(activeProject?.id);
+                          else if (tok.kind === "decision" && activeProject) {
+                            onOpenProjectPreview(activeProject.id, "Plan.md");
+                          }
+                        }}
+                      />
                       <span className="chat-turn-time human">{formatTime(m.createdAt)}</span>
                     </div>
                   ) : (

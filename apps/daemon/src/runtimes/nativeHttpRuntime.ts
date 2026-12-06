@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from "
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
+import { globalProviderQuotaStore } from "./quotaTelemetry";
 import type {
   AgentRuntime,
   NormalizedAgentEvent,
@@ -709,6 +710,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           input.onToolCall,
           maxToolSteps,
           controller.signal,
+          active.spec.provider,
         );
       } else if (providerCfg.protocol === "anthropic") {
         yield* this.callAnthropic(
@@ -724,6 +726,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           input.onToolCall,
           maxToolSteps,
           controller.signal,
+          active.spec.provider,
         );
       } else {
         yield* this.callOpenAiCompatible(
@@ -739,6 +742,7 @@ export class NativeHttpRuntime implements AgentRuntime {
           input.onToolCall,
           maxToolSteps,
           controller.signal,
+          active.spec.provider,
         );
       }
     } catch (err) {
@@ -870,6 +874,7 @@ export class NativeHttpRuntime implements AgentRuntime {
     onToolCall: TurnInput["onToolCall"],
     maxToolSteps: number,
     signal: AbortSignal,
+    providerName = "openai_compatible",
   ): AsyncIterable<NormalizedAgentEvent> {
     const messages = buildOpenAiMessages(frozenSystemPrompt, history, apiUserText, imageDataUrl);
 
@@ -939,6 +944,7 @@ export class NativeHttpRuntime implements AgentRuntime {
             body: JSON.stringify(body),
             signal: reqSig.signal,
           });
+          globalProviderQuotaStore.recordHeaders(providerName, res.headers);
           if (res.ok) break;
 
           const errText = await res.text();
@@ -1218,6 +1224,7 @@ export class NativeHttpRuntime implements AgentRuntime {
     onToolCall: TurnInput["onToolCall"],
     maxToolSteps: number,
     signal: AbortSignal,
+    providerName = "google_gemini",
   ): AsyncIterable<NormalizedAgentEvent> {
     const contents = buildGeminiContents(history, apiUserText, imageDataUrl);
 
@@ -1287,6 +1294,7 @@ export class NativeHttpRuntime implements AgentRuntime {
             body: JSON.stringify(body),
             signal: reqSig.signal,
           });
+          globalProviderQuotaStore.recordHeaders(providerName, res.headers);
           if (res.ok) break;
 
           const errText = await res.text();
@@ -1460,6 +1468,7 @@ export class NativeHttpRuntime implements AgentRuntime {
     onToolCall: TurnInput["onToolCall"],
     maxToolSteps: number,
     signal: AbortSignal,
+    providerName = "anthropic",
   ): AsyncIterable<NormalizedAgentEvent> {
     const messages = buildAnthropicMessages(history, apiUserText, imageDataUrl);
 
@@ -1543,6 +1552,7 @@ export class NativeHttpRuntime implements AgentRuntime {
             body: JSON.stringify(body),
             signal: reqSig.signal,
           });
+          globalProviderQuotaStore.recordHeaders(providerName, res.headers);
           if (res.ok) break;
 
           const errText = await res.text();

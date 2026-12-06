@@ -246,6 +246,19 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
     },
   },
   {
+    name: "bf_idea_brainstorm",
+    description:
+      "Convene 3 prompt-adapted specialist bots to brainstorm an idea, synthesize 3 trade-off options, and save a structured Plan.md draft.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Product or technical idea to brainstorm." },
+        projectId: { type: "string", description: "Optional project ID or slug to save plans/idea-<slug>.md." },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
     name: "bf_config_get",
     description:
       "Read scrubbed Bot-Factory runtime configuration (providers, models, routing defaults, hub host/port, memory and autonomy guardrails).",
@@ -913,6 +926,20 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           quietStatus: ctx.getQuietStatusProjection(),
           teams,
         };
+      }
+      case "bf_idea_brainstorm": {
+        const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+        if (!prompt) throw new Error("idea_prompt_required");
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId.trim()).id
+            : undefined;
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "idea.brainstorm",
+          prompt,
+          projectId,
+        });
       }
       case "bf_config_get": {
         return ctx.getConfigSnapshot();

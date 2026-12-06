@@ -22,6 +22,8 @@ import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "..
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { globalProviderQuotaStore } from "../runtimes/quotaTelemetry";
+import { probeMachineProfile } from "../system/machineProfile";
 
 interface WsClientData {
   id: string;
@@ -387,6 +389,21 @@ export class DaemonServer {
 
         if (url.pathname === "/api/config" && req.method === "GET") {
           return Response.json({ config: this.runtimeCfg.config });
+        }
+
+        if (url.pathname === "/api/system/profile" && req.method === "GET") {
+          const forceRefresh = url.searchParams.get("refresh") === "1";
+          const profile = probeMachineProfile({
+            rootDir: this.runtimeCfg.rootDir,
+            config: this.runtimeCfg.config,
+            forceRefresh,
+          });
+          return Response.json({ profile });
+        }
+
+        if (url.pathname === "/api/system/quotas" && req.method === "GET") {
+          const quotas = globalProviderQuotaStore.listSnapshots(Object.keys(this.runtimeCfg.config.providers));
+          return Response.json({ quotas });
         }
 
         if (url.pathname === "/api/secrets" && req.method === "GET") {
