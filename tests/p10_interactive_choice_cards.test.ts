@@ -289,6 +289,31 @@ describe("Phase P10 — Visual & Interactive Choice Cards + Guided Design System
     expect(ledger.decisions.map((d) => d.id)).toEqual(["DEC-001", "DEC-002", "DEC-003", "DEC-004", "DEC-005"]);
   });
 
+  it("returns the newest 30 choice cards in chronological order when >30 cards exist", async () => {
+    process.env.BOT_FACTORY_OFFLINE_MOCK = "1";
+    const rootDir = makeTempDir("bf-p10-order-");
+    const app = await startBotFactoryDaemon({ rootDir, port: 0 });
+    apps.push(app);
+
+    for (let i = 1; i <= 32; i++) {
+      app.engine.executeCommand({
+        commandId: newId("cmd"),
+        type: "choice_card.create",
+        title: `Card ${i}`,
+        prompt: `Prompt ${i}`,
+        options: [
+          { id: "A", label: "Opt A", kind: "text" },
+          { id: "B", label: "Opt B", kind: "text" },
+        ],
+      });
+    }
+
+    const snap = app.engine.getMetaChatSnapshot().choiceCards;
+    expect(snap).toHaveLength(30);
+    expect(snap[0]?.title).toBe("Card 3");
+    expect(snap[29]?.title).toBe("Card 32");
+  });
+
   it("registers bf_choice_card_present and bf_design_sprint_start tools for Main Agent and Team Lead", () => {
     const mainNames = MAIN_MANAGER_TOOL_DEFS.map((t) => t.name);
     const leadNames = TEAM_LEAD_TOOL_DEFS.map((t) => t.name);

@@ -2252,9 +2252,9 @@ export class StateDatabase {
 
   public listChoiceCards(limit = 30): ChoiceCardRecord[] {
     const rows = this.db
-      .query("SELECT * FROM choice_cards ORDER BY created_at ASC LIMIT ?")
+      .query("SELECT * FROM choice_cards ORDER BY created_at DESC, rowid DESC LIMIT ?")
       .all(limit) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapChoiceCard(r));
+    return rows.reverse().map((r) => this.mapChoiceCard(r));
   }
 
   public listSprintChoiceCards(sprintId: string): ChoiceCardRecord[] {
