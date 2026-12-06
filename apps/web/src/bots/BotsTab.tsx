@@ -16,6 +16,7 @@ import type {
 import {
   AlertCircle,
   ArrowLeft,
+  Box,
   GitMerge,
   Kanban,
   OctagonX,
@@ -26,9 +27,11 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type JSX } from "react";
 import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
-import { BotAvatar, resolveBotRole } from "../components/BotAvatars";
+import { BotAvatar, mapAgentStatusToCelestialStatus, resolveBotRole } from "../components/BotAvatars";
+
+const LazyCelestialHeroStage = lazy(() => import("../components/CelestialHeroStage"));
 import {
   PrecisionComposer,
   type AutonomyLevel,
@@ -129,6 +132,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
 
   const [uiError, setUiError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
+  const [showHero3D, setShowHero3D] = useState(false);
 
   const projectAgents = useMemo(
     () => (activeProject ? agents.filter((a) => a.projectId === activeProject.id) : []),
@@ -512,6 +516,16 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                     <OctagonX size={11} strokeWidth={1.6} />
                     <span>Stop</span>
                   </button>
+                  <button
+                    type="button"
+                    className={`btn xs ${showHero3D ? "primary" : ""}`}
+                    onClick={() => setShowHero3D((prev) => !prev)}
+                    aria-pressed={showHero3D}
+                    title={`Inspect 3D Celestial Avatar for ${controlTargetAgent.name}`}
+                  >
+                    <Box size={11} strokeWidth={1.6} />
+                    <span>3D</span>
+                  </button>
                 </>
               )}
               <button
@@ -526,6 +540,22 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
               </button>
             </div>
           </div>
+
+          {showHero3D && controlTargetAgent && (
+            <div className="bots-hero-3d-drawer">
+              <Suspense fallback={<div className="celestial-hero-loading">Loading 3D Celestial Avatar...</div>}>
+                <LazyCelestialHeroStage
+                  role={resolveBotRole(controlTargetAgent).role}
+                  status={mapAgentStatusToCelestialStatus(
+                    controlTargetAgent.status,
+                    controlTargetAgent.status === "working" || controlTargetAgent.status === "debating",
+                  )}
+                  botName={controlTargetAgent.name}
+                  height={160}
+                />
+              </Suspense>
+            </div>
+          )}
         </>
       )}
 

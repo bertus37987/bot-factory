@@ -964,62 +964,78 @@ kbd {
 }
 
 /* ==========================================================================
-   BotAvatars (Studio 3D Matte Bears + 60fps Eye Rig) & JobTitlePill
+   BotAvatars — 3D Celestial Cybernetic Bots & Visual Calm Discipline (v2.5)
    ========================================================================== */
 
 @keyframes bear-blink {
   0%,
-  91%,
+  90%,
   100% {
     transform: scaleY(1);
   }
-  94.5% {
-    transform: scaleY(0.08);
+  94% {
+    transform: scaleY(0.1);
   }
   97.5% {
     transform: scaleY(1);
   }
 }
 
-@keyframes bear-idle-glance {
-  0%,
-  68%,
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-  74%,
-  84% {
-    transform: translate3d(1.1px, -0.4px, 0);
-  }
-  90%,
-  95% {
-    transform: translate3d(-0.9px, 0, 0);
-  }
-}
-
 @keyframes bear-work-scan {
   0%,
   100% {
-    transform: translate3d(-1.4px, 0, 0);
+    transform: translate3d(-1.5px, 0, 0);
   }
   50% {
-    transform: translate3d(1.4px, -0.3px, 0);
+    transform: translate3d(1.5px, -0.3px, 0);
   }
 }
 
-@keyframes bear-shades-sweep {
+@keyframes celestial-visor-sweep {
   0%,
-  62%,
+  45%,
   100% {
-    transform: translateX(-18px);
+    transform: translateX(-20px);
     opacity: 0;
   }
-  72% {
-    opacity: 0.95;
+  58% {
+    opacity: 0.92;
   }
-  88% {
-    transform: translateX(88px);
+  82% {
+    transform: translateX(74px);
     opacity: 0;
+  }
+}
+
+@keyframes celestial-orbit-bob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, -1.2px, 0) rotate(2.5deg);
+  }
+}
+
+@keyframes celestial-antenna-beacon {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes celestial-warning-pulse {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 1px rgba(251, 191, 36, 0.45));
+  }
+  50% {
+    filter: drop-shadow(0 0 4px rgba(251, 191, 36, 0.9));
   }
 }
 
@@ -1039,6 +1055,7 @@ kbd {
   }
 }
 
+.celestial-avatar-wrap,
 .bear-avatar-wrap,
 .bf-beaver-wrap {
   position: relative;
@@ -1050,32 +1067,33 @@ kbd {
   user-select: none;
 }
 
-.bear-avatar-img {
+.celestial-avatar-svg {
   position: relative;
   z-index: 1;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-  pointer-events: none;
-  user-select: none;
-}
-
-.bear-eye-rig {
-  position: absolute;
-  left: 0;
-  top: 0;
   width: 100%;
   height: 100%;
   display: block;
   pointer-events: none;
   overflow: visible;
-  z-index: 2;
+  user-select: none;
 }
 
 /* Visual Calm Discipline (Spec §2 & G-04): idle avatars stay completely calm with zero
    background animation loops or will-change layers. Motion activates only on active,
    working, waiting, or hovered/focused bots. */
+.celestial-eye-group,
+.celestial-eye-glance,
+.celestial-visor-scan,
+.celestial-orbit-ring,
+.celestial-probe-motion,
+.celestial-antenna-pulse,
+.celestial-visor-frame {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: none;
+  will-change: auto;
+}
+
 .bear-eye-group {
   transform-box: fill-box;
   transform-origin: center;
@@ -1086,12 +1104,24 @@ kbd {
   transform-origin: center;
 }
 
+.bear-shades-gleam {
+  opacity: 0;
+}
+
+/* Working / Active / Hover state: dual-layer eye + cybernetic accessory motion */
+.celestial-avatar-wrap[data-status="working"] .celestial-eye-group,
 .bear-avatar-wrap[data-status="working"] .bear-eye-group,
 .bear-avatar-wrap[data-active="true"] .bear-eye-group,
 .bear-avatar-wrap:hover .bear-eye-group,
 button:hover > .bear-avatar-wrap .bear-eye-group,
 button:focus-visible > .bear-avatar-wrap .bear-eye-group {
-  animation: bear-blink 4.6s ease-in-out infinite;
+  animation: bear-blink 3.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+.celestial-avatar-wrap[data-status="working"] .celestial-eye-glance,
+.bear-avatar-wrap[data-status="working"] .bear-eye-glance {
+  animation: bear-work-scan 2.2s ease-in-out infinite;
   will-change: transform;
 }
 
@@ -1103,34 +1133,60 @@ button:focus-visible > .bear-avatar-wrap .bear-eye-glance {
   will-change: transform;
 }
 
-.bear-avatar-wrap[data-status="working"] .bear-eye-glance {
-  animation: bear-work-scan 2.4s ease-in-out infinite;
-  will-change: transform;
-}
-
 .bear-avatar-wrap[data-status="waiting"] .bear-eye-group {
   animation: bear-blink 3.4s ease-in-out infinite;
   will-change: transform;
 }
 
-.bear-shades-gleam {
-  opacity: 0;
-}
-
+.celestial-avatar-wrap[data-status="working"] .celestial-visor-scan,
 .bear-avatar-wrap[data-status="working"] .bear-shades-gleam,
 .bear-avatar-wrap[data-active="true"] .bear-shades-gleam,
 .bear-avatar-wrap:hover .bear-shades-gleam,
 button:hover > .bear-avatar-wrap .bear-shades-gleam,
 button:focus-visible > .bear-avatar-wrap .bear-shades-gleam {
-  animation: bear-shades-sweep 4.2s ease-in-out infinite;
+  animation: celestial-visor-sweep 2.1s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
-.bear-avatar-wrap[data-status="working"] .bear-shades-gleam {
-  animation-duration: 2.1s;
+.celestial-avatar-wrap[data-status="working"] .celestial-orbit-ring,
+.celestial-avatar-wrap[data-status="working"] .celestial-probe-motion {
+  animation: celestial-orbit-bob 3.2s ease-in-out infinite;
+  will-change: transform;
 }
 
-.bear-active-aura {
+.celestial-avatar-wrap[data-status="working"] .celestial-antenna-pulse {
+  animation: celestial-antenna-beacon 1.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Waiting / Blocked state: alert eyes + warm warning glow on visor/rings */
+.celestial-avatar-wrap[data-status="waiting"] .celestial-eye-group {
+  animation: bear-blink 3.1s ease-in-out infinite;
+  will-change: transform;
+}
+
+.celestial-avatar-wrap[data-status="waiting"] .celestial-visor-frame,
+.celestial-avatar-wrap[data-status="waiting"] .celestial-orbit-ring {
+  animation: celestial-warning-pulse 2.2s ease-in-out infinite;
+}
+
+/* Subtle on-hover / on-focus feedback for calm sidebar rows */
+.celestial-avatar-wrap[data-status="idle"]:hover .celestial-visor-scan,
+.celestial-avatar-wrap[data-status="idle"]:focus-visible .celestial-visor-scan,
+button:hover > .celestial-avatar-wrap[data-status="idle"] .celestial-visor-scan,
+button:focus-visible > .celestial-avatar-wrap[data-status="idle"] .celestial-visor-scan {
+  animation: celestial-visor-sweep 2.6s ease-in-out 1;
+}
+
+.celestial-avatar-wrap[data-status="idle"]:hover .celestial-eye-group,
+.celestial-avatar-wrap[data-status="idle"]:focus-visible .celestial-eye-group,
+button:hover > .celestial-avatar-wrap[data-status="idle"] .celestial-eye-group,
+button:focus-visible > .celestial-avatar-wrap[data-status="idle"] .celestial-eye-group {
+  animation: bear-blink 3.6s ease-in-out 1;
+}
+
+.bear-active-aura,
+.celestial-active-aura {
   position: absolute;
   inset: -2px;
   border-radius: 9999px;
@@ -1139,7 +1195,8 @@ button:focus-visible > .bear-avatar-wrap .bear-shades-gleam {
   animation: bear-aura-pulse 2.2s var(--ease-organic) infinite;
 }
 
-.bear-waiting-dot {
+.bear-waiting-dot,
+.celestial-waiting-dot {
   position: absolute;
   right: -1px;
   top: -1px;
@@ -1151,6 +1208,80 @@ button:focus-visible > .bear-avatar-wrap .bear-shades-gleam {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-warning-ink) 35%, transparent);
   pointer-events: none;
   z-index: 3;
+}
+
+/* On-demand 3D Three.js Celestial Hero Stage */
+.bots-hero-3d-drawer {
+  padding: 10px 18px 4px;
+  border-bottom: var(--hairline);
+  background: var(--bg-surface-subtle);
+}
+
+.celestial-hero-stage {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg, 14px);
+  background:
+    radial-gradient(circle at 30% 25%, rgba(56, 189, 248, 0.12), transparent 58%),
+    radial-gradient(circle at 75% 80%, rgba(245, 158, 11, 0.1), transparent 55%),
+    var(--bg-surface);
+  overflow: hidden;
+}
+
+.celestial-hero-viewport {
+  width: 100%;
+  cursor: grab;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.celestial-hero-viewport:active {
+  cursor: grabbing;
+}
+
+.celestial-hero-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.celestial-hero-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.celestial-hero-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 12px;
+  border-top: var(--hairline);
+  background: var(--bg-surface-subtle);
+}
+
+.celestial-hero-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-primary);
+}
+
+.celestial-hero-subtitle {
+  font-size: var(--text-2xs);
+  color: var(--ink-muted);
+}
+
+.celestial-hero-loading {
+  padding: 18px;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-md, 8px);
 }
 
 .bf-beaver-badge {
@@ -3876,12 +4007,21 @@ button:focus-visible > .bear-avatar-wrap .bear-shades-gleam {
 @media (prefers-reduced-motion: reduce) {
   .pc-pop,
   .bf-effort-popover,
+  .celestial-avatar-wrap .celestial-eye-group,
+  .celestial-avatar-wrap .celestial-eye-glance,
+  .celestial-avatar-wrap .celestial-visor-scan,
+  .celestial-avatar-wrap .celestial-orbit-ring,
+  .celestial-avatar-wrap .celestial-probe-motion,
+  .celestial-avatar-wrap .celestial-antenna-pulse,
+  .celestial-avatar-wrap .celestial-visor-frame,
+  .celestial-avatar-wrap .celestial-active-aura,
   .bear-avatar-wrap .bear-eye-group,
   .bear-avatar-wrap .bear-eye-glance,
   .bear-avatar-wrap .bear-shades-gleam,
-  .bear-active-aura,
+  .bear-avatar-wrap .bear-active-aura,
   .skeleton-bar {
     animation: none !important;
+    transition: none !important;
     will-change: auto !important;
   }
 }
