@@ -52,7 +52,7 @@ export function evaluateMergeAuthority(
   }
 
   if (policy.mode === "pm") {
-    if (context?.pmApproved === false) {
+    if (context?.pmApproved !== true) {
       return { authorized: false, reason: "awaiting_pm_approval" };
     }
     return { authorized: true, reason: "authorized_by_pm" };

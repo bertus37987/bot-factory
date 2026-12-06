@@ -179,6 +179,9 @@ export function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [firstRunAvailable, setFirstRunAvailable] = useState(false);
   const onboardingCheckedRef = useRef(false);
+  const onboardingQueryRequestedRef = useRef(
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("onboarding") === "1",
+  );
 
   const [expandedSubagentParents, setExpandedSubagentParents] = useState<Record<string, boolean>>({});
   const [highlightedDecisionId, setHighlightedDecisionId] = useState<string | null>(null);
@@ -200,8 +203,7 @@ export function App() {
   useEffect(() => {
     if (!bf.hydrated || onboardingCheckedRef.current) return;
     onboardingCheckedRef.current = true;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("onboarding") === "1") {
+    if (onboardingQueryRequestedRef.current) {
       setOnboardingOpen(true);
       return;
     }

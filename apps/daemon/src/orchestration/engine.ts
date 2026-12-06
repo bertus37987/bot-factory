@@ -5633,7 +5633,9 @@ export class OrchestrationEngine {
     const latestReport = this.db.listVerifications({ targetKind: "task", targetId: task.id })[0] ?? null;
     const policy = this.getProjectMergePolicy(project.id);
     if (resObj.task.status === "verified" && latestReport) {
-      const auth = evaluateMergeAuthority(policy, latestReport, { pmApproved: true });
+      const auth = evaluateMergeAuthority(policy, latestReport, {
+        pmApproved: Boolean(resObj.task.pmApprovedAt),
+      });
       if (auth.authorized) {
         try {
           this.handleTaskMerge({
