@@ -1,0 +1,15 @@
+[package]
+name = "bot-factory-desktop"
+version = "0.1.0"
+description = "Bot Factory Studio native desktop shell (Tauri v2) supervising the local loopback daemon"
+authors = ["Bot Factory"]
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }

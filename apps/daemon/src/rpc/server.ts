@@ -18,6 +18,7 @@ import {
 } from "../config";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
+import { AgentDesktopAdapter } from "../desktop/agentDesktopAdapter";
 import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "../git/worktrees";
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
@@ -177,6 +178,7 @@ export class DaemonServer {
   private readonly webDistDir: string;
   private readonly scrubber: SecretScrubber;
   private readonly sessionPlane = new BrowserSessionPlane();
+  private readonly desktopAdapter: AgentDesktopAdapter;
 
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
@@ -185,9 +187,11 @@ export class DaemonServer {
     private readonly engine: OrchestrationEngine,
     private readonly memory?: LocalSuperHermesMemory,
     sharedScrubber?: SecretScrubber,
+    desktopAdapter?: AgentDesktopAdapter,
   ) {
     this.webDistDir = resolve(import.meta.dir, "../../../web/dist");
     this.scrubber = sharedScrubber ?? new SecretScrubber(runtimeCfg.secrets);
+    this.desktopAdapter = desktopAdapter ?? new AgentDesktopAdapter({ scrubber: this.scrubber });
   }
 
   private isAuthenticated(req: Request): boolean {
@@ -533,6 +537,63 @@ export class DaemonServer {
         if (url.pathname === "/api/team-templates" && req.method === "GET") {
           const templates = this.db.listTeamTemplates(50);
           return Response.json({ templates });
+        }
+
+        if (url.pathname === "/api/desktop/status" && req.method === "GET") {
+          return Response.json(this.desktopAdapter.getStatus());
+        }
+
+        if (url.pathname === "/api/desktop/consent" && req.method === "POST") {
+          let body: { enabled?: unknown; reason?: unknown };
+          try {
+            const raw = await req.json();
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+              return Response.json({ ok: false, error: "invalid_desktop_consent_body" }, { status: 400 });
+            }
+            body = raw as { enabled?: unknown; reason?: unknown };
+          } catch {
+            return Response.json({ ok: false, error: "invalid_desktop_consent_json" }, { status: 400 });
+          }
+          if (typeof body.enabled !== "boolean") {
+            return Response.json({ ok: false, error: "invalid_desktop_consent_enabled" }, { status: 400 });
+          }
+          const reason = typeof body.reason === "string" ? body.reason : undefined;
+          const consent = this.desktopAdapter.setConsent(body.enabled, reason);
+          return Response.json({ ok: true, consent, status: this.desktopAdapter.getStatus() });
+        }
+
+        if (url.pathname === "/api/desktop/snapshot" && req.method === "GET") {
+          const targetApp = url.searchParams.get("targetApp")?.trim() || undefined;
+          try {
+            const snapshot = await this.desktopAdapter.captureSnapshot(targetApp);
+            return Response.json({ ok: true, snapshot });
+          } catch (err) {
+            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            const status = message === "desktop_computer_use_consent_required" ? 403 : 400;
+            return Response.json({ ok: false, error: message }, { status });
+          }
+        }
+
+        if (url.pathname === "/api/desktop/action" && req.method === "POST") {
+          let raw: unknown;
+          try {
+            raw = await req.json();
+          } catch {
+            return Response.json({ ok: false, error: "invalid_desktop_action_json" }, { status: 400 });
+          }
+          try {
+            const result = await this.desktopAdapter.executeAction(raw);
+            return Response.json(result);
+          } catch (err) {
+            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            const status =
+              message === "desktop_computer_use_consent_required"
+                ? 403
+                : message === "agent_desktop_not_installed"
+                  ? 503
+                  : 400;
+            return Response.json({ ok: false, error: message }, { status });
+          }
         }
 
         if (url.pathname === "/api/secrets" && req.method === "GET") {

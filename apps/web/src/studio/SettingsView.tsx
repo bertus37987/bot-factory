@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Cpu,
   KeyRound,
+  Monitor,
   Plus,
   RefreshCw,
   Route,
@@ -39,7 +40,7 @@ export interface SettingsViewProps {
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
 }
 
-type SettingsTab = "providers" | "secrets" | "routing" | "guardrails" | "profile" | "teams_traces";
+type SettingsTab = "providers" | "secrets" | "routing" | "guardrails" | "profile" | "teams_traces" | "desktop";
 
 interface MachineProfilePayload {
   probedAt: string;
@@ -98,6 +99,26 @@ interface TeamTemplateEntry {
   sourceProjectId: string | null;
   members: Array<{ name: string; scope: "peer" | "verifier"; model?: string }>;
   createdAt: number;
+}
+
+interface DesktopStatusView {
+  consent: { enabled: boolean; updatedAt: number | null; reason: string | null };
+  platform: string;
+  accessibilityBackend: string;
+  agentDesktop: { installed: boolean; binaryPath: string | null; installHint: string };
+  isolation: { vmRequired: boolean; mode: string; notes: string };
+  tauriShell: { scaffoldPresent: boolean; cratePath: string; daemonBoundary: string };
+  auditLog: Array<{ id: string; at: number; action: string; ok: boolean; detail: string }>;
+}
+
+interface DesktopSnapshotView {
+  capturedAt: number;
+  mode: string;
+  platform: string;
+  fpsBudget: number;
+  surveillanceFrameDataUrl: string;
+  note: string;
+  tree: { id: string; role: string; name: string; children?: Array<{ id: string; role: string; name: string }> };
 }
 
 const STANDARD_INTENTS = [
@@ -216,6 +237,30 @@ export function SettingsView({
       if (Array.isArray(data.templates)) setTeamTemplates(data.templates);
     }
   };
+
+  // Desktop Computer Use & Tauri v2 Shell
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatusView | null>(null);
+  const [desktopSnapshot, setDesktopSnapshot] = useState<DesktopSnapshotView | null>(null);
+  const [desktopLoading, setDesktopLoading] = useState(false);
+
+  const loadDesktopStatus = async () => {
+    setDesktopLoading(true);
+    try {
+      const res = await fetch("/api/desktop/status");
+      if (!res.ok) throw new Error(`Desktop status failed (${res.status})`);
+      const data = (await res.json()) as DesktopStatusView;
+      setDesktopStatus(data);
+    } finally {
+      setDesktopLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || tab !== "desktop") return;
+    void loadDesktopStatus().catch((err) => {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    });
+  }, [open, tab]);
 
   useEffect(() => {
     if (!open) return;
@@ -583,6 +628,14 @@ export function SettingsView({
             >
               <Cpu size={12} strokeWidth={1.6} />
               <span>Traces &amp; Teams</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "desktop" ? "active" : ""}`}
+              onClick={() => setTab("desktop")}
+            >
+              <Monitor size={12} strokeWidth={1.6} />
+              <span>Desktop &amp; Tauri</span>
             </button>
           </div>
 
@@ -1831,6 +1884,160 @@ export function SettingsView({
                     ))}
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {tab === "desktop" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: "var(--radius-md)",
+                  border: "var(--hairline)",
+                  background: "var(--bg-canvas)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div>
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                      Headless Native Desktop Computer Use (agent-desktop)
+                    </div>
+                    <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                      Fail-closed by default. Requires explicit operator consent before snapshots or desktop actions run.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn sm ${desktopStatus?.consent.enabled ? "danger" : "primary"}`}
+                    disabled={busy || desktopLoading}
+                    onClick={() =>
+                      void runSafe(async () => {
+                        const nextEnabled = !(desktopStatus?.consent.enabled ?? false);
+                        const res = await fetch("/api/desktop/consent", {
+                          method: "POST",
+                          headers: { "content-type": "application/json" },
+                          body: JSON.stringify({
+                            enabled: nextEnabled,
+                            reason: nextEnabled ? "operator_settings_toggle_on" : "operator_settings_toggle_off",
+                          }),
+                        });
+                        if (!res.ok) throw new Error(`Consent update failed (${res.status})`);
+                        const data = (await res.json()) as { status?: DesktopStatusView };
+                        if (data.status) setDesktopStatus(data.status);
+                        if (!nextEnabled) setDesktopSnapshot(null);
+                      }, desktopStatus?.consent.enabled ? "Desktop Computer Use consent revoked." : "Desktop Computer Use consent enabled.")
+                    }
+                  >
+                    {desktopStatus?.consent.enabled ? "Revoke Consent" : "Enable Consent"}
+                  </button>
+                </div>
+
+                {desktopStatus && (
+                  <>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      <span className="mono-tag">consent: {desktopStatus.consent.enabled ? "ENABLED" : "DISABLED (fail-closed)"}</span>
+                      <span className="mono-tag">platform: {desktopStatus.platform}</span>
+                      <span className="mono-tag">backend: {desktopStatus.accessibilityBackend}</span>
+                      <span className="mono-tag">
+                        agent-desktop: {desktopStatus.agentDesktop.installed ? "INSTALLED" : "NOT INSTALLED"}
+                      </span>
+                      <span className="mono-tag">vmRequired: {String(desktopStatus.isolation.vmRequired)}</span>
+                    </div>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                      {desktopStatus.isolation.notes}
+                    </div>
+                    {!desktopStatus.agentDesktop.installed && (
+                      <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                        {desktopStatus.agentDesktop.installHint}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy || desktopLoading || !desktopStatus.consent.enabled}
+                        onClick={() =>
+                          void runSafe(async () => {
+                            const res = await fetch("/api/desktop/snapshot");
+                            const data = (await res.json()) as { ok?: boolean; snapshot?: DesktopSnapshotView; error?: string };
+                            if (!res.ok || !data.ok || !data.snapshot) {
+                              throw new Error(data.error ?? `Snapshot failed (${res.status})`);
+                            }
+                            setDesktopSnapshot(data.snapshot);
+                            await loadDesktopStatus();
+                          }, "Desktop surveillance snapshot captured.")
+                        }
+                      >
+                        Capture 1-FPS Surveillance Snapshot
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        disabled={busy || desktopLoading}
+                        onClick={() => void runSafe(() => loadDesktopStatus(), "Desktop status refreshed.")}
+                      >
+                        Refresh Status
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {desktopSnapshot && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      padding: 10,
+                      borderRadius: "var(--radius-sm)",
+                      border: "var(--hairline)",
+                      background: "var(--bg-surface)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                      {desktopSnapshot.note} ({desktopSnapshot.mode}, {desktopSnapshot.fpsBudget} FPS tile)
+                    </div>
+                    <img
+                      src={desktopSnapshot.surveillanceFrameDataUrl}
+                      alt="Desktop surveillance grid preview tile"
+                      style={{ width: "100%", maxWidth: 480, borderRadius: "var(--radius-sm)", border: "var(--hairline)" }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: "var(--radius-md)",
+                  border: "var(--hairline)",
+                  background: "var(--bg-canvas)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                  Rust / Tauri v2 Desktop Shell Boundary
+                </div>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                  Native macOS &amp; Windows desktop shell crate supervising the local loopback JSON-RPC / WebSocket daemon.
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <span className="mono-tag">crate: {desktopStatus?.tauriShell.cratePath ?? "apps/desktop/src-tauri"}</span>
+                  <span className="mono-tag">
+                    scaffold:{" "}
+                    {desktopStatus ? (desktopStatus.tauriShell.scaffoldPresent ? "PRESENT" : "MISSING") : "CHECKING"}
+                  </span>
+                  <span className="mono-tag">
+                    boundary: {desktopStatus?.tauriShell.daemonBoundary ?? "http://127.0.0.1"}
+                  </span>
+                </div>
               </div>
             </div>
           )}
