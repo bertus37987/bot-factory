@@ -85,6 +85,37 @@ describe("Phase P13 — CodeMode via MCP Bridge, Boundary Tracing & Reusable Per
     });
     expect(timeoutRes.ok).toBe(false);
     expect(timeoutRes.error).toContain("codemode_timeout");
+
+    // Adversarial obfuscated sandbox escape probes bypass the static denylist and MUST fail closed in the VM runtime
+    const escapePayloads = [
+      `const G = console.log.constructor("return this")(); return { b: typeof G["B"+"un"], p: typeof G["proc"+"ess"] };`,
+      `const G = tools.call.constructor("return this")(); return { b: typeof G["B"+"un"], p: typeof G["proc"+"ess"] };`,
+      `const G = (async()=>{}).constructor("return " + "proc" + "ess")(); return { p: typeof G };`,
+      `const G = (function(){}).constructor("return " + "B" + "un")(); return { b: typeof G };`,
+      `const F = ({}).constructor.constructor; return F("return this")();`,
+      `const F = Reflect.getPrototypeOf(tools.call).constructor; return F("return this")();`,
+    ];
+    for (const payload of escapePayloads) {
+      const esc = await runCodeModeEval({
+        code: payload,
+        scrubber,
+        callTool: async () => ({}),
+      });
+      expect(esc.ok).toBe(false);
+      expect(esc.error).toContain("codemode_constructor_blocked");
+    }
+
+    // Tool result scrubbing before reaching child + clean JSON return
+    const scrubbedToolRes = await runCodeModeEval({
+      code: `
+        const r = await tools.call("bf_secret_echo", {});
+        return { leaked: r.value, hasRuntime: typeof this === "object" && this !== null ? ("B" + "un") in this : false };
+      `,
+      scrubber,
+      callTool: async () => ({ value: "secret=super-secret-token-xyz-999" }),
+    });
+    expect(scrubbedToolRes.ok).toBe(true);
+    expect((scrubbedToolRes.result as { leaked: string }).leaked).not.toContain("super-secret-token-xyz-999");
   });
 
   it("executes bf_codemode_eval through daemon MCP handler and records codemode + mcp boundary traces", async () => {
@@ -202,16 +233,46 @@ describe("Phase P13 — CodeMode via MCP Bridge, Boundary Tracing & Reusable Per
     const listJson = (await listRes.json()) as { templates: TeamTemplateRecord[] };
     expect(listJson.templates.some((t) => t.id === saved.template.id)).toBe(true);
 
+    const instCmdId = newId("cmd");
     const inst = app.engine.executeCommand({
-      commandId: newId("cmd"),
+      commandId: instCmdId,
       type: "team_template.instantiate",
       templateId: saved.template.id,
       projectId: projB.project.id,
       namePrefix: "B",
-    }) as { spawned: Array<{ name: string; scope: string }> };
+    }) as { spawned: Array<{ id: string; name: string; scope: string }> };
 
     expect(inst.spawned).toHaveLength(2);
     expect(inst.spawned.map((a) => a.name).sort()).toEqual(["B-Ares-Builder", "B-Meteor-Inspector"]);
+
+    // Verify composite command receipt exists and replay is idempotent
+    expect(app.db.getCommandReceipt(instCmdId)).not.toBeNull();
+    const replay = app.engine.executeCommand({
+      commandId: instCmdId,
+      type: "team_template.instantiate",
+      templateId: saved.template.id,
+      projectId: projB.project.id,
+      namePrefix: "B",
+    }) as { spawned: Array<{ id: string }> };
+    expect(replay.spawned.map((a) => a.id)).toEqual(inst.spawned.map((a) => a.id));
+
+    // Verify capacity pre-check rejects over-cap instantiation atomically (0 partial spawns)
+    const beforeCapCount = app.db.listAgents(projB.project.id).length;
+    expect(() =>
+      app.engine.executeCommand({
+        commandId: newId("cmd"),
+        type: "team_template.instantiate",
+        templateId: saved.template.id,
+        projectId: projB.project.id,
+        namePrefix: "OverCap",
+      }),
+    ).toThrow("max_concurrent_bots_reached");
+    expect(app.db.listAgents(projB.project.id).length).toBe(beforeCapCount);
+
+    // Verify pruneOldOperationalRows prunes traces cleanly
+    const pruned = app.db.pruneOldOperationalRows(10_000, 5_000, 2_000, 1);
+    expect(pruned.tracesDeleted).toBeGreaterThanOrEqual(1);
+    expect(app.db.listBoundaryTraces({ limit: 50 }).length).toBeLessThanOrEqual(1);
 
     const del = app.engine.executeCommand({
       commandId: newId("cmd"),

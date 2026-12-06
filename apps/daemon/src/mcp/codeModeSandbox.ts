@@ -3,10 +3,19 @@ import type { SecretScrubber } from "../config";
 /* --------------------------------------------------------------------------
  * Phase P13 — CodeMode via MCP Bridge (`bf_codemode_eval`)
  *
- * Sandboxed JS orchestration runner executed in an isolated child Bun process
- * with an empty environment, static API denylist, global shadowing, strict
- * timeout + Windows process-tree kill, and a typed JSON-RPC stdio proxy back
- * to the host agent's scoped MCP tool handler.
+ * Isolated JS orchestration runner executed in a separate Bun child process:
+ *   1. Host process strips all application/provider secrets via `env: {}`
+ *      (Windows retains OS system vars only; zero API keys or BOT_FACTORY_TOKEN).
+ *   2. Before evaluating user code, the child captures only private stdio/exit
+ *      closures, wipes dangerous host globals (`process`, `fetch`, `WebSocket`,
+ *      `Worker`, `Buffer`, `eval`, `Function`, etc.), and locks down
+ *      `Function`/`AsyncFunction`/`GeneratorFunction` `.constructor` across
+ *      both host and VM realms.
+ *   3. User code runs inside a `node:vm` context with
+ *      `codeGeneration: { strings: false, wasm: false }` and VM-realm JSON
+ *      marshalling for `tools.call(...)` results and errors, enforcing a 12-call
+ *      cap, recursion block, strict timeout + Windows process-tree kill, and
+ *      recursive per-string `SecretScrubber` redaction.
  * ------------------------------------------------------------------------ */
 
 export interface CodeModeEvalResult {
@@ -51,6 +60,20 @@ export function validateCodeModeSource(code: string): string {
   return trimmed;
 }
 
+function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): unknown {
+  if (depth > 20) return "[max_depth]";
+  if (typeof value === "string") return scrubber.scrub(value);
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubJsonValue(item, scrubber, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[scrubber.scrub(k)] = scrubJsonValue(v, scrubber, depth + 1);
+  }
+  return out;
+}
+
 function killTreeBestEffort(pid: number | undefined): void {
   if (!pid || pid <= 0) return;
   try {
@@ -61,7 +84,11 @@ function killTreeBestEffort(pid: number | undefined): void {
         stderr: "ignore",
       });
     } else {
-      process.kill(pid, "SIGKILL");
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        process.kill(pid, "SIGKILL");
+      }
     }
   } catch {
     // ignore
@@ -69,78 +96,165 @@ function killTreeBestEffort(pid: number | undefined): void {
 }
 
 const CHILD_HARNESS_SOURCE = `
-const readline = (async () => {
-  const decoder = new TextDecoder();
-  const pending = new Map();
+const vm = require("node:vm");
+const _stdoutWrite = process.stdout.write.bind(process.stdout);
+const _exit = process.exit.bind(process);
+const _stdinStream = Bun.stdin.stream.bind(Bun.stdin);
+const _TextDecoder = TextDecoder;
+const _JSONStringify = JSON.stringify;
+const _JSONParse = JSON.parse;
+const _Promise = Promise;
+const _Map = Map;
+const _Object = Object;
+const _HostFnProto = Function.prototype;
+const _HostAsyncFnProto = _Object.getPrototypeOf(async function () {});
+const _HostGenFnProto = _Object.getPrototypeOf(function* () {});
+const _HostAsyncGenFnProto = _Object.getPrototypeOf(async function* () {});
+
+// Create VM context with string/wasm code generation disabled BEFORE wiping host globals
+const _vmCtx = vm.createContext(_Object.create(null), {
+  codeGeneration: { strings: false, wasm: false },
+});
+
+// Wipe dangerous host globals before any untrusted code runs
+const _DANGEROUS_GLOBALS = [
+  "Bun", "process", "fetch", "WebSocket", "require", "module", "exports",
+  "XMLHttpRequest", "Worker", "SharedWorker", "EventSource", "eval", "Function",
+  "__dirname", "__filename", "Buffer", "importScripts", "dns", "net"
+];
+for (const key of _DANGEROUS_GLOBALS) {
+  try {
+    const desc = _Object.getOwnPropertyDescriptor(globalThis, key);
+    if (!desc) continue;
+    if (desc.configurable) {
+      _Object.defineProperty(globalThis, key, { value: undefined, writable: false, configurable: false, enumerable: false });
+    } else if (desc.writable) {
+      globalThis[key] = undefined;
+    }
+  } catch {}
+}
+
+// Lock down Function / AsyncFunction / Generator constructors in BOTH host and VM realms
+const _blockedCtor = function blocked() { throw new Error("codemode_constructor_blocked"); };
+for (const proto of [_HostFnProto, _HostAsyncFnProto, _HostGenFnProto, _HostAsyncGenFnProto]) {
+  try {
+    _Object.defineProperty(proto, "constructor", { value: _blockedCtor, writable: false, configurable: false });
+  } catch {}
+}
+
+const _vmHelpers = vm.runInContext(\`(() => {
+  const b = function blocked() { throw new Error("codemode_constructor_blocked"); };
+  for (const p of [
+    Function.prototype,
+    Object.getPrototypeOf(async function(){}),
+    Object.getPrototypeOf(function*(){}),
+    Object.getPrototypeOf(async function*(){})
+  ]) {
+    try { Object.defineProperty(p, "constructor", { value: b, writable: false, configurable: false }); } catch {}
+  }
+  try { Object.defineProperty(globalThis, "Function", { value: b, writable: false, configurable: false }); } catch {}
+  try { Object.defineProperty(globalThis, "eval", { value: b, writable: false, configurable: false }); } catch {}
+  const VmError = Error;
+  const VmJSONParse = JSON.parse;
+  const VmJSONStringify = JSON.stringify;
+  const VmPromise = Promise;
+  return {
+    parseJson: (s) => VmJSONParse(s),
+    stringifyJson: (v) => VmJSONStringify(v),
+    makeError: (m) => new VmError(String(m)),
+    makePromise: (executor) => new VmPromise(executor),
+    freeze: (o) => Object.freeze(o),
+  };
+})()\`, _vmCtx);
+
+(async () => {
+  const decoder = new _TextDecoder();
+  const pending = new _Map();
   let nextId = 1;
-  let userCode = "";
   let started = false;
   let buf = "";
 
   function send(msg) {
-    process.stdout.write(JSON.stringify(msg) + "\\n");
+    _stdoutWrite(_JSONStringify(msg) + "\\n");
   }
 
   const logs = [];
-  const safeConsole = {
-    log: (...args) => {
-      if (logs.length < 50) logs.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ").slice(0, 800));
-    },
-    warn: (...args) => {
-      if (logs.length < 50) logs.push("[warn] " + args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ").slice(0, 800));
-    },
+  const pushLog = (prefix, argsJson) => {
+    if (logs.length >= 50) return;
+    logs.push((prefix + String(argsJson)).slice(0, 800));
   };
 
-  const tools = Object.freeze({
-    call: (name, args = {}) => {
-      return new Promise((resolve, reject) => {
-        const id = nextId++;
-        pending.set(id, { resolve, reject });
-        send({ type: "tool_call", id, name: String(name), args: args && typeof args === "object" ? args : {} });
-      });
-    },
-  });
+  // Expose VM-realm wrapper functions so user code never gets direct host function references
+  _vmCtx.__bfLog = (prefix, text) => pushLog(prefix, text);
+  _vmCtx.__bfCallTool = (name, argsJson, onResolve, onReject) => {
+    const id = nextId++;
+    pending.set(id, { onResolve, onReject });
+    let parsedArgs = {};
+    try {
+      const candidate = _JSONParse(String(argsJson || "{}"));
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) parsedArgs = candidate;
+    } catch {}
+    send({ type: "tool_call", id, name: String(name), args: parsedArgs });
+  };
+
+  vm.runInContext(\`(() => {
+    const _log = globalThis.__bfLog;
+    const _call = globalThis.__bfCallTool;
+    delete globalThis.__bfLog;
+    delete globalThis.__bfCallTool;
+    const fmt = (args) => args.map((a) => {
+      if (typeof a === "string") return a;
+      try { return JSON.stringify(a); } catch { return String(a); }
+    }).join(" ");
+    globalThis.console = Object.freeze({
+      log: (...args) => _log("", fmt(args)),
+      warn: (...args) => _log("[warn] ", fmt(args)),
+    });
+    globalThis.tools = Object.freeze({
+      call: (name, args = {}) => new Promise((resolve, reject) => {
+        let serialized = "{}";
+        try { serialized = JSON.stringify(args && typeof args === "object" ? args : {}); } catch {}
+        _call(
+          String(name),
+          serialized,
+          (resJson) => {
+            try { resolve(JSON.parse(resJson)); } catch { resolve(null); }
+          },
+          (errMsg) => reject(new Error(String(errMsg)))
+        );
+      }),
+    });
+  })()\`, _vmCtx);
 
   async function executeScript(code) {
     try {
-      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
-      const fn = new AsyncFn(
-        "tools",
-        "console",
-        "process",
-        "Bun",
-        "Deno",
-        "fetch",
-        "WebSocket",
-        "require",
-        "globalThis",
-        '"use strict";\\n' + code
-      );
-      const value = await fn(tools, safeConsole, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
-      send({ type: "done", ok: true, result: value === undefined ? null : value, logs });
+      const wrapped = '(async () => { "use strict";\\n' + code + '\\n})()';
+      const value = await vm.runInContext(wrapped, _vmCtx);
+      const serialized = value === undefined ? "null" : _vmHelpers.stringifyJson(value);
+      const safeVal = serialized === undefined ? null : _JSONParse(serialized);
+      send({ type: "done", ok: true, result: safeVal, logs });
     } catch (err) {
-      send({ type: "done", ok: false, error: err instanceof Error ? err.message : String(err), logs });
+      send({ type: "done", ok: false, error: err && typeof err.message === "string" ? err.message : String(err), logs });
     }
-    process.exit(0);
+    _exit(0);
   }
 
-  for await (const chunk of Bun.stdin.stream()) {
+  for await (const chunk of _stdinStream()) {
     buf += decoder.decode(chunk, { stream: true });
     let nl;
     while ((nl = buf.indexOf("\\n")) !== -1) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       if (!line) continue;
-      const msg = JSON.parse(line);
+      const msg = _JSONParse(line);
       if (msg.type === "run" && !started) {
         started = true;
-        userCode = String(msg.code || "");
-        void executeScript(userCode);
+        void executeScript(String(msg.code || ""));
       } else if (msg.type === "tool_result" && pending.has(msg.id)) {
         const p = pending.get(msg.id);
         pending.delete(msg.id);
-        if (msg.error) p.reject(new Error(String(msg.error)));
-        else p.resolve(msg.result);
+        if (msg.error) p.onReject(String(msg.error));
+        else p.onResolve(_JSONStringify(msg.result === undefined ? null : msg.result));
       }
     }
   }
@@ -161,7 +275,7 @@ export async function runCodeModeEval(opts: {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    env: {}, // Strict empty environment — zero inherited secrets
+    env: {}, // Strips all application/provider secrets & BOT_FACTORY_TOKEN
   });
 
   let timedOut = false;
@@ -223,7 +337,7 @@ export async function runCodeModeEval(opts: {
                 toolCallsExecuted += 1;
                 try {
                   const res = await opts.callTool(toolName, msg.args ?? {});
-                  sendToChild({ type: "tool_result", id: msg.id, result: res });
+                  sendToChild({ type: "tool_result", id: msg.id, result: scrubJsonValue(res, opts.scrubber) });
                 } catch (err) {
                   sendToChild({
                     type: "tool_result",
@@ -282,11 +396,12 @@ export async function runCodeModeEval(opts: {
   }
 
   const scrubbedLogs = (finalMsg.logs ?? []).map((l) => opts.scrubber.scrub(String(l)).slice(0, 800));
-  const rawResultStr = JSON.stringify(finalMsg.result ?? null) ?? "null";
+  const scrubbedResult = scrubJsonValue(finalMsg.result ?? null, opts.scrubber);
+  const rawResultStr = JSON.stringify(scrubbedResult) ?? "null";
   const safeResult =
     rawResultStr.length > MAX_OUTPUT_CHARS
-      ? opts.scrubber.scrub(`${rawResultStr.slice(0, MAX_OUTPUT_CHARS)}...[truncated]`)
-      : JSON.parse(opts.scrubber.scrub(rawResultStr));
+      ? { truncated: true, preview: `${rawResultStr.slice(0, MAX_OUTPUT_CHARS)}...[truncated]` }
+      : scrubbedResult;
 
   return {
     ok: finalMsg.ok,

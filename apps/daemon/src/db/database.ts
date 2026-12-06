@@ -1282,10 +1282,12 @@ export class StateDatabase {
     keepEvents = 10_000,
     keepReceipts = 5_000,
     keepOutbox = 2_000,
-  ): { eventsDeleted: number; receiptsDeleted: number; outboxDeleted: number } {
+    keepTraces = 5_000,
+  ): { eventsDeleted: number; receiptsDeleted: number; outboxDeleted: number; tracesDeleted: number } {
     const evtLimit = Math.max(0, Math.floor(keepEvents));
     const rcptLimit = Math.max(0, Math.floor(keepReceipts));
     const obxLimit = Math.max(0, Math.floor(keepOutbox));
+    const traceLimit = Math.max(0, Math.floor(keepTraces));
     return this.runAtomicWrite(() => {
       const evtRes = this.db
         .query("DELETE FROM events WHERE seq NOT IN (SELECT seq FROM events ORDER BY seq DESC LIMIT ?)")
@@ -1307,10 +1309,14 @@ export class StateDatabase {
              )`,
         )
         .run(obxLimit);
+      const traceRes = this.db
+        .query("DELETE FROM traces WHERE rowid NOT IN (SELECT rowid FROM traces ORDER BY created_at DESC, rowid DESC LIMIT ?)")
+        .run(traceLimit);
       return {
         eventsDeleted: evtRes.changes,
         receiptsDeleted: rcptRes.changes,
         outboxDeleted: obxRes.changes,
+        tracesDeleted: traceRes.changes,
       };
     });
   }

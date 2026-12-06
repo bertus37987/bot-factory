@@ -3762,10 +3762,22 @@ export class OrchestrationEngine {
 
   private handleTeamTemplateInstantiate(cmd: Extract<RpcCommand, { type: "team_template.instantiate" }>) {
     const start = Date.now();
+    const existingReceipt = this.db.getCommandReceipt(cmd.commandId);
+    if (existingReceipt !== null) {
+      return existingReceipt;
+    }
+
     const template = this.db.getTeamTemplate(cmd.templateId);
     if (!template) throw new Error(`team_template_not_found:${cmd.templateId}`);
     const project = this.db.getProject(cmd.projectId);
     if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+
+    // Pre-check concurrency cap before spawning so partial teams are never committed
+    const existingAgents = this.db.listAgents(project.id);
+    const maxBots = this.runtimeCfg.config.guardrails.maxConcurrentBotsPerProject;
+    if (existingAgents.length + template.members.length > maxBots) {
+      throw new Error(`max_concurrent_bots_reached:${existingAgents.length}+${template.members.length}>${maxBots}`);
+    }
 
     const prefix = cmd.namePrefix?.trim() ? `${cmd.namePrefix.trim()}-` : "";
     const spawned: AgentRecord[] = [];
@@ -3786,6 +3798,20 @@ export class OrchestrationEngine {
       if (res?.agent) spawned.push(res.agent);
     }
 
+    const resObj = { template, projectId: project.id, spawned };
+    const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: resObj,
+      applyProjections: () => {},
+      events: [
+        {
+          topic: "global:status" as SubscriptionTopic,
+          eventType: "team_template.instantiated",
+          payload: { templateId: template.id, projectId: project.id, spawnedIds: spawned.map((a) => a.id) },
+        },
+      ],
+      effects: [],
+    }));
+
     this.tracer.recordSpan({
       projectId: project.id,
       agentId: this.metaAgentId,
@@ -3795,7 +3821,7 @@ export class OrchestrationEngine {
       durationMs: Date.now() - start,
       detail: { templateId: template.id, spawnedCount: spawned.length },
     });
-    return { template, projectId: project.id, spawned };
+    return committed;
   }
 
   private handleTeamTemplateDelete(cmd: Extract<RpcCommand, { type: "team_template.delete" }>) {
