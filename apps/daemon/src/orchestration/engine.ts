@@ -761,6 +761,7 @@ export class OrchestrationEngine {
         const projectId = String(eff.payload.projectId ?? "");
         const agentId = String(eff.payload.agentId ?? "");
         const message = String(eff.payload.message ?? "");
+        const senderRole = String(eff.payload.senderRole ?? "user");
         const project = this.db.getProject(projectId);
         const agent = this.db.getAgent(agentId);
         if (!project || !agent || agent.status === "stopped" || agent.status === "paused") return;
@@ -781,7 +782,7 @@ export class OrchestrationEngine {
             noticeLevel: "warn",
             noticePrefix: `${agent.name} turn error`,
           });
-        } else if (agent.scope !== "project" && turn.text.trim().length > 0) {
+        } else if (senderRole === "user" && agent.scope !== "project" && turn.text.trim().length > 0) {
           // Dual-Delivery PM Sync (Spec §3 & §7): mirror worker's direct DM reply into PM context
           const pm = this.db
             .listAgents(project.id)
@@ -3312,7 +3313,7 @@ export class OrchestrationEngine {
       effects: [
         {
           effectType: "bot.message.turn",
-          payload: { projectId: project.id, agentId: agent.id, message: cleanMsg },
+          payload: { projectId: project.id, agentId: agent.id, message: cleanMsg, senderRole },
         },
       ],
     }));
