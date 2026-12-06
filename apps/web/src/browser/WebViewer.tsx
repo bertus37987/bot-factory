@@ -1,12 +1,20 @@
-import { ShieldAlert } from "lucide-react";
-import type { JSX } from "react";
-import { validateLoopbackWebUrl } from "./types";
+import { Monitor, ShieldAlert, Smartphone, Tablet } from "lucide-react";
+import { useState, type JSX } from "react";
+import { validateLoopbackWebUrl, type WebViewportPreset } from "./types";
 
 export interface WebViewerProps {
   url: string;
+  initialViewport?: WebViewportPreset;
 }
 
-export function WebViewer({ url }: WebViewerProps): JSX.Element {
+const VIEWPORT_WIDTHS: Record<WebViewportPreset, string> = {
+  desktop: "100%",
+  tablet: "768px",
+  mobile: "390px",
+};
+
+export function WebViewer({ url, initialViewport = "desktop" }: WebViewerProps): JSX.Element {
+  const [viewport, setViewport] = useState<WebViewportPreset>(initialViewport);
   const validation = validateLoopbackWebUrl(url);
 
   if (!validation.allowed) {
@@ -49,18 +57,86 @@ export function WebViewer({ url }: WebViewerProps): JSX.Element {
   }
 
   return (
-    <iframe
-      className="iab-web-frame"
-      title={validation.normalizedUrl}
-      src={validation.normalizedUrl}
-      sandbox="allow-scripts allow-forms"
+    <div
+      className="iab-web-shell"
       style={{
-        width: "100%",
         height: "100%",
-        border: "none",
-        display: "block",
-        background: "#FFFFFF",
+        display: "flex",
+        flexDirection: "column",
+        background: "var(--bg-canvas)",
       }}
-    />
+    >
+      <div
+        className="iab-viewport-bar"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "6px 10px",
+          borderBottom: "var(--hairline)",
+          background: "var(--bg-surface)",
+          gap: 8,
+        }}
+      >
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            className={`btn xs ${viewport === "desktop" ? "primary" : "ghost"}`}
+            onClick={() => setViewport("desktop")}
+            title="Desktop viewport (100%)"
+          >
+            <Monitor size={12} strokeWidth={1.6} />
+            <span>Desktop</span>
+          </button>
+          <button
+            type="button"
+            className={`btn xs ${viewport === "tablet" ? "primary" : "ghost"}`}
+            onClick={() => setViewport("tablet")}
+            title="Tablet viewport (768px)"
+          >
+            <Tablet size={12} strokeWidth={1.6} />
+            <span>768px</span>
+          </button>
+          <button
+            type="button"
+            className={`btn xs ${viewport === "mobile" ? "primary" : "ghost"}`}
+            onClick={() => setViewport("mobile")}
+            title="Mobile viewport (390px)"
+          >
+            <Smartphone size={12} strokeWidth={1.6} />
+            <span>390px</span>
+          </button>
+        </div>
+        <span className="mono-tag">{viewport} ({VIEWPORT_WIDTHS[viewport]})</span>
+      </div>
+
+      <div
+        style={{
+          flex: 1,
+          display: "flex",
+          justifyContent: "center",
+          alignItems: "stretch",
+          overflow: "auto",
+          padding: viewport === "desktop" ? 0 : 12,
+          background: "var(--bg-canvas)",
+        }}
+      >
+        <iframe
+          className="iab-web-frame"
+          title={validation.normalizedUrl}
+          src={validation.normalizedUrl}
+          sandbox="allow-scripts allow-forms"
+          style={{
+            width: VIEWPORT_WIDTHS[viewport],
+            maxWidth: "100%",
+            height: "100%",
+            border: viewport === "desktop" ? "none" : "var(--hairline)",
+            borderRadius: viewport === "desktop" ? 0 : "var(--radius-md)",
+            display: "block",
+            background: "#FFFFFF",
+          }}
+        />
+      </div>
+    </div>
   );
 }
