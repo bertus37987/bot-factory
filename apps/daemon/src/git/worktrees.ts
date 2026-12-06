@@ -1414,8 +1414,24 @@ const DIFF_MAX_PATCH_CHARS = 16_000;
 const UNTRACKED_PATCH_MAX_BYTES = 64 * 1024;
 const UNTRACKED_PATCH_MAX_LINES = 120;
 
+// NTFS resolves several spellings to the same file, so comparing the raw basename lets a denylisted
+// file through: "secrets.env::$DATA" is the default stream of secrets.env, and "CONFIG~1.JSO" is the
+// 8.3 short name of config.json. readSafeRepoFile served the contents of both before this normaliser.
+function normalizeRepoBasename(raw: string): string {
+  // A drive prefix keeps its letter ("C:\\dir" -> "c"); a stream suffix is dropped.
+  const streamCut = raw.indexOf(":");
+  const withoutStream = streamCut > 0 ? raw.slice(0, streamCut) : raw;
+  return withoutStream.toLowerCase().trim();
+}
+
+// 8.3 aliases always carry "~" plus digits. A long name containing a literal "~<digits>" is rare
+// enough that refusing it costs less than letting an alias through.
+function isWindowsShortNameAlias(segment: string): boolean {
+  return /~\d/.test(segment);
+}
+
 function isSensitiveRepoBasename(name: string): boolean {
-  const lower = name.toLowerCase().trim();
+  const lower = normalizeRepoBasename(name);
   return (
     lower === ".daemon-token" ||
     lower === ".ssh" ||
@@ -1445,8 +1461,9 @@ function isSensitiveRepoRelPath(relPath: string): boolean {
     .split(/[\\/]+/)
     .filter(Boolean)
     .some((segment) => {
-      const lower = segment.toLowerCase().trim();
+      const lower = normalizeRepoBasename(segment);
       return (
+        isWindowsShortNameAlias(segment) ||
         lower === ".git" ||
         lower === "node_modules" ||
         lower === ".ssh" ||
