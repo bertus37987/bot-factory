@@ -551,14 +551,6 @@ kbd {
   text-overflow: ellipsis;
 }
 
-.safety-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding-right: 8px;
-  border-right: var(--hairline);
-}
-
 .browser-sidebar-pane {
   flex-shrink: 0;
   display: flex;
@@ -1074,29 +1066,55 @@ kbd {
   z-index: 2;
 }
 
+/* Visual Calm Discipline (Spec §2 & G-04): idle avatars stay completely calm with zero
+   background animation loops or will-change layers. Motion activates only on active,
+   working, waiting, or hovered/focused bots. */
 .bear-eye-group {
   transform-box: fill-box;
   transform-origin: center;
-  animation: bear-blink 4.6s ease-in-out infinite;
-  will-change: transform;
 }
 
 .bear-eye-glance {
   transform-box: fill-box;
   transform-origin: center;
+}
+
+.bear-avatar-wrap[data-status="working"] .bear-eye-group,
+.bear-avatar-wrap[data-active="true"] .bear-eye-group,
+.bear-avatar-wrap:hover .bear-eye-group,
+button:hover > .bear-avatar-wrap .bear-eye-group,
+button:focus-visible > .bear-avatar-wrap .bear-eye-group {
+  animation: bear-blink 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.bear-avatar-wrap[data-active="true"] .bear-eye-glance,
+.bear-avatar-wrap:hover .bear-eye-glance,
+button:hover > .bear-avatar-wrap .bear-eye-glance,
+button:focus-visible > .bear-avatar-wrap .bear-eye-glance {
   animation: bear-idle-glance 7.2s ease-in-out infinite;
   will-change: transform;
 }
 
 .bear-avatar-wrap[data-status="working"] .bear-eye-glance {
   animation: bear-work-scan 2.4s ease-in-out infinite;
+  will-change: transform;
 }
 
 .bear-avatar-wrap[data-status="waiting"] .bear-eye-group {
   animation: bear-blink 3.4s ease-in-out infinite;
+  will-change: transform;
 }
 
 .bear-shades-gleam {
+  opacity: 0;
+}
+
+.bear-avatar-wrap[data-status="working"] .bear-shades-gleam,
+.bear-avatar-wrap[data-active="true"] .bear-shades-gleam,
+.bear-avatar-wrap:hover .bear-shades-gleam,
+button:hover > .bear-avatar-wrap .bear-shades-gleam,
+button:focus-visible > .bear-avatar-wrap .bear-shades-gleam {
   animation: bear-shades-sweep 4.2s ease-in-out infinite;
   will-change: transform, opacity;
 }
@@ -1500,7 +1518,7 @@ kbd {
   margin: 0 auto;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-popover);
   transition: border-color var(--duration-fast) var(--ease-out-quiet), box-shadow var(--duration-fast) var(--ease-out-quiet);
 }
@@ -3464,7 +3482,7 @@ kbd {
 
 .escalation-card {
   border: var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-control);
   padding: 10px 12px;
   background: var(--bg-surface);
   display: flex;
@@ -3527,7 +3545,7 @@ kbd {
   flex-direction: column;
   background: var(--bg-canvas);
   border: var(--hairline-strong);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-container);
   box-shadow: var(--shadow-modal);
   overflow: hidden;
 }
@@ -3814,11 +3832,12 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .pc-pop,
   .bf-effort-popover,
-  .bear-eye-group,
-  .bear-eye-glance,
-  .bear-shades-gleam,
+  .bear-avatar-wrap .bear-eye-group,
+  .bear-avatar-wrap .bear-eye-glance,
+  .bear-avatar-wrap .bear-shades-gleam,
   .bear-active-aura,
   .skeleton-bar {
-    animation: none;
+    animation: none !important;
+    will-change: auto !important;
   }
 }

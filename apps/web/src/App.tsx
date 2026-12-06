@@ -11,9 +11,6 @@ import {
   Layers,
   Lock,
   Moon,
-  OctagonX,
-  Pause,
-  Play,
   Plus,
   Search,
   Settings,
@@ -174,7 +171,6 @@ export function App() {
   const [memoryStudioOpen, setMemoryStudioOpen] = useState(false);
 
   const [expandedSubagentParents, setExpandedSubagentParents] = useState<Record<string, boolean>>({});
-  const [safetyBusy, setSafetyBusy] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [unlockToken, setUnlockToken] = useState("");
@@ -1451,74 +1447,6 @@ export function App() {
                   <Bell size={12} strokeWidth={1.7} />
                   <span>{bf.pendingPermissions.length} Permission</span>
                 </button>
-              )}
-
-              {(world === "bots" || (splitChatOpen && focusedChatPane === "bots")) &&
-                activeAgent &&
-                (botsSubView === "chat_single" || botsSubView === "chat_group") && (
-                <div className="safety-controls">
-                  {(activeAgent.status === "paused" ||
-                    activeAgent.status === "stopped" ||
-                    activeAgent.status === "error") && (
-                    <button
-                      type="button"
-                      className="btn xs"
-                      disabled={safetyBusy}
-                      onClick={async () => {
-                        setSafetyBusy(true);
-                        try {
-                          await bf.sendCommand({ type: "bot.resume", agentId: activeAgent.id });
-                        } catch (err) {
-                          pushToast(err instanceof Error ? err.message : String(err), "error");
-                        } finally {
-                          setSafetyBusy(false);
-                        }
-                      }}
-                      title="Resume bot session"
-                    >
-                      <Play size={12} strokeWidth={1.6} />
-                      <span>Resume</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn xs"
-                    disabled={safetyBusy || activeAgent.status === "paused" || activeAgent.status === "stopped"}
-                    onClick={async () => {
-                      setSafetyBusy(true);
-                      try {
-                        await bf.sendCommand({ type: "bot.pause", agentId: activeAgent.id });
-                      } catch (err) {
-                        pushToast(err instanceof Error ? err.message : String(err), "error");
-                      } finally {
-                        setSafetyBusy(false);
-                      }
-                    }}
-                    title="Soft pause active bot"
-                  >
-                    <Pause size={12} strokeWidth={1.6} />
-                    <span>Pause</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn xs danger"
-                    disabled={safetyBusy || activeAgent.status === "stopped"}
-                    onClick={async () => {
-                      setSafetyBusy(true);
-                      try {
-                        await bf.sendCommand({ type: "bot.stop", agentId: activeAgent.id });
-                      } catch (err) {
-                        pushToast(err instanceof Error ? err.message : String(err), "error");
-                      } finally {
-                        setSafetyBusy(false);
-                      }
-                    }}
-                    title="Hard process stop"
-                  >
-                    <OctagonX size={12} strokeWidth={1.6} />
-                    <span>Stop</span>
-                  </button>
-                </div>
               )}
 
               <button

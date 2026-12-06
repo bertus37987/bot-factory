@@ -23,6 +23,7 @@ import {
   type VerificationReportRecord,
   type WsServerMessage,
 } from "@bot-factory/shared";
+import { DeltaCoalescer } from "./deltaCoalescer";
 
 export interface ArtifactCardEvent {
   id: string;
@@ -441,6 +442,36 @@ export function useBotFactory() {
       }, delay);
     };
 
+    const deltaCoalescer = new DeltaCoalescer((batch) => {
+      if (closed) return;
+      if (batch.chatText) {
+        setStreamingChatText((prev) => prev + batch.chatText);
+      }
+      if (batch.chatThought) {
+        setStreamingChatThought((prev) => prev + batch.chatThought);
+      }
+      const botTextEntries = Object.entries(batch.botText);
+      if (botTextEntries.length > 0) {
+        setStreamingBotTextByAgent((prev) => {
+          const next = { ...prev };
+          for (const [id, chunk] of botTextEntries) {
+            next[id] = (next[id] ?? "") + chunk;
+          }
+          return next;
+        });
+      }
+      const botThoughtEntries = Object.entries(batch.botThought);
+      if (botThoughtEntries.length > 0) {
+        setStreamingBotThoughtByAgent((prev) => {
+          const next = { ...prev };
+          for (const [id, chunk] of botThoughtEntries) {
+            next[id] = (next[id] ?? "") + chunk;
+          }
+          return next;
+        });
+      }
+    });
+
     const connect = async () => {
       if (closed) return;
       const prevWs = wsRef.current;
@@ -489,6 +520,7 @@ export function useBotFactory() {
 
       ws.onclose = () => {
         clearHeartbeat();
+        deltaCoalescer.cancel();
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
@@ -562,6 +594,7 @@ export function useBotFactory() {
             setHydrated(true);
           } else if (msg.topic === "chat:meta") {
             const snap = msg.data as { messages: TimelineItem[]; cards?: ArtifactCardEvent[] };
+            deltaCoalescer.clearChat();
             setChatMessages(snap.messages ?? []);
             if (snap.cards) {
               setChatCards(snap.cards);
@@ -609,6 +642,7 @@ export function useBotFactory() {
           } else if (msg.topic.endsWith(":timeline")) {
             const agentId = msg.topic.split(":")[1]!;
             const snap = msg.data as { timeline: TimelineItem[] };
+            deltaCoalescer.clearBot(agentId, "all");
             setTimelinesByAgent((prev) => ({ ...prev, [agentId]: snap.timeline ?? [] }));
           }
           return;
@@ -715,17 +749,18 @@ export function useBotFactory() {
             if (msg.eventType === "chat.delta") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
-                setStreamingChatText((prev) => prev + delta.text);
+                deltaCoalescer.pushChatText(delta.text);
               }
             } else if (msg.eventType === "chat.thought") {
               const delta = msg.data as { text?: string };
               if (typeof delta?.text === "string") {
-                setStreamingChatThought((prev) => prev + delta.text);
+                deltaCoalescer.pushChatThought(delta.text);
               }
             } else if (msg.eventType === "chat.message") {
               const item = msg.data as TimelineItem;
               setChatMessages((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]));
               if (item.role === "assistant") {
+                deltaCoalescer.clearChat();
                 setStreamingChatText("");
                 setStreamingChatThought("");
               }
@@ -854,15 +889,9 @@ export function useBotFactory() {
               const delta = msg.data as { kind?: string; text?: string };
               if (typeof delta?.text === "string") {
                 if (delta.kind === "thought") {
-                  setStreamingBotThoughtByAgent((prev) => ({
-                    ...prev,
-                    [agentId]: (prev[agentId] ?? "") + delta.text,
-                  }));
+                  deltaCoalescer.pushBotThought(agentId, delta.text);
                 } else {
-                  setStreamingBotTextByAgent((prev) => ({
-                    ...prev,
-                    [agentId]: (prev[agentId] ?? "") + delta.text,
-                  }));
+                  deltaCoalescer.pushBotText(agentId, delta.text);
                 }
               }
             } else if (msg.eventType === "timeline.item") {
@@ -873,6 +902,7 @@ export function useBotFactory() {
                 return { ...prev, [agentId]: [...list, item] };
               });
               if (item.kind === "message") {
+                deltaCoalescer.clearBot(agentId, "all");
                 setStreamingBotTextByAgent((prev) => {
                   if (!(agentId in prev)) return prev;
                   const next = { ...prev };
@@ -886,6 +916,7 @@ export function useBotFactory() {
                   return next;
                 });
               } else if (item.kind === "thought") {
+                deltaCoalescer.clearBot(agentId, "thought");
                 setStreamingBotThoughtByAgent((prev) => {
                   if (!(agentId in prev)) return prev;
                   const next = { ...prev };
@@ -931,6 +962,7 @@ export function useBotFactory() {
       reconnectNowRef.current = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearHeartbeat();
+      deltaCoalescer.cancel();
       for (const timer of contextRefreshTimersRef.current.values()) {
         clearTimeout(timer);
       }
