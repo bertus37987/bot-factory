@@ -190,7 +190,7 @@ export function ChatTab({
           </div>
         )}
 
-        <div className="chat-stream" ref={streamRef}>
+        <div className="chat-stream" ref={streamRef} role="log" aria-live="polite" aria-relevant="additions text">
           {isEmpty && (
             <div className="chat-empty">
               <div className="chat-empty-emblem">

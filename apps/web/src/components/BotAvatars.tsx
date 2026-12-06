@@ -323,6 +323,7 @@ export function BotAvatar({
       className={`bear-avatar-wrap bf-beaver-wrap ${className ?? ""}`.trim()}
       data-role={role}
       data-status={effectiveStatus}
+      data-active={active ? "true" : "false"}
       role="img"
       aria-label={`${meta.displayName} · ${meta.jobTitle}`}
       title={`${meta.displayName} · ${meta.jobTitle}`}
