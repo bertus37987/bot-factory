@@ -11,6 +11,7 @@ import {
   type AnnotationRecord,
   type ArtifactEntry,
   type AutonomyLevel,
+  type BotSelfReviewRecord,
   type CheckpointRecord,
   type CostApprovalRecord,
   type DebateMessageRecord,
@@ -19,6 +20,7 @@ import {
   type DecisionRecord,
   type HubConfig,
   type PermissionRequestRecord,
+  type ProjectMergePolicy,
   type ProjectRecord,
   type QuietStatusProjection,
   type ReasoningEffort,
@@ -54,6 +56,7 @@ import {
   writeTaskHandoff,
 } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
+import { PersonaSelfReviewLoop } from "../memory/selfReviewLoop";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
 import {
   applyAdjustedDecisionToLedgerFile,
@@ -69,6 +72,7 @@ import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, RuntimeSessionHandle, ToolCallExecutor, ToolDefinition } from "../runtimes/types";
 import { getMainManagerTools, getTeamLeadTools } from "./agentTools";
 import { AutonomyLoop } from "./autonomyLoop";
+import { defaultProjectMergePolicy, evaluateMergeAuthority } from "./mergeAuthority";
 import { SubagentManager } from "./subagentManager";
 
 // A spawned runtime must never receive runtimeCfg.sessionToken. That token is the daemon master
@@ -89,6 +93,7 @@ export function resolveBridgeToken(
 export class OrchestrationEngine {
   public readonly metaAgentId = "agent_meta_orchestrator";
   private readonly sessionHandles = new Map<string, RuntimeSessionHandle>();
+  private readonly selfReviewLoop: PersonaSelfReviewLoop;
   private readonly mcpTokens = new Map<string, { projectId: string; agentId: string; sessionId: string }>();
   private readonly agentTurnPrefs = new Map<string, { reasoningEffort?: ReasoningEffort; autonomyLevel?: AutonomyLevel }>();
   private readonly verifier: IndependentVerifier;
@@ -117,6 +122,7 @@ export class OrchestrationEngine {
       abortAndCloseAgentSession: (agent, mode) => this.abortAndCloseAgentSession(agent, mode),
       revokeMcpTokensForAgent: (agentId) => this.revokeMcpTokensForAgent(agentId),
     });
+    this.selfReviewLoop = new PersonaSelfReviewLoop(db, scrubber);
     this.autonomyLoop = new AutonomyLoop(db, core, scrubber, {
       getConfig: () => this.runtimeCfg.config,
       getQuietStatusProjection: () => this.getQuietStatusProjection(),
@@ -176,6 +182,55 @@ export class OrchestrationEngine {
           ],
           effects: [{ effectType: "meta.team_report", payload: reportPayload }],
         }));
+      },
+      tryAutonomousMerge: (projectId, taskId, report) => {
+        const policy = this.getProjectMergePolicy(projectId);
+        const decision = evaluateMergeAuthority(policy, report, { pmApproved: true });
+        if (!decision.authorized) return;
+        try {
+          this.handleTaskMerge({
+            commandId: newId("cmd"),
+            type: "task.merge",
+            projectId,
+            taskId,
+            strategy: "squash",
+            commitMessage: `auto-merge(${policy.mode}): verified task ${taskId}`,
+          });
+          this.db.addInboxNotice(
+            "info",
+            `Autonomously merged verified task ${taskId} under '${policy.mode}' authority (${decision.reason}).`,
+            { projectId },
+          );
+          this.core.emitDirectEvent(`project:${projectId}:board`, "task.auto_merged", {
+            projectId,
+            taskId,
+            mode: policy.mode,
+            reason: decision.reason,
+          });
+          this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+        } catch (err) {
+          const msg = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+          this.db.addInboxNotice(
+            "action",
+            `Autonomous merge (${policy.mode}) for task ${taskId} fell back to human review: ${msg.slice(0, 160)}`,
+            { projectId },
+          );
+          this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
+        }
+      },
+      onVerificationFailureReflection: (projectId, task, report) => {
+        if (!task.assignedAgentId) return;
+        const agent = this.db.getAgent(task.assignedAgentId);
+        if (!agent) return;
+        const summary = report.findings[0] ?? report.summary ?? "Independent verification failed";
+        this.selfReviewLoop.recordLesson({
+          projectId,
+          agentId: agent.id,
+          personaRole: agent.name,
+          category: "verification",
+          lesson: `Task '${task.title.slice(0, 60)}' failed verification: ${summary}`,
+          severity: "high",
+        });
       },
     });
     this.acpRuntime.setOnSessionExit?.((sessionId) => {
@@ -980,6 +1035,12 @@ export class OrchestrationEngine {
         return this.handleDecisionConflictResolve(cmd);
       case "approval.respond":
         return this.handleApprovalRespond(cmd);
+      case "project.set_merge_authority":
+        return this.handleProjectSetMergeAuthority(cmd);
+      case "bot.self_review.record":
+        return this.handleBotSelfReviewRecord(cmd);
+      case "bot.self_review.prune":
+        return this.handleBotSelfReviewPrune(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -1845,12 +1906,14 @@ export class OrchestrationEngine {
     const lockedDecisions = this.db.listDecisions(projectId, { status: "locked" });
     const relevantDecisions = selectRelevantDecisions(lockedDecisions, task.title, task.specMd);
     const decisionsBlock = formatDecisionsForPrompt(relevantDecisions);
+    const selfReviewBlock = this.selfReviewLoop.formatActivePromptBlock(project.id, agent.id);
     const taskPrompt = [
       `Execute task ${task.id}: ${task.title}`,
       "",
       "Specification:",
       task.specMd,
       ...(decisionsBlock ? ["", decisionsBlock] : []),
+      ...(selfReviewBlock ? ["", selfReviewBlock] : []),
     ].join("\n");
 
     const turn = await this.runAgentTurn(
@@ -4598,5 +4661,80 @@ export class OrchestrationEngine {
       agent: this.db.getAgent(agentId),
       timeline: this.db.listAgentTimeline(agentId, 150),
     };
+  }
+
+  public getProjectMergePolicy(projectId: string): ProjectMergePolicy {
+    return this.db.getProjectMergePolicy(projectId) ?? defaultProjectMergePolicy(projectId);
+  }
+
+  public listProjectSelfReviews(
+    projectId: string,
+    opts?: { agentId?: string; status?: "active" | "pruned" },
+  ): BotSelfReviewRecord[] {
+    return this.db.listBotSelfReviews({
+      projectId,
+      agentId: opts?.agentId,
+      status: opts?.status,
+      limit: 100,
+    });
+  }
+
+  private handleProjectSetMergeAuthority(cmd: Extract<RpcCommand, { type: "project.set_merge_authority" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+    const policy: ProjectMergePolicy = {
+      projectId: project.id,
+      mode: cmd.mode,
+      autoMergeOnPass: cmd.mode === "manual" ? false : cmd.autoMergeOnPass,
+      requireCleanChecks: cmd.requireCleanChecks,
+      updatedBy: cmd.updatedBy,
+      updatedAt: Date.now(),
+    };
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { policy },
+      applyProjections: () => {
+        this.db.upsertProjectMergePolicy(policy);
+      },
+      events: [
+        { topic: `project:${project.id}:board`, eventType: "project.merge_authority_updated", payload: policy },
+        { topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() },
+      ],
+      effects: [],
+    }));
+  }
+
+  private handleBotSelfReviewRecord(cmd: Extract<RpcCommand, { type: "bot.self_review.record" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
+    const agent = this.db.getAgent(cmd.agentId);
+    if (!agent) throw new Error(`agent_not_found:${cmd.agentId}`);
+    if (agent.projectId !== project.id) throw new Error("agent_project_mismatch");
+
+    const record = this.selfReviewLoop.recordLesson({
+      projectId: project.id,
+      agentId: agent.id,
+      personaRole: agent.name,
+      category: cmd.category,
+      lesson: cmd.lesson,
+      severity: cmd.severity,
+    });
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { review: record },
+      applyProjections: () => {},
+      events: [{ topic: `project:${project.id}:board`, eventType: "bot.self_review.recorded", payload: record }],
+      effects: [],
+    }));
+  }
+
+  private handleBotSelfReviewPrune(cmd: Extract<RpcCommand, { type: "bot.self_review.prune" }>) {
+    const existing = this.db.getBotSelfReview(cmd.reviewId);
+    if (!existing) throw new Error(`self_review_not_found:${cmd.reviewId}`);
+    const pruned = this.selfReviewLoop.pruneLesson(cmd.reviewId, cmd.prunedBy, cmd.reason);
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { review: pruned },
+      applyProjections: () => {},
+      events: [{ topic: `project:${pruned.projectId}:board`, eventType: "bot.self_review.pruned", payload: pruned }],
+      effects: [],
+    }));
   }
 }

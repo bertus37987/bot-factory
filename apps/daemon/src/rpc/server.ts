@@ -525,6 +525,28 @@ export class DaemonServer {
           });
         }
 
+        const mergeAuthMatch = /^\/api\/projects\/([^/]+)\/merge-authority$/.exec(url.pathname);
+        if (mergeAuthMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(mergeAuthMatch[1]!);
+          if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+          const project = this.db.getProject(projectId);
+          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          return Response.json({ ok: true, policy: this.engine.getProjectMergePolicy(projectId) });
+        }
+
+        const selfReviewsMatch = /^\/api\/projects\/([^/]+)\/self-reviews$/.exec(url.pathname);
+        if (selfReviewsMatch && req.method === "GET") {
+          const projectId = safeDecodeParam(selfReviewsMatch[1]!);
+          if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+          const project = this.db.getProject(projectId);
+          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          const agentId = url.searchParams.get("agentId")?.trim() || undefined;
+          const rawStatus = url.searchParams.get("status")?.trim();
+          const status = rawStatus === "active" || rawStatus === "pruned" ? rawStatus : undefined;
+          const reviews = this.engine.listProjectSelfReviews(projectId, { agentId, status });
+          return Response.json({ ok: true, reviews });
+        }
+
         const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);
         if (artifactMatch && req.method === "GET") {
           const projectId = safeDecodeParam(artifactMatch[1]!);

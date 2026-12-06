@@ -21,6 +21,7 @@ import {
   type AnnotationAnchor,
   type AnnotationRecord,
   type AnnotationStatus,
+  type BotSelfReviewRecord,
   type ConflictResolutionChoice,
   type ConflictStatus,
   type CostApprovalKind,
@@ -36,12 +37,16 @@ import {
   type MemoryFactRecord,
   type MemoryKind,
   type MemoryRelation,
+  type MergeAuthorityMode,
+  type ProjectMergePolicy,
   type ProjectRecord,
   type RouteTarget,
   type RuntimeKind,
   type SelfModKind,
   type SelfModProposalRecord,
   type SelfModStatus,
+  type SelfReviewCategory,
+  type SelfReviewSeverity,
   type TaskRecord,
   type TaskStatus,
   type TimelineItem,
@@ -969,6 +974,31 @@ export class StateDatabase {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_cost_approvals_status ON cost_approvals(status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS project_merge_policies (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL CHECK(mode IN ('review_team','single_bot','pm','manual')) DEFAULT 'review_team',
+        auto_merge_on_pass INTEGER NOT NULL DEFAULT 0,
+        require_clean_checks INTEGER NOT NULL DEFAULT 1,
+        updated_by TEXT NOT NULL DEFAULT 'setup',
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS bot_self_reviews (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        persona_role TEXT NOT NULL,
+        category TEXT NOT NULL CHECK(category IN ('failure_mode','style','verification','tooling')),
+        lesson TEXT NOT NULL,
+        severity TEXT NOT NULL CHECK(severity IN ('low','medium','high')) DEFAULT 'medium',
+        status TEXT NOT NULL CHECK(status IN ('active','pruned')) DEFAULT 'active',
+        pruned_by TEXT,
+        prune_reason TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_self_reviews_agent_status ON bot_self_reviews(project_id, agent_id, status, updated_at DESC);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -2860,6 +2890,21 @@ export class StateDatabase {
     };
   }
 
+  public getProjectMergePolicy(projectId: string): ProjectMergePolicy | null {
+    const r = this.db
+      .query("SELECT * FROM project_merge_policies WHERE project_id = ?")
+      .get(projectId) as Record<string, unknown> | null;
+    if (!r) return null;
+    return {
+      projectId: String(r.project_id),
+      mode: String(r.mode) as MergeAuthorityMode,
+      autoMergeOnPass: Number(r.auto_merge_on_pass) === 1,
+      requireCleanChecks: Number(r.require_clean_checks) === 1,
+      updatedBy: (String(r.updated_by) as ProjectMergePolicy["updatedBy"]) || "operator",
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
   public upsertDecisionConflict(c: DecisionConflictRecord): void {
     this.assertWritable();
     this.db
@@ -3018,6 +3063,109 @@ export class StateDatabase {
       targetModel: r.target_model ? String(r.target_model) : null,
       status: String(r.status) as CostApprovalStatus,
       resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertProjectMergePolicy(policy: ProjectMergePolicy): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO project_merge_policies (project_id, mode, auto_merge_on_pass, require_clean_checks, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           mode = excluded.mode,
+           auto_merge_on_pass = excluded.auto_merge_on_pass,
+           require_clean_checks = excluded.require_clean_checks,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        policy.projectId,
+        policy.mode,
+        policy.autoMergeOnPass ? 1 : 0,
+        policy.requireCleanChecks ? 1 : 0,
+        policy.updatedBy,
+        policy.updatedAt,
+      );
+  }
+
+  public upsertBotSelfReview(rec: BotSelfReviewRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO bot_self_reviews (id, project_id, agent_id, persona_role, category, lesson, severity, status, pruned_by, prune_reason, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           severity = excluded.severity,
+           status = excluded.status,
+           pruned_by = excluded.pruned_by,
+           prune_reason = excluded.prune_reason,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        rec.id,
+        rec.projectId,
+        rec.agentId,
+        rec.personaRole,
+        rec.category,
+        rec.lesson,
+        rec.severity,
+        rec.status,
+        rec.prunedBy,
+        rec.pruneReason,
+        rec.createdAt,
+        rec.updatedAt,
+      );
+  }
+
+  public getBotSelfReview(id: string): BotSelfReviewRecord | null {
+    const r = this.db.query("SELECT * FROM bot_self_reviews WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapBotSelfReview(r) : null;
+  }
+
+  public listBotSelfReviews(opts: {
+    projectId?: string;
+    agentId?: string;
+    status?: "active" | "pruned";
+    limit?: number;
+  }): BotSelfReviewRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (opts.agentId) {
+      clauses.push("agent_id = ?");
+      params.push(opts.agentId);
+    }
+    if (opts.status) {
+      clauses.push("status = ?");
+      params.push(opts.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(200, Math.trunc(opts.limit ?? 50)));
+    params.push(limit);
+    const rows = this.db
+      .query(`SELECT * FROM bot_self_reviews ${where} ORDER BY updated_at DESC, rowid DESC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapBotSelfReview(r));
+  }
+
+  private mapBotSelfReview(r: Record<string, unknown>): BotSelfReviewRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      agentId: String(r.agent_id),
+      personaRole: String(r.persona_role),
+      category: String(r.category) as SelfReviewCategory,
+      lesson: String(r.lesson),
+      severity: String(r.severity) as SelfReviewSeverity,
+      status: String(r.status) as "active" | "pruned",
+      prunedBy: r.pruned_by ? String(r.pruned_by) : null,
+      pruneReason: r.prune_reason ? String(r.prune_reason) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };

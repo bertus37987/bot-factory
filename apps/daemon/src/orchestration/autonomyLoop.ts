@@ -65,6 +65,8 @@ export interface AutonomyLoopCallbacks {
     verifiedTaskIds: string[];
     blockedReasons: string[];
   }) => Promise<void>;
+  tryAutonomousMerge?: (projectId: string, taskId: string, report: VerificationReportRecord) => void;
+  onVerificationFailureReflection?: (projectId: string, task: TaskRecord, report: VerificationReportRecord) => void;
 }
 
 const MAX_SPEC_RETRY_CHARS = 12_000;
@@ -338,6 +340,13 @@ export class AutonomyLoop {
 
     if (report.verdict === "pass") {
       this.releaseAuthorAgentIfIdleable(projectId, taskId, task?.assignedAgentId ?? null, `Verified: ${task?.title.slice(0, 60) ?? taskId}`);
+      if (this.callbacks.tryAutonomousMerge) {
+        try {
+          this.callbacks.tryAutonomousMerge(projectId, taskId, report);
+        } catch {
+          // Autonomous merge failure is already surfaced via inbox notice; keep verified status intact
+        }
+      }
       if (goal) {
         this.dispatchUnblockedTasks(projectId, goal.goalId);
         this.checkGoalCompletion(projectId, goal);
@@ -346,6 +355,13 @@ export class AutonomyLoop {
     }
 
     if (report.verdict === "fail" && task && task.status !== "merged") {
+      if (this.callbacks.onVerificationFailureReflection) {
+        try {
+          this.callbacks.onVerificationFailureReflection(projectId, task, report);
+        } catch {
+          // Self-review recording must never block retry flow
+        }
+      }
       const maxRetries = this.callbacks.getConfig().guardrails.maxTaskAutoRetries;
       const nextRetry = (task.autoRetryCount ?? 0) + 1;
       const findingsText = formatVerifierRetryFeedback(report, (t) => this.scrubber.scrub(t));

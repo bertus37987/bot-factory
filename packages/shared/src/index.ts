@@ -205,6 +205,39 @@ export type VerificationVerdict = z.infer<typeof VerificationVerdictSchema>;
 export const SelfModKindSchema = z.enum(["plugin", "config_patch"]);
 export type SelfModKind = z.infer<typeof SelfModKindSchema>;
 
+export const MergeAuthorityModeSchema = z.enum(["review_team", "single_bot", "pm", "manual"]);
+export type MergeAuthorityMode = z.infer<typeof MergeAuthorityModeSchema>;
+
+export interface ProjectMergePolicy {
+  projectId: string;
+  mode: MergeAuthorityMode;
+  autoMergeOnPass: boolean;
+  requireCleanChecks: boolean;
+  updatedBy: "setup" | "main_agent" | "operator";
+  updatedAt: number;
+}
+
+export const SelfReviewCategorySchema = z.enum(["failure_mode", "style", "verification", "tooling"]);
+export type SelfReviewCategory = z.infer<typeof SelfReviewCategorySchema>;
+
+export const SelfReviewSeveritySchema = z.enum(["low", "medium", "high"]);
+export type SelfReviewSeverity = z.infer<typeof SelfReviewSeveritySchema>;
+
+export interface BotSelfReviewRecord {
+  id: string;
+  projectId: string;
+  agentId: string;
+  personaRole: string;
+  category: SelfReviewCategory;
+  lesson: string;
+  severity: SelfReviewSeverity;
+  status: "active" | "pruned";
+  prunedBy: string | null;
+  pruneReason: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export const SelfModStatusSchema = z.enum(["staged", "verifying", "verified", "rejected", "promoted", "rolled_back"]);
 export type SelfModStatus = z.infer<typeof SelfModStatusSchema>;
 
@@ -946,6 +979,31 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     approvalId: z.string().min(1),
     decision: z.enum(["approve", "deny"]),
     note: z.string().max(1000).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("project.set_merge_authority"),
+    projectId: z.string().min(1),
+    mode: MergeAuthorityModeSchema,
+    autoMergeOnPass: z.boolean().default(true),
+    requireCleanChecks: z.boolean().default(true),
+    updatedBy: z.enum(["setup", "main_agent", "operator"]).default("operator"),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("bot.self_review.record"),
+    projectId: z.string().min(1),
+    agentId: z.string().min(1),
+    category: SelfReviewCategorySchema.default("failure_mode"),
+    lesson: z.string().min(4).max(600),
+    severity: SelfReviewSeveritySchema.default("medium"),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("bot.self_review.prune"),
+    reviewId: z.string().min(1),
+    prunedBy: z.string().min(1).max(80).default("manager"),
+    reason: z.string().min(1).max(300).default("Pruned by manager as obsolete or noisy"),
   }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;
