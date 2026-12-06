@@ -9,7 +9,16 @@ import type {
 } from "@bot-factory/shared";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
-export type BrowserTabKind = "doc" | "image" | "model_3d" | "code" | "diff" | "web";
+export type BrowserTabKind =
+  | "doc"
+  | "image"
+  | "model_3d"
+  | "code"
+  | "diff"
+  | "web"
+  | "variants"
+  | "surveillance"
+  | "terminal";
 
 export type BrowserDockMode = "right" | "bottom" | "float" | "fullscreen";
 
@@ -176,6 +185,9 @@ export function formatBytes(bytes: number): string {
 export function breadcrumbSegments(tab: BrowserTab): string[] {
   if (tab.kind === "web") return [tab.target];
   if (tab.kind === "diff") return [tab.target || "diff://HEAD"];
+  if (tab.kind === "variants") return ["variants", "/__bf-variant/1..4"];
+  if (tab.kind === "surveillance") return ["surveillance", "low-fps-grid"];
+  if (tab.kind === "terminal") return ["terminal", "scoped-repo"];
   if (tab.kind === "code") return ["repo", ...tab.target.split("/").filter(Boolean)];
   return tab.target.split("/").filter(Boolean);
 }
