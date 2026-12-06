@@ -15,6 +15,7 @@ import {
 import type { SecretScrubber } from "../config";
 import type { CommandCore } from "../core/commandCore";
 import type { StateDatabase } from "../db/database";
+import { defangFenceMarkers, RETRY_FEEDBACK_SECTION_HEADING } from "../phase3/verifier";
 
 export interface GoalContext {
   goalId: string;
@@ -67,7 +68,7 @@ export interface AutonomyLoopCallbacks {
 }
 
 const MAX_SPEC_RETRY_CHARS = 12_000;
-const RETRY_SECTION_HEADING = "## Verifier Retry Feedback (Attempt ";
+const RETRY_SECTION_HEADING = RETRY_FEEDBACK_SECTION_HEADING;
 
 export function appendRetryFeedback(
   specMd: string,
@@ -75,7 +76,9 @@ export function appendRetryFeedback(
   findingsText: string,
   maxChars = MAX_SPEC_RETRY_CHARS,
 ): string {
-  const cleanFindings = findingsText.trim() || "Independent verifier flagged failures; check handoff and worktree diff.";
+  const cleanFindings = defangFenceMarkers(
+    findingsText.trim() || "Independent verifier flagged failures; check handoff and worktree diff.",
+  );
   const newBlock = `${RETRY_SECTION_HEADING}${attempt})\n${cleanFindings}`;
 
   const markerInline = `\n\n${RETRY_SECTION_HEADING}`;
