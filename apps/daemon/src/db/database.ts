@@ -204,6 +204,29 @@ export class StateDatabase {
     }
   }
 
+  private areAllCanonicalTablesHealthy(candidate: Database): boolean {
+    try {
+      const tables = candidate
+        .query(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%\\_fts%' ESCAPE '\\'",
+        )
+        .all() as Array<{ name: string }>;
+      if (tables.length === 0) return false;
+      for (const { name } of tables) {
+        const quoted = `"${name.replace(/"/g, '""')}"`;
+        const rows = candidate
+          .query(`PRAGMA integrity_check(${quoted})`)
+          .all() as Array<{ integrity_check?: unknown }>;
+        if (rows.length !== 1 || String(rows[0]?.integrity_check ?? "").toLowerCase() !== "ok") {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private tryOpenAndVerify(
     targetPath: string,
   ): { ok: true; db: Database } | { ok: false; reason: string; isCorruption: boolean } {
@@ -215,12 +238,25 @@ export class StateDatabase {
       candidate.exec("PRAGMA foreign_keys = ON;");
       candidate.exec("PRAGMA busy_timeout = 5000;");
 
-      const rows = candidate.query("PRAGMA integrity_check(10)").all() as Array<{ integrity_check?: unknown }>;
-      const details = rows.map((r) => String(r.integrity_check ?? "")).filter(Boolean);
+      let details: string[] = [];
+      let checkFailedReason: string | null = null;
+      try {
+        const rows = candidate.query("PRAGMA integrity_check(10)").all() as Array<{ integrity_check?: unknown }>;
+        details = rows.map((r) => String(r.integrity_check ?? "")).filter(Boolean);
+      } catch (checkErr) {
+        checkFailedReason = checkErr instanceof Error ? checkErr.message : String(checkErr);
+      }
+
       const healthy =
-        (details.length === 1 && details[0]?.toLowerCase() === "ok") || isFtsOnlyIntegrityError(details);
+        checkFailedReason === null &&
+        ((details.length === 1 && details[0]?.toLowerCase() === "ok") || isFtsOnlyIntegrityError(details));
       if (!healthy) {
-        const reason = details.join("; ") || "integrity_check_failed";
+        // Distinguish FTS5 derived-index shadow-page corruption (recoverable by
+        // checkAndRecoverFtsOnBoot without data loss) from canonical table corruption.
+        if (this.areAllCanonicalTablesHealthy(candidate)) {
+          return { ok: true, db: candidate };
+        }
+        const reason = checkFailedReason ?? (details.join("; ") || "integrity_check_failed");
         candidate.close(false);
         return { ok: false, reason, isCorruption: true };
       }
