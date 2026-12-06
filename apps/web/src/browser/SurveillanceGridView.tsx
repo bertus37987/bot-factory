@@ -87,7 +87,7 @@ export function SurveillanceGridView({ projectId }: SurveillanceGridViewProps): 
 
   return (
     <div className="p12-view-root" data-testid="surveillance-grid-view">
-      <div className="p12-toolbar">
+      <div className="p12-toolbar" role="toolbar" aria-label="Surveillance controls">
         <div className="p12-tool-group">
           <Activity size={13} strokeWidth={1.7} />
           <strong>Low-FPS Surveillance Grid</strong>
@@ -96,12 +96,11 @@ export function SurveillanceGridView({ projectId }: SurveillanceGridViewProps): 
         <div className="p12-tool-group">
           <input
             type="text"
-            className="p12-inline-input"
+            className="p12-inline-input is-narrow"
             value={newLabel}
             onChange={(e) => setNewLabel(e.target.value)}
             placeholder="Tile label"
             aria-label="Surveillance tile label"
-            style={{ width: 120 }}
           />
           <input
             type="text"
@@ -128,9 +127,13 @@ export function SurveillanceGridView({ projectId }: SurveillanceGridViewProps): 
         </div>
       </div>
 
-      {errorMsg && <div className="choice-card-error" style={{ padding: "0 12px" }}>{errorMsg}</div>}
+      {errorMsg && (
+        <div className="choice-card-error" role="alert">
+          {errorMsg}
+        </div>
+      )}
 
-      <div className={`p12-surv-grid ${focusedId ? "focused" : ""}`}>
+      <div className={`p12-surv-grid ${focusedId ? "focused" : ""}`.trim()} aria-busy={busy}>
         {visible.length === 0 ? (
           <div className="p12-empty-state">
             <Eye size={20} strokeWidth={1.5} />
@@ -140,50 +143,79 @@ export function SurveillanceGridView({ projectId }: SurveillanceGridViewProps): 
           visible.map((s) => (
             <div key={s.id} className="p12-surv-tile" data-surv-id={s.id}>
               <div className="p12-tile-head">
-                <div>
-                  <strong>{s.label}</strong>
-                  <div className="p12-tile-sub">
-                    {s.url} · {s.fps} FPS · frame #{s.frameSeq}
+                <div className="p12-tile-identity">
+                  <span className={`p12-status-dot is-${s.status}`} aria-hidden="true" />
+                  <div>
+                    <strong>{s.label}</strong>
+                    <div className="p12-tile-sub">
+                      <span>{s.url}</span>
+                      <span>{s.fps} FPS</span>
+                      <span>frame {s.frameSeq}</span>
+                    </div>
                   </div>
                 </div>
                 <div className="p12-tile-actions">
-                  <button type="button" className="btn xs ghost" onClick={() => void handleProbe(s.id)} title="Refresh frame">
+                  <span className={`p12-status-chip is-${s.status}`} role="status">
+                    {s.status}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn xs ghost"
+                    aria-label={`Refresh frame for ${s.label}`}
+                    onClick={() => void handleProbe(s.id)}
+                  >
                     <RefreshCw size={11} strokeWidth={1.6} />
                   </button>
                   <button
                     type="button"
                     className={`btn xs ${showDevToolsId === s.id ? "primary" : "ghost"}`}
+                    aria-pressed={showDevToolsId === s.id}
+                    aria-label={`Toggle DevTools logs for ${s.label}`}
                     onClick={() => setShowDevToolsId(showDevToolsId === s.id ? null : s.id)}
-                    title="Toggle DevTools console & network logs"
                   >
                     <Terminal size={11} strokeWidth={1.6} />
                   </button>
-                  <button type="button" className="btn xs ghost" onClick={() => void handleFocus(s.id)} title="Focus tile">
+                  <button
+                    type="button"
+                    className="btn xs ghost"
+                    aria-pressed={focusedId === s.id}
+                    aria-label={`Focus tile ${s.label}`}
+                    onClick={() => void handleFocus(s.id)}
+                  >
                     <Maximize2 size={11} strokeWidth={1.6} />
                   </button>
-                  <button type="button" className="btn xs ghost" onClick={() => void handleRemove(s.id)} title="Close tile">
+                  <button
+                    type="button"
+                    className="btn xs ghost"
+                    aria-label={`Close tile ${s.label}`}
+                    onClick={() => void handleRemove(s.id)}
+                  >
                     <Trash2 size={11} strokeWidth={1.6} />
                   </button>
                 </div>
               </div>
-              <img src={s.lastFrameSvgDataUrl} alt={s.label} className="p12-surv-frame-img" />
+              <img src={s.lastFrameSvgDataUrl} alt={`${s.label} frame ${s.frameSeq}`} className="p12-surv-frame-img" />
               {showDevToolsId === s.id && (
                 <div className="p12-devtools-panel">
                   <div className="p12-devtools-col">
                     <strong>Console ({s.consoleLogs.length})</strong>
-                    {s.consoleLogs.slice(-5).map((c, idx) => (
-                      <div key={`${c.ts}-${idx}`} className="mono-tag">
-                        [{c.level}] {c.text}
-                      </div>
-                    ))}
+                    <ul className="p12-log" role="log" aria-live="off" aria-label={`${s.label} console logs`}>
+                      {s.consoleLogs.slice(-5).map((c, idx) => (
+                        <li key={`${c.ts}-${idx}`} className="mono-tag">
+                          [{c.level}] {c.text}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                   <div className="p12-devtools-col">
                     <strong>Network ({s.networkLogs.length})</strong>
-                    {s.networkLogs.slice(-5).map((n, idx) => (
-                      <div key={`${n.ts}-${idx}`} className="mono-tag">
-                        {n.method} {n.status} ({n.durationMs}ms)
-                      </div>
-                    ))}
+                    <ul className="p12-log" role="log" aria-live="off" aria-label={`${s.label} network logs`}>
+                      {s.networkLogs.slice(-5).map((n, idx) => (
+                        <li key={`${n.ts}-${idx}`} className="mono-tag">
+                          {n.method} {n.status} ({n.durationMs}ms)
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 </div>
               )}

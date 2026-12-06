@@ -9,8 +9,9 @@ import {
   MousePointer,
   PenTool,
   Pin,
+  Plus,
 } from "lucide-react";
-import { useState, type JSX, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, type JSX, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { validateLoopbackWebUrl } from "./types";
 
 export type FeedbackToolKind = "select" | "region" | "lasso" | "freehand" | "capture";
@@ -38,42 +39,37 @@ export interface VariantPickerViewProps {
 const BUILTIN_VARIANTS: ReadonlyArray<{
   index: number;
   title: string;
-  subtitle: string;
+  route: string;
   accent: string;
-  surface: string;
-  radius: string;
+  density: string;
 }> = [
   {
     index: 1,
-    title: "Variant 1 — Obsidian Glass",
-    subtitle: "/__bf-variant/1 · 20px cards · orange accent",
-    accent: "#f97316",
-    surface: "rgba(18, 22, 32, 0.84)",
-    radius: "16px",
+    title: "Variant 1 - Ember Cards",
+    route: "/__bf-variant/1",
+    accent: "var(--accent-orange)",
+    density: "Loose cards, ember accent",
   },
   {
     index: 2,
-    title: "Variant 2 — Tactical Cyan",
-    subtitle: "/__bf-variant/2 · 8px sharp · cyan telemetry",
-    accent: "#38bdf8",
-    surface: "rgba(12, 18, 28, 0.92)",
-    radius: "8px",
+    title: "Variant 2 - Sharp Cyan",
+    route: "/__bf-variant/2",
+    accent: "var(--status-active-ink)",
+    density: "Shouldered edges, cyan telemetry",
   },
   {
     index: 3,
-    title: "Variant 3 — Nebula Violet",
-    subtitle: "/__bf-variant/3 · pill controls · soft glow",
-    accent: "#a78bfa",
-    surface: "rgba(22, 17, 36, 0.86)",
-    radius: "20px",
+    title: "Variant 3 - Patina Teal",
+    route: "/__bf-variant/3",
+    accent: "var(--bubble-research-accent)",
+    density: "Pill controls, patina teal",
   },
   {
     index: 4,
-    title: "Variant 4 — Emerald Studio",
-    subtitle: "/__bf-variant/4 · dense grid · green status",
-    accent: "#34d399",
-    surface: "rgba(12, 24, 22, 0.88)",
-    radius: "12px",
+    title: "Variant 4 - Dense Emerald",
+    route: "/__bf-variant/4",
+    accent: "var(--status-success-ink)",
+    density: "Dense grid, emerald status",
   },
 ];
 
@@ -111,7 +107,10 @@ export function VariantPickerView({
     const rect = ev.currentTarget.getBoundingClientRect();
     const x = Math.round(((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100);
     const y = Math.round(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100);
-    const text = pinDraft.trim() || `${activeTool} pin at (${x}%, ${y}%)`;
+    addPin(variantIndex, x, y, pinDraft.trim() || `${activeTool} pin at (${x}%, ${y}%)`);
+  };
+
+  const addPin = (variantIndex: number, x: number, y: number, comment: string) => {
     setPins((prev) => [
       ...prev,
       {
@@ -120,7 +119,7 @@ export function VariantPickerView({
         tool: activeTool,
         x,
         y,
-        comment: text,
+        comment,
       },
     ]);
     setPinDraft("");
@@ -171,6 +170,17 @@ export function VariantPickerView({
     return <Camera size={12} strokeWidth={1.7} />;
   };
 
+  const handleToolbarKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-feedback-tool]"));
+    if (buttons.length === 0) return;
+    e.preventDefault();
+    const current = buttons.findIndex((b) => b === document.activeElement);
+    const step = e.key === "ArrowRight" ? 1 : -1;
+    const next = (current === -1 ? 0 : current + step + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+  };
+
   const visibleVariants =
     focusedVariant !== null ? BUILTIN_VARIANTS.filter((v) => v.index === focusedVariant) : BUILTIN_VARIANTS;
 
@@ -178,7 +188,7 @@ export function VariantPickerView({
     <div className="p12-view-root" data-testid="variant-picker-view">
       {/* Unified Visual Feedback Toolbar */}
       <div className="p12-toolbar" role="toolbar" aria-label="Visual feedback tools">
-        <div className="p12-tool-group">
+        <div className="p12-tool-group" onKeyDown={handleToolbarKeyDown}>
           {FEEDBACK_TOOLS.map((t) => (
             <button
               key={t.id}
@@ -243,53 +253,44 @@ export function VariantPickerView({
               data-variant-index={v.index}
             >
               <div className="p12-tile-head">
-                <div>
-                  <strong>{v.title}</strong>
-                  <div className="p12-tile-sub">{liveHref ?? v.subtitle}</div>
+                <div className="p12-tile-identity">
+                  <span className="p12-tile-accent" style={{ background: v.accent }} aria-hidden="true" />
+                  <div>
+                    <strong>{v.title}</strong>
+                    <div className="p12-tile-sub">{v.route}</div>
+                  </div>
                 </div>
                 <div className="p12-tile-actions">
                   <button
                     type="button"
                     className={`btn xs ${isWinner ? "primary" : ""}`}
+                    aria-pressed={isWinner}
                     onClick={() => setWinningVariant(v.index)}
                   >
-                    <Check size={11} strokeWidth={2} />
+                    <Check size={11} strokeWidth={2} aria-hidden="true" />
                     <span>{isWinner ? "Primary" : "Pick"}</span>
                   </button>
                   <button
                     type="button"
                     className="btn xs ghost"
+                    aria-label={`Drop a pin at the centre of ${v.title}`}
+                    onClick={() => addPin(v.index, 50, 50, pinDraft.trim() || `${activeTool} pin at centre`)}
+                  >
+                    <Pin size={11} strokeWidth={1.6} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn xs ghost"
+                    aria-pressed={focusedVariant === v.index}
+                    aria-label={focusedVariant === v.index ? `Show all variants instead of ${v.title}` : `Focus ${v.title}`}
                     onClick={() => setFocusedVariant(focusedVariant === v.index ? null : v.index)}
-                    title="Focus tile"
                   >
                     <Maximize2 size={11} strokeWidth={1.6} />
                   </button>
                 </div>
               </div>
 
-              <div
-                className="p12-variant-stage"
-                role="application"
-                aria-label={`Variant ${v.index} annotation canvas`}
-                onClick={(ev) => handleTileAnnotate(v.index, ev)}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter" || ev.key === " ") {
-                    ev.preventDefault();
-                    setPins((prev) => [
-                      ...prev,
-                      {
-                        id: `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                        variantIndex: v.index,
-                        tool: activeTool,
-                        x: 50,
-                        y: 50,
-                        comment: pinDraft.trim() || `${activeTool} pin (keyboard)`,
-                      },
-                    ]);
-                    setPinDraft("");
-                  }
-                }}
-              >
+              <div className="p12-variant-stage" onClick={(ev) => handleTileAnnotate(v.index, ev)}>
                 {liveHref ? (
                   <iframe
                     src={liveHref}
@@ -298,23 +299,23 @@ export function VariantPickerView({
                     className="p12-variant-iframe"
                   />
                 ) : (
-                  <div
-                    className="p12-variant-mockup"
-                    style={{ background: v.surface, borderRadius: v.radius, borderColor: `${v.accent}55` }}
-                  >
-                    <div className="p12-mock-nav">
-                      <span className="p12-mock-dot" style={{ background: v.accent }} />
-                      <span>V{v.index} Workspace</span>
-                      <span className="mono-tag">/__bf-variant/{v.index}</span>
+                  <div className="p12-variant-route-card">
+                    <div className="p12-route-line">
+                      <span className="p12-route-method">GET</span>
+                      <code className="p12-route-path">{v.route}</code>
                     </div>
-                    <div className="p12-mock-cards">
-                      <div className="p12-mock-card" style={{ borderRadius: v.radius }}>
-                        Metric KPI
+                    <dl className="p12-route-meta">
+                      <div>
+                        <dt>Accent</dt>
+                        <dd>{v.density}</dd>
                       </div>
-                      <div className="p12-mock-card" style={{ borderRadius: v.radius }}>
-                        Action Panel
+                      <div>
+                        <dt>Preview</dt>
+                        <dd>
+                          Set a loopback base URL to render <code>{v.route}</code> live.
+                        </dd>
                       </div>
-                    </div>
+                    </dl>
                   </div>
                 )}
 
@@ -338,11 +339,12 @@ export function VariantPickerView({
                     <button
                       key={aspect}
                       type="button"
-                      className={`p12-mix-chip ${active ? "active" : ""}`}
+                      className={`p12-mix-chip ${active ? "active" : ""}`.trim()}
+                      aria-pressed={active}
                       onClick={() => toggleMix(v.index, aspect)}
                     >
-                      {active ? "✓ " : "+ "}
-                      {aspect}
+                      {active ? <Check size={10} strokeWidth={2.2} aria-hidden="true" /> : <Plus size={10} strokeWidth={2.2} aria-hidden="true" />}
+                      <span>{aspect}</span>
                     </button>
                   );
                 })}
@@ -382,7 +384,11 @@ export function VariantPickerView({
             <span>{locking ? "Locking..." : "Mix & Lock"}</span>
           </button>
         </div>
-        {errorMsg && <div className="choice-card-error">{errorMsg}</div>}
+        {errorMsg && (
+          <div className="choice-card-error" role="alert">
+            {errorMsg}
+          </div>
+        )}
       </div>
     </div>
   );

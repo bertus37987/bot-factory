@@ -26,7 +26,7 @@ export {
 } from "./celestialMeta";
 
 /* --------------------------------------------------------------------------
- * Bot-Factory Studio (v2.5) — 3D-Shaded Celestial Cybernetic Bot Avatars
+ * Bot-Factory Studio (v2.6) - 3D-Shaded Celestial Cybernetic Bot Avatars
  *
  * Authentic real celestial bodies (The Sun, Jupiter, Mars, Earth, Saturn,
  * Meteorite, The Moon) fused with role-adaptable cybernetic wearables
@@ -63,24 +63,24 @@ function CelestialSurfaceLayer({
         <polygon
           points="50,15 73,22 84,42 79,68 62,83 36,82 20,65 17,40 29,21"
           fill={`url(#${sphereGradId})`}
-          stroke="rgba(148, 163, 184, 0.42)"
+          stroke="rgba(168, 162, 154, 0.44)"
           strokeWidth="1.2"
           strokeLinejoin="round"
         />
         {/* Facet shadows & glowing molten plasma seams */}
         <polygon points="50,15 73,22 58,42 36,34" fill="rgba(255,255,255,0.09)" />
-        <polygon points="20,65 36,82 62,83 54,60 32,57" fill="rgba(2,6,23,0.34)" />
+        <polygon points="20,65 36,82 62,83 54,60 32,57" fill="rgba(12,10,8,0.36)" />
         <path
           className="celestial-plasma-seam"
           d="M 30 24 L 40 38 L 33 56 M 71 27 L 60 44 L 74 63 M 43 68 L 57 74"
-          stroke="#fb7185"
+          stroke="#E0453A"
           strokeWidth="1.4"
           strokeLinecap="round"
           fill="none"
           opacity="0.72"
         />
-        <circle cx="31" cy="64" r="3.4" fill="rgba(15,23,42,0.52)" />
-        <circle cx="67" cy="65" r="2.6" fill="rgba(15,23,42,0.48)" />
+        <circle cx="31" cy="64" r="3.4" fill="rgba(23,19,16,0.52)" />
+        <circle cx="67" cy="65" r="2.6" fill="rgba(23,19,16,0.48)" />
       </g>
     );
   }
@@ -118,7 +118,7 @@ function CelestialSurfaceLayer({
 
         {body === "mars" && (
           <>
-            <ellipse cx="50" cy="19" rx="13" ry="4.2" fill="rgba(241,245,249,0.58)" />
+            <ellipse cx="50" cy="19" rx="13" ry="4.2" fill="rgba(255,250,242,0.58)" />
             <path
               d="M 24 58 Q 44 54 68 62"
               stroke="rgba(76,20,10,0.62)"
@@ -147,7 +147,7 @@ function CelestialSurfaceLayer({
             />
             <path d="M 38 66 C 45 63, 55 66, 56 74 C 50 79, 39 77, 36 71 Z" fill="#1f8c60" opacity="0.82" />
             {/* Polar ice & wispy cloud bands */}
-            <ellipse cx="50" cy="19" rx="14" ry="3.8" fill="rgba(240,249,255,0.65)" />
+            <ellipse cx="50" cy="19" rx="14" ry="3.8" fill="rgba(255,252,246,0.62)" />
             <path
               d="M 21 62 Q 45 57 74 64"
               stroke="rgba(255,255,255,0.44)"
@@ -176,19 +176,19 @@ function CelestialSurfaceLayer({
 
         {body === "moon" && (
           <>
-            <circle cx="34" cy="34" r="6.2" fill="rgba(51,65,85,0.34)" />
-            <circle cx="34.8" cy="34.8" r="4.8" fill="rgba(148,163,184,0.22)" />
-            <circle cx="65" cy="64" r="7.4" fill="rgba(51,65,85,0.36)" />
-            <circle cx="32" cy="65" r="4.3" fill="rgba(51,65,85,0.32)" />
-            <circle cx="67" cy="32" r="3.8" fill="rgba(51,65,85,0.28)" />
-            <circle cx="51" cy="73" r="3.1" fill="rgba(51,65,85,0.3)" />
+            <circle cx="34" cy="34" r="6.2" fill="rgba(58,52,46,0.34)" />
+            <circle cx="34.8" cy="34.8" r="4.8" fill="rgba(168,162,154,0.22)" />
+            <circle cx="65" cy="64" r="7.4" fill="rgba(58,52,46,0.36)" />
+            <circle cx="32" cy="65" r="4.3" fill="rgba(58,52,46,0.32)" />
+            <circle cx="67" cy="32" r="3.8" fill="rgba(58,52,46,0.28)" />
+            <circle cx="51" cy="73" r="3.1" fill="rgba(58,52,46,0.3)" />
           </>
         )}
 
         {/* Terminator crescent shadow for realistic 3D depth */}
         <path
           d="M 67 20 A 33 33 0 0 1 28 77 A 36 36 0 0 0 67 20 Z"
-          fill="rgba(2, 6, 23, 0.34)"
+          fill="rgba(12, 10, 8, 0.36)"
         />
       </g>
 
@@ -219,7 +219,7 @@ function CelestialBackAccessories({
         {/* Solar corona halo */}
         <circle cx="50" cy="50" r="38" fill="none" stroke="rgba(251, 191, 36, 0.34)" strokeWidth="2.6" strokeDasharray="7 4" />
         {/* Dual cybernetic solar panel wings */}
-        <g stroke="#fde68a" strokeWidth="1.1" fill="#1e293b">
+        <g stroke="#fde68a" strokeWidth="1.1" fill="#26231F">
           <rect x="4" y="42" width="12" height="16" rx="2.2" />
           <line x1="10" y1="42" x2="10" y2="58" stroke="rgba(251,191,36,0.55)" strokeWidth="0.9" />
           <line x1="4" y1="50" x2="16" y2="50" stroke="rgba(251,191,36,0.55)" strokeWidth="0.9" />
@@ -250,8 +250,8 @@ function CelestialBackAccessories({
     return (
       <g className="celestial-accessory-layer" data-accessory={archetype.accessory}>
         {/* Mars tactical comms antenna + beacon */}
-        <line x1="74" y1="27" x2="86" y2="14" stroke="#94a3b8" strokeWidth="2.2" strokeLinecap="round" />
-        <circle className="celestial-antenna-pulse" cx="87" cy="13" r="3.4" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1" />
+        <line x1="74" y1="27" x2="86" y2="14" stroke="#A8A29A" strokeWidth="2.2" strokeLinecap="round" />
+        <circle className="celestial-antenna-pulse" cx="87" cy="13" r="3.4" fill="#22D3EE" stroke="#E4FAFD" strokeWidth="1" />
       </g>
     );
   }
@@ -260,10 +260,10 @@ function CelestialBackAccessories({
     return (
       <g className="celestial-accessory-layer celestial-probe-motion" data-accessory={archetype.accessory}>
         {/* Twin compact lunar micro-thruster pods */}
-        <rect x="8" y="45" width="7" height="11" rx="3" fill="#334155" stroke="#94a3b8" strokeWidth="1" />
-        <rect x="85" y="45" width="7" height="11" rx="3" fill="#334155" stroke="#94a3b8" strokeWidth="1" />
-        <circle className="celestial-antenna-pulse" cx="11.5" cy="59" r="2" fill="#38bdf8" opacity="0.85" />
-        <circle className="celestial-antenna-pulse" cx="88.5" cy="59" r="2" fill="#38bdf8" opacity="0.85" />
+        <rect x="8" y="45" width="7" height="11" rx="3" fill="#322E2A" stroke="#A8A29A" strokeWidth="1" />
+        <rect x="85" y="45" width="7" height="11" rx="3" fill="#322E2A" stroke="#A8A29A" strokeWidth="1" />
+        <circle className="celestial-antenna-pulse" cx="11.5" cy="59" r="2" fill="#22D3EE" opacity="0.85" />
+        <circle className="celestial-antenna-pulse" cx="88.5" cy="59" r="2" fill="#22D3EE" opacity="0.85" />
       </g>
     );
   }
@@ -292,11 +292,11 @@ function CelestialFrontAccessories({
         <path
           d="M 14 57 A 40 11 -16 0 0 86 43"
           fill="none"
-          stroke="rgba(129, 140, 248, 0.62)"
+          stroke="rgba(45, 212, 191, 0.55)"
           strokeWidth="1.5"
           strokeDasharray="6 4"
         />
-        <circle className="celestial-antenna-pulse" cx="84" cy="43" r="3" fill="#818cf8" stroke="#ede9fe" strokeWidth="0.9" />
+        <circle className="celestial-antenna-pulse" cx="84" cy="43" r="3" fill="#2DD4BF" stroke="#DFFBF4" strokeWidth="0.9" />
       </g>
     );
   }
@@ -317,9 +317,9 @@ function CelestialFrontAccessories({
           transform="rotate(-24 50 50)"
         />
         <g className="celestial-probe-motion" transform="translate(82, 31)">
-          <rect x="-3.2" y="-2.2" width="6.4" height="4.4" rx="1" fill="#0f172a" stroke="#67e8f9" strokeWidth="1" />
-          <line x1="-6.5" y1="0" x2="-3.2" y2="0" stroke="#38bdf8" strokeWidth="1.4" />
-          <line x1="3.2" y1="0" x2="6.5" y2="0" stroke="#38bdf8" strokeWidth="1.4" />
+          <rect x="-3.2" y="-2.2" width="6.4" height="4.4" rx="1" fill="#171513" stroke="#67E8F9" strokeWidth="1" />
+          <line x1="-6.5" y1="0" x2="-3.2" y2="0" stroke="#22D3EE" strokeWidth="1.4" />
+          <line x1="3.2" y1="0" x2="6.5" y2="0" stroke="#22D3EE" strokeWidth="1.4" />
         </g>
       </g>
     );
@@ -349,7 +349,7 @@ function CelestialFrontAccessories({
         <path
           d="M 22 76 Q 50 86 78 76"
           fill="none"
-          stroke="rgba(56, 189, 248, 0.65)"
+          stroke="rgba(34, 211, 238, 0.65)"
           strokeWidth="1.8"
           strokeDasharray="5 3"
           strokeLinecap="round"
@@ -362,12 +362,12 @@ function CelestialFrontAccessories({
     return (
       <g className="celestial-accessory-layer celestial-probe-motion" data-accessory={archetype.accessory}>
         {/* Meteorite orbiting diagnostic spark probes */}
-        <circle className="celestial-antenna-pulse" cx="14" cy="28" r="3" fill="#fb7185" stroke="#ffe4e6" strokeWidth="0.9" />
-        <circle className="celestial-antenna-pulse" cx="87" cy="68" r="2.6" fill="#fda4af" stroke="#fff1f2" strokeWidth="0.8" />
+        <circle className="celestial-antenna-pulse" cx="14" cy="28" r="3" fill="#E0453A" stroke="#FFE3DC" strokeWidth="0.9" />
+        <circle className="celestial-antenna-pulse" cx="87" cy="68" r="2.6" fill="#FF8C7A" stroke="#FFF4F0" strokeWidth="0.8" />
         <path
           d="M 15 31 Q 10 49 18 67"
           fill="none"
-          stroke="rgba(251, 113, 133, 0.45)"
+          stroke="rgba(224, 69, 58, 0.45)"
           strokeWidth="1.2"
           strokeDasharray="3 3"
         />
@@ -400,12 +400,12 @@ function CelestialVisorAndEyes({
   const isError = status === "error";
 
   const activeVisorStroke = isError
-    ? "#fb7185"
+    ? "#E0453A"
     : isWaiting
       ? "#fbbf24"
       : archetype.visorColor;
   const activeEyeFill = isError
-    ? "#fecdd3"
+    ? "#FFE3DC"
     : isWaiting
       ? "#fef08a"
       : archetype.eyeColor;
@@ -443,7 +443,7 @@ function CelestialVisorAndEyes({
             width="22"
             height="17.5"
             rx="7"
-            fill="rgba(7, 13, 24, 0.84)"
+            fill="rgba(18, 15, 13, 0.88)"
             stroke={activeVisorStroke}
             strokeWidth="1.9"
           />
@@ -453,7 +453,7 @@ function CelestialVisorAndEyes({
             width="22"
             height="17.5"
             rx="7"
-            fill="rgba(7, 13, 24, 0.84)"
+            fill="rgba(18, 15, 13, 0.88)"
             stroke={activeVisorStroke}
             strokeWidth="1.9"
           />
@@ -470,13 +470,13 @@ function CelestialVisorAndEyes({
             width="51"
             height="18"
             rx="9"
-            fill="rgba(9, 13, 24, 0.86)"
+            fill="rgba(18, 15, 13, 0.88)"
             stroke={activeVisorStroke}
             strokeWidth="1.9"
           />
           {/* Side mounting clasps */}
-          <rect x="20.5" y="45" width="4.5" height="8" rx="1.5" fill="#1e293b" stroke={activeVisorStroke} strokeWidth="1" />
-          <rect x="75" y="45" width="4.5" height="8" rx="1.5" fill="#1e293b" stroke={activeVisorStroke} strokeWidth="1" />
+          <rect x="20.5" y="45" width="4.5" height="8" rx="1.5" fill="#26231F" stroke={activeVisorStroke} strokeWidth="1" />
+          <rect x="75" y="45" width="4.5" height="8" rx="1.5" fill="#26231F" stroke={activeVisorStroke} strokeWidth="1" />
         </g>
       )}
 
@@ -515,7 +515,7 @@ function CelestialVisorAndEyes({
             <g key={side} className="celestial-eye-error">
               <path
                 d={`M ${cx - 3.4 * dir} ${cy - 2.9} L ${cx + 3.0 * dir} ${cy} L ${cx - 3.4 * dir} ${cy + 2.9}`}
-                stroke="#fb7185"
+                stroke="#E0453A"
                 strokeWidth="2.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -532,7 +532,7 @@ function CelestialVisorAndEyes({
           <g key={side} className="celestial-eye-group bear-eye-group" style={{ animationDelay: blinkDelay }}>
             <g className="celestial-eye-glance bear-eye-glance" style={{ animationDelay: glanceDelay }}>
               <ellipse cx={cx} cy={cy} rx={eyeRx} ry={eyeRy} fill={activeEyeFill} />
-              <circle cx={cx + 1.3} cy={cy - 1.3} r="1.45" fill="#ffffff" />
+              <circle cx={cx + 1.3} cy={cy - 1.3} r="1.45" fill="#FFFDF8" />
             </g>
           </g>
         );
@@ -542,7 +542,7 @@ function CelestialVisorAndEyes({
       {status === "done" && (
         <path
           d="M 70 42 L 71 44.3 L 73.3 45.3 L 71 46.3 L 70 48.6 L 69 46.3 L 66.7 45.3 L 69 44.3 Z"
-          fill="#ffffff"
+          fill="#FFFDF8"
           opacity="0.92"
         />
       )}

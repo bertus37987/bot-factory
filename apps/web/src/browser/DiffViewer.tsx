@@ -173,7 +173,7 @@ export function DiffViewer({ gitDiff, onRefreshDiff }: DiffViewerProps): JSX.Ele
 
         {gitDiff && gitDiff.files.length === 0 && (
           <div style={{ padding: 24, color: "var(--ink-muted)", fontSize: "var(--text-sm)", textAlign: "center" }}>
-            Working tree is clean — no changes against HEAD.
+            Working tree is clean. No changes against HEAD.
           </div>
         )}
 

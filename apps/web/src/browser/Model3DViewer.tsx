@@ -102,7 +102,7 @@ function readStageBackgroundHex(el: HTMLElement): string {
   } catch {
     // Fallback below.
   }
-  return "#f5f5f5";
+  return "#0c0c0d";
 }
 
 export function Model3DViewer({

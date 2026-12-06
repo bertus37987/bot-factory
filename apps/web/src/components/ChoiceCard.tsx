@@ -1,6 +1,6 @@
 import type { ChoiceCardOption, ChoiceCardRecord } from "@bot-factory/shared";
 import { Check, CheckCircle2, Layers, Lock, MessageSquare, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useEffect, useMemo, useState, type JSX, type KeyboardEvent } from "react";
 import {
   buildSandboxedWidgetSrcdoc,
   parseWidgetSnapshotMessage,
@@ -70,6 +70,7 @@ export function ChoiceCard({ card, theme = "dark", onRespond }: ChoiceCardProps)
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isAnswered = card.status === "answered";
+  const isMultiSelect = card.multiSelect === true;
 
   // Listen to sandboxed widget self-snapshots ONLY while the card is open
   useEffect(() => {
@@ -90,15 +91,35 @@ export function ChoiceCard({ card, theme = "dark", onRespond }: ChoiceCardProps)
     return () => window.removeEventListener("message", onMessage);
   }, [card.id, isAnswered]);
 
-  const toggleSelect = (optionId: string) => {
+  const applySelection = (optionId: string, allowToggle: boolean) => {
     if (isAnswered || submitting) return;
     setErrorMsg(null);
     setSelectedIds((prev) => {
-      if (card.multiSelect) {
-        return prev.includes(optionId) ? prev.filter((id) => id !== optionId) : [...prev, optionId];
+      if (isMultiSelect) {
+        if (prev.includes(optionId)) return allowToggle ? prev.filter((id) => id !== optionId) : prev;
+        return [...prev, optionId];
       }
-      return prev.includes(optionId) ? [] : [optionId];
+      if (allowToggle && prev.includes(optionId)) return [];
+      return [optionId];
     });
+  };
+
+  const toggleSelect = (optionId: string) => applySelection(optionId, true);
+
+  // Ordinal digit shortcuts: 1..9 selects the option at that position while focus is in the card.
+  const onCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (isAnswered || submitting) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!/^[1-9]$/.test(event.key)) return;
+    const target = event.target as HTMLElement | null;
+    const tagName = target?.tagName;
+    if (tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT" || target?.isContentEditable) {
+      return;
+    }
+    const option = card.options[Number(event.key) - 1];
+    if (!option) return;
+    event.preventDefault();
+    applySelection(option.id, false);
   };
 
   const handleSubmit = async () => {
@@ -131,6 +152,7 @@ export function ChoiceCard({ card, theme = "dark", onRespond }: ChoiceCardProps)
       data-choice-status={card.status}
       data-sprint-step={card.sprintStep ?? undefined}
       aria-label={`Decision choice card: ${card.title}`}
+      onKeyDown={onCardKeyDown}
     >
       <header className="choice-card-header">
         <div className="choice-card-title-row">
@@ -181,10 +203,12 @@ export function ChoiceCard({ card, theme = "dark", onRespond }: ChoiceCardProps)
             {card.options
               .filter((o) => card.response?.selectedOptionIds.includes(o.id))
               .map((opt) => (
-                <div key={opt.id} className="choice-frozen-option">
+                <div key={opt.id} className="choice-frozen-option" data-option-id={opt.id}>
                   <div className="choice-frozen-option-head">
-                    <span className="choice-opt-key">{opt.id}</span>
-                    <strong>{opt.label}</strong>
+                    <span className="choice-opt-key selected" aria-hidden="true">
+                      <Check size={11} strokeWidth={2.4} color="var(--bg-canvas)" />
+                    </span>
+                    <strong title={opt.id}>{opt.label}</strong>
                   </div>
                   {card.response?.frozenSnapshots[opt.id] && (
                     <div className="choice-frozen-snap-text">{card.response.frozenSnapshots[opt.id]}</div>
@@ -217,10 +241,15 @@ export function ChoiceCard({ card, theme = "dark", onRespond }: ChoiceCardProps)
         </div>
       ) : (
         <>
-          <div className="choice-options-grid">
-            {card.options.map((opt) => {
+          <div
+            className="choice-options-grid"
+            role={isMultiSelect ? "group" : "radiogroup"}
+            aria-label={isMultiSelect ? "Select one or more options" : "Select one option"}
+          >
+            {card.options.map((opt, index) => {
               const isSelected = selectedIds.includes(opt.id);
               const safeImg = opt.kind === "image" ? validateSafeImageDataUrl(opt.imageDataUrl) : null;
+              const ordinal = index + 1;
               return (
                 <div
                   key={opt.id}
@@ -232,10 +261,14 @@ export function ChoiceCard({ card, theme = "dark", onRespond }: ChoiceCardProps)
                     type="button"
                     className="choice-option-select-btn"
                     onClick={() => toggleSelect(opt.id)}
-                    aria-pressed={isSelected}
+                    data-option-id={opt.id}
+                    title={opt.id}
+                    role={isMultiSelect ? undefined : "radio"}
+                    aria-checked={isMultiSelect ? undefined : isSelected}
+                    aria-pressed={isMultiSelect ? isSelected : undefined}
                   >
-                    <span className={`choice-opt-key ${isSelected ? "selected" : ""}`}>
-                      {isSelected ? <Check size={11} strokeWidth={2.4} /> : opt.id}
+                    <span className={`choice-opt-key ${isSelected ? "selected" : ""}`} aria-hidden="true">
+                      {isSelected ? <Check size={11} strokeWidth={2.4} color="var(--bg-canvas)" /> : ordinal}
                     </span>
                     <span className="choice-opt-label-col">
                       <span className="choice-opt-label">{opt.label}</span>

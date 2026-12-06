@@ -107,13 +107,13 @@ const CodeLineRow = memo(function CodeLineRow({
 function formatCodeError(code: number, message: string): string {
   switch (code) {
     case 403:
-      return "Access denied (403) — this file lies outside the allowed workspace scope or is protected.";
+      return "Access denied (403). This file lies outside the allowed workspace scope or is protected.";
     case 413:
-      return "File too large (413) — preview exceeds the maximum readable file size.";
+      return "File too large (413). Preview exceeds the maximum readable file size.";
     case 415:
-      return "Binary file (415) — non-text files cannot be displayed in the code viewer.";
+      return "Binary file (415). Non-text files cannot be displayed in the code viewer.";
     case 404:
-      return "File not found (404) — this path does not exist in the selected workspace.";
+      return "File not found (404). This path does not exist in the selected workspace.";
     default:
       return `Unable to load file (${message || `HTTP ${code}`}).`;
   }

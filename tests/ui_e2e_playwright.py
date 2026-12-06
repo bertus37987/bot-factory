@@ -83,8 +83,8 @@ def main() -> int:
         html_el = page.locator("html")
         expect(html_el).to_have_attribute("data-theme", "vanta")
         vanta_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if vanta_bg != "rgb(11, 11, 16)":
-            raise AssertionError(f"Expected Dark Glass charcoal canvas rgb(11, 11, 16), got {vanta_bg}")
+        if vanta_bg != "rgb(12, 12, 13)":
+            raise AssertionError(f"Expected warm obsidian canvas rgb(12, 12, 13), got {vanta_bg}")
         vanta_bg_img = shell.evaluate("el => getComputedStyle(el).backgroundImage")
         if "radial-gradient" not in vanta_bg_img:
             raise AssertionError(f"Expected ambient radial-gradient on .app-shell-v3, got {vanta_bg_img}")
@@ -97,14 +97,14 @@ def main() -> int:
         theme_toggle_btn.click()
         expect(html_el).to_have_attribute("data-theme", "light")
         light_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if light_bg != "rgb(255, 255, 255)":
-            raise AssertionError(f"Expected Light Mode canvas rgb(255, 255, 255), got {light_bg}")
+        if light_bg != "rgb(248, 247, 245)":
+            raise AssertionError(f"Expected warm paper canvas rgb(248, 247, 245), got {light_bg}")
 
         theme_toggle_btn.click()
         expect(html_el).to_have_attribute("data-theme", "vanta")
         restored_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if restored_bg != "rgb(11, 11, 16)":
-            raise AssertionError(f"Expected restored Dark Glass charcoal canvas rgb(11, 11, 16), got {restored_bg}")
+        if restored_bg != "rgb(12, 12, 13)":
+            raise AssertionError(f"Expected restored warm obsidian canvas rgb(12, 12, 13), got {restored_bg}")
 
         # 1c. Bear avatars + SVG eye rigs + zero broken images
         assert_all_images_loaded(page, require_bear_avatar=True)

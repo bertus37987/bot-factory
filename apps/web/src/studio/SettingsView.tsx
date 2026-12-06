@@ -506,39 +506,30 @@ export function SettingsView({
     >
       <div
         className="modal-card wide settings-modal"
-        style={{ width: 820, maxWidth: "95vw", height: "86vh", display: "flex", flexDirection: "column" }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
       >
-        <div
-          className="modal-header settings-header"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "12px 16px",
-            borderBottom: "var(--hairline)",
-            background: "var(--bg-surface)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-            <Sliders size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
+        <div className="modal-header settings-header">
+          <div className="settings-title-block">
+            <Sliders size={16} strokeWidth={1.6} color="var(--ink-secondary)" aria-hidden="true" />
             <div>
-              <h2
-                id="settings-modal-title"
-                style={{ margin: 0, fontSize: "var(--text-base)", fontWeight: 600, color: "var(--ink-primary)" }}
-              >
+              <h2 id="settings-modal-title" className="settings-title">
                 Studio Settings &amp; Open BYOS
               </h2>
-              <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+              <div className="settings-subtitle">
                 Providers, write-only secrets, project routing overrides, and safety guardrails
               </div>
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="settings-header-actions">
+            {config && (
+              <span className="mono-tag">
+                {config.hub.host}:{config.hub.port} · {config.routing.policy}
+              </span>
+            )}
             <button
               type="button"
               className="btn xs"
@@ -561,19 +552,7 @@ export function SettingsView({
           </div>
         </div>
 
-        <div
-          className="settings-tabs-bar"
-          style={{
-            padding: "9px 16px",
-            borderBottom: "var(--hairline)",
-            background: "var(--bg-canvas)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            flexWrap: "wrap",
-          }}
-        >
+        <div className="settings-tabs-bar">
           <div className="subview-tabs">
             <button
               type="button"
@@ -638,26 +617,9 @@ export function SettingsView({
               <span>Desktop &amp; Tauri</span>
             </button>
           </div>
-
-          {config && (
-            <span className="mono-tag">
-              {config.hub.host}:{config.hub.port} · {config.routing.policy}
-            </span>
-          )}
         </div>
 
-        <div
-          className="modal-body settings-body"
-          style={{
-            flex: 1,
-            minHeight: 0,
-            overflowY: "auto",
-            padding: 16,
-            display: "flex",
-            flexDirection: "column",
-            gap: 14,
-          }}
-        >
+        <div className="modal-body settings-body">
           {errorMsg && (
             <div className="inline-error" role="alert">
               <span>{errorMsg}</span>
@@ -668,21 +630,16 @@ export function SettingsView({
           )}
 
           {statusMsg && (
-            <div
-              className="pill success"
-              style={{ padding: "7px 11px", borderRadius: "var(--radius-sm)", justifyContent: "space-between" }}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <CheckCircle2 size={13} strokeWidth={1.6} />
-                <span>{statusMsg}</span>
-              </span>
+            <div className="pill success settings-status-pill">
+              <CheckCircle2 size={13} strokeWidth={1.6} aria-hidden="true" />
+              <span>{statusMsg}</span>
             </div>
           )}
 
           {tab === "providers" && (
-            <div className="settings-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <div className="section-eyebrow" style={{ padding: 0 }}>
+            <div className="settings-section">
+              <div className="settings-row between wide">
+                <div className="section-eyebrow">
                   Configured BYOS Runtimes &amp; Models
                 </div>
                 <button
@@ -697,11 +654,11 @@ export function SettingsView({
               </div>
 
               {showAddProvider && (
-                <div className="task-card" style={{ background: "var(--bg-surface)", gap: 10 }}>
-                  <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                <div className="task-card">
+                  <div className="settings-card-title">
                     Add or Patch Provider (`config.update`)
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                  <div className="settings-grid-3">
                     <input
                       className="field-input"
                       placeholder="Provider ID (e.g. openai-custom)"
@@ -731,7 +688,7 @@ export function SettingsView({
                   </div>
 
                   {newProvRuntime === "native_http" ? (
-                    <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.3fr 0.8fr", gap: 8 }}>
+                    <div className="settings-grid-3">
                       <select
                         className="field-input"
                         value={newProvProtocol}
@@ -754,8 +711,7 @@ export function SettingsView({
                         onChange={(e) => setNewProvBaseUrl(e.target.value)}
                       />
                       <input
-                        className="field-input"
-                        style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}
+                        className="field-input mono"
                         placeholder="ENV key name (optional)"
                         value={newProvApiKeyEnv}
                         disabled={busy}
@@ -763,7 +719,7 @@ export function SettingsView({
                       />
                     </div>
                   ) : (
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <div className="settings-grid">
                       <input
                         className="field-input"
                         placeholder="CLI executable (e.g. claude or devin)"
@@ -785,7 +741,7 @@ export function SettingsView({
                     </div>
                   )}
 
-                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                  <div className="settings-actions">
                     <button type="button" className="btn xs" onClick={() => setShowAddProvider(false)} disabled={busy}>
                       Cancel
                     </button>
@@ -796,7 +752,7 @@ export function SettingsView({
                 </div>
               )}
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="settings-stack">
                 {providerList.map((prov) => {
                   const secretStatus = prov.cfg?.apiKeyEnv
                     ? allSecretEntries.find((s) => s.key === prov.cfg?.apiKeyEnv)
@@ -804,11 +760,11 @@ export function SettingsView({
                   const testResult = testResults[prov.name];
                   const isTesting = testingProvider === prov.name;
                   return (
-                    <div key={prov.name} className="task-card" style={{ gap: 7 }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <div key={prov.name} className="task-card">
+                      <div className="settings-row between wide">
+                        <div className="settings-row wide">
                           <Cpu size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
-                          <span style={{ fontWeight: 600, fontSize: "var(--text-sm)", color: "var(--ink-primary)" }}>
+                          <span className="settings-card-title">
                             {prov.name}
                           </span>
                           <span className="mono-tag">{prov.runtime}</span>
@@ -816,7 +772,7 @@ export function SettingsView({
                           {prov.cfg?.adapter && <span className="mono-tag">{prov.cfg.adapter}</span>}
                         </div>
 
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <div className="settings-row">
                           {prov.cfg?.apiKeyEnv && (
                             <span className={`pill ${secretStatus?.present ? "success" : "warning"}`}>
                               {prov.cfg.apiKeyEnv}: {secretStatus?.present ? "Configured" : "Missing"}
@@ -840,12 +796,12 @@ export function SettingsView({
                         </div>
                       </div>
 
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                      <div className="settings-hint settings-mono">
                         {prov.cfg?.baseUrl ??
                           (prov.cfg?.command ? `${prov.cfg.command} ${(prov.cfg.args ?? []).join(" ")}` : "Configured")}
                       </div>
 
-                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                      <div className="settings-chip-row">
                         {prov.models.map((m) => (
                           <span key={m} className="mono-tag">
                             {m}
@@ -854,15 +810,7 @@ export function SettingsView({
                       </div>
 
                       {testResult && (
-                        <div
-                          className={`pill ${testResult.ok ? "success" : "danger"}`}
-                          style={{
-                            borderRadius: "var(--radius-sm)",
-                            padding: "5px 9px",
-                            whiteSpace: "normal",
-                            lineHeight: 1.4,
-                          }}
-                        >
+                        <div className={`pill ${testResult.ok ? "success" : "danger"} settings-test-pill`}>
                           {testResult.ok ? "OK" : "Failed"} · {testResult.detail}
                         </div>
                       )}
@@ -871,8 +819,8 @@ export function SettingsView({
                 })}
               </div>
 
-              <div className="task-card" style={{ gap: 8 }}>
-                <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
+              <div className="task-card">
+                <div className="settings-card-title">
                   Advanced Config JSON Patch (<code>config.update</code>)
                 </div>
                 <textarea
@@ -883,8 +831,8 @@ export function SettingsView({
                   disabled={busy}
                   onChange={(e) => setPatchJson(e.target.value)}
                 />
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                <div className="settings-row between wide">
+                  <span className="settings-hint">
                     Plaintext secrets and immutable <code>hub.*</code> paths are rejected by the daemon.
                   </span>
                   <button
@@ -901,30 +849,20 @@ export function SettingsView({
           )}
 
           {tab === "secrets" && (
-            <div className="settings-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div
-                style={{
-                  padding: "9px 11px",
-                  borderRadius: "var(--radius-md)",
-                  border: "var(--hairline)",
-                  background: "var(--bg-surface)",
-                  fontSize: "var(--text-xs)",
-                  color: "var(--ink-secondary)",
-                  lineHeight: 1.45,
-                }}
-              >
+            <div className="settings-section">
+              <div className="settings-note">
                 API keys are <b>write-only</b>. Existing secret values stored in <code>secrets.env</code> or
                 environment variables are never transmitted back to the browser.
               </div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="settings-stack">
                 {allSecretEntries.map((entry) => {
                   const draft = secretInputs[entry.key] ?? "";
                   return (
-                    <div key={entry.key} className="task-card" style={{ gap: 8 }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", fontWeight: 600 }}>
+                    <div key={entry.key} className="task-card">
+                      <div className="settings-row between wide">
+                        <div className="settings-row wide">
+                          <span className="settings-mono-key">
                             {entry.key}
                           </span>
                           <span className={`pill ${entry.present ? "success" : "warning"}`}>
@@ -952,7 +890,7 @@ export function SettingsView({
                         )}
                       </div>
 
-                      <div style={{ display: "flex", gap: 6 }}>
+                      <div className="settings-row">
                         <input
                           type="password"
                           autoComplete="new-password"
@@ -982,14 +920,13 @@ export function SettingsView({
                 })}
               </div>
 
-              <div className="task-card" style={{ gap: 8 }}>
-                <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
+              <div className="task-card">
+                <div className="settings-card-title">
                   Add Custom Secret Key
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.4fr auto", gap: 6 }}>
+                <div className="settings-grid-3">
                   <input
-                    className="field-input"
-                    style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}
+                    className="field-input mono"
                     placeholder="CUSTOM_API_KEY"
                     value={customSecretKey}
                     disabled={busy}
@@ -1028,21 +965,20 @@ export function SettingsView({
           )}
 
           {tab === "routing" && (
-            <div className="settings-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="settings-section">
               {projects.length === 0 ? (
-                <div className="task-card" style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                <div className="task-card settings-hint">
                   Create a project first to configure per-project routing overrides and inspect verification checks.
                 </div>
               ) : (
                 <>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                    <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-secondary)" }}>
+                  <div className="settings-row between wide">
+                    <label className="settings-row wide">
+                      <span className="settings-field-label">
                         Project:
                       </span>
                       <select
-                        className="field-input"
-                        style={{ width: 240 }}
+                        className="field-input settings-select-project"
                         value={targetProject?.id ?? ""}
                         onChange={(e) => setSelectedProjectId(e.target.value)}
                       >
@@ -1055,7 +991,7 @@ export function SettingsView({
                     </label>
 
                     {targetProject && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div className="settings-row">
                         <span className="mono-tag">status: {targetProject.status}</span>
                         {targetProject.status !== "archived" ? (
                           <button
@@ -1098,10 +1034,10 @@ export function SettingsView({
 
                   {targetProject && (
                     <>
-                      <div className="section-eyebrow" style={{ padding: 0 }}>
+                      <div className="section-eyebrow">
                         Per-Intent Routing Overrides (<code>routing.set_override</code>)
                       </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div className="settings-stack tight">
                         {intentNames.map((intent) => {
                           const defaultTarget = config?.routing.defaultsByIntent[intent];
                           const savedOverride = targetProject.routingOverrides[intent] ?? null;
@@ -1115,28 +1051,12 @@ export function SettingsView({
                               : provModels[0] ?? defaultTarget?.model ?? "";
 
                           return (
-                            <div
-                              key={intent}
-                              className="task-card"
-                              style={{
-                                display: "grid",
-                                gridTemplateColumns: "1.1fr 1fr 1fr auto",
-                                alignItems: "center",
-                                gap: 8,
-                              }}
-                            >
-                              <div style={{ minWidth: 0 }}>
-                                <div
-                                  style={{
-                                    fontFamily: "var(--font-mono)",
-                                    fontSize: "var(--text-xs)",
-                                    fontWeight: 600,
-                                    color: "var(--ink-primary)",
-                                  }}
-                                >
+                            <div key={intent} className="routing-intent-row">
+                              <div className="routing-intent-id">
+                                <div className="routing-intent-name">
                                   {intent}
                                 </div>
-                                <div style={{ fontSize: "11px", color: "var(--ink-muted)" }}>
+                                <div className="settings-hint">
                                   Default:{" "}
                                   {defaultTarget ? `${defaultTarget.provider}/${defaultTarget.model}` : "auto"}
                                 </div>
@@ -1181,7 +1101,7 @@ export function SettingsView({
                                 ))}
                               </select>
 
-                              <div style={{ display: "flex", gap: 4 }}>
+                              <div className="settings-row">
                                 <button
                                   type="button"
                                   className="btn xs primary"
@@ -1225,32 +1145,20 @@ export function SettingsView({
                         })}
                       </div>
 
-                      <div className="section-eyebrow" style={{ padding: "4px 0 0" }}>
+                      <div className="section-eyebrow">
                         Project Verification Checks
                       </div>
-                      <div className="task-card" style={{ gap: 6 }}>
+                      <div className="task-card">
                         {(targetProject.verifyChecks ?? []).length === 0 ? (
-                          <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                          <div className="settings-hint">
                             No static verification commands registered on this project. Project verification checks
                             are configured at project creation or passed ad-hoc when running task verification.
                           </div>
                         ) : (
                           (targetProject.verifyChecks ?? []).map((vc, idx) => (
-                            <div
-                              key={`${vc.name}-${idx}`}
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: 8,
-                                padding: "5px 8px",
-                                borderRadius: "var(--radius-sm)",
-                                background: "var(--bg-surface)",
-                                border: "var(--hairline)",
-                              }}
-                            >
-                              <span style={{ fontSize: "var(--text-xs)", fontWeight: 600 }}>{vc.name}</span>
-                              <code style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>{vc.cmd}</code>
+                            <div key={`${vc.name}-${idx}`} className="verify-check-row">
+                              <span className="verify-check-name">{vc.name}</span>
+                              <code className="verify-check-cmd">{vc.cmd}</code>
                               {vc.timeoutMs && (
                                 <span className="mono-tag">{Math.round(vc.timeoutMs / 1000)}s</span>
                               )}
@@ -1266,15 +1174,15 @@ export function SettingsView({
           )}
 
           {tab === "guardrails" && (
-            <div className="settings-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="task-card" style={{ gap: 12 }}>
-                <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
+            <div className="settings-section">
+              <div className="task-card">
+                <div className="settings-card-title">
                   Execution &amp; Autonomy Guardrails
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                <div className="settings-grid-3">
+                  <label className="settings-field">
+                    <span className="settings-label">
                       Max Concurrent Bots / Project
                     </span>
                     <input
@@ -1288,9 +1196,9 @@ export function SettingsView({
                     />
                   </label>
 
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Task Auto-Retries (0–5)
+                  <label className="settings-field">
+                    <span className="settings-label">
+                      Max Task Auto-Retries (0-5)
                     </span>
                     <input
                       type="number"
@@ -1303,9 +1211,9 @@ export function SettingsView({
                     />
                   </label>
 
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Subagents / Bot (1–6)
+                  <label className="settings-field">
+                    <span className="settings-label">
+                      Max Subagents / Bot (1-6)
                     </span>
                     <input
                       type="number"
@@ -1319,10 +1227,10 @@ export function SettingsView({
                   </label>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Debate Rounds (1–10)
+                <div className="settings-grid">
+                  <label className="settings-field">
+                    <span className="settings-label">
+                      Max Debate Rounds (1-10)
                     </span>
                     <input
                       type="number"
@@ -1335,9 +1243,9 @@ export function SettingsView({
                     />
                   </label>
 
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                      Max Annotation Fix Retries (1–5)
+                  <label className="settings-field">
+                    <span className="settings-label">
+                      Max Annotation Fix Retries (1-5)
                     </span>
                     <input
                       type="number"
@@ -1351,82 +1259,49 @@ export function SettingsView({
                   </label>
                 </div>
 
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "8px 10px",
-                    borderRadius: "var(--radius-sm)",
-                    background: "var(--bg-surface)",
-                    border: "var(--hairline)",
-                    cursor: "pointer",
-                  }}
-                >
+                <label className="settings-check">
                   <input
                     type="checkbox"
                     checked={crossFamilyVerification}
                     disabled={busy}
                     onChange={(e) => setCrossFamilyVerification(e.target.checked)}
-                    style={{ accentColor: "var(--accent-orange)" }}
+                    className="settings-checkbox"
                   />
-                  <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                  <span className="settings-value">
                     Enforce cross-family independent verification (exclude task author provider)
                   </span>
                 </label>
 
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "8px 10px",
-                    borderRadius: "var(--radius-sm)",
-                    background: "var(--bg-surface)",
-                    border: "var(--hairline)",
-                    cursor: "pointer",
-                  }}
-                >
+                <label className="settings-check">
                   <input
                     type="checkbox"
                     data-testid="guardrail-model-swap-checkbox"
                     checked={requireApprovalForModelSwap}
                     disabled={busy}
                     onChange={(e) => setRequireApprovalForModelSwap(e.target.checked)}
-                    style={{ accentColor: "var(--accent-orange)" }}
+                    className="settings-checkbox"
                   />
-                  <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                  <span className="settings-value">
                     Require explicit user approval before agents swap bot models/tiers (cost safety)
                   </span>
                 </label>
 
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "8px 10px",
-                    borderRadius: "var(--radius-sm)",
-                    background: "var(--bg-surface)",
-                    border: "var(--hairline)",
-                    cursor: "pointer",
-                  }}
-                >
+                <label className="settings-check">
                   <input
                     type="checkbox"
                     data-testid="guardrail-bot-fire-checkbox"
                     checked={requireApprovalForBotFire}
                     disabled={busy}
                     onChange={(e) => setRequireApprovalForBotFire(e.target.checked)}
-                    style={{ accentColor: "var(--accent-orange)" }}
+                    className="settings-checkbox"
                   />
-                  <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                  <span className="settings-value">
                     Require explicit user approval before agents fire/stop bots
                   </span>
                 </label>
 
                 {config && (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <div className="settings-chip-row">
                     <span className="mono-tag">
                       worktreeBoundary: {String(config.guardrails.acpWorktreeBoundaryEnforced)}
                     </span>
@@ -1442,7 +1317,7 @@ export function SettingsView({
                   </div>
                 )}
 
-                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <div className="settings-actions">
                   <button
                     type="button"
                     className="btn sm primary"
@@ -1454,22 +1329,13 @@ export function SettingsView({
                 </div>
 
                 {targetProject && (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      paddingTop: 12,
-                      borderTop: "var(--hairline)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 10,
-                    }}
-                  >
-                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                  <div className="settings-subsection">
+                    <div className="settings-card-title">
                       Autonomous PR Merge Authority ({targetProject.name})
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                    <div className="settings-grid">
+                      <label className="settings-field">
+                        <span className="settings-label">
                           Review &amp; Merge Authority Mode
                         </span>
                         <select
@@ -1485,32 +1351,20 @@ export function SettingsView({
                         </select>
                       </label>
 
-                      <label
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          padding: "8px 10px",
-                          borderRadius: "var(--radius-sm)",
-                          background: "var(--bg-surface)",
-                          border: "var(--hairline)",
-                          alignSelf: "end",
-                          cursor: "pointer",
-                        }}
-                      >
+                      <label className="settings-check end">
                         <input
                           type="checkbox"
                           checked={mergeMode !== "manual" && autoMergeOnPass}
                           disabled={busy || mergeMode === "manual"}
                           onChange={(e) => setAutoMergeOnPass(e.target.checked)}
-                          style={{ accentColor: "var(--accent-orange)" }}
+                          className="settings-checkbox"
                         />
-                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                        <span className="settings-value">
                           Auto-merge verified worktrees on PASS
                         </span>
                       </label>
                     </div>
-                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                    <div className="settings-actions">
                       <button
                         type="button"
                         className="btn sm"
@@ -1532,32 +1386,20 @@ export function SettingsView({
                       </button>
                     </div>
 
-                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)", marginTop: 4 }}>
+                    <div className="settings-card-title">
                       Persona Self-Review Reflections ({selfReviews.filter((r) => r.status === "active").length} active)
                     </div>
                     {selfReviews.length === 0 ? (
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                      <div className="settings-hint">
                         No persona self-review lessons recorded yet for this project.
                       </div>
                     ) : (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 180, overflowY: "auto" }}>
+                      <div className="settings-scroll-list">
                         {selfReviews.slice(0, 12).map((rev) => (
-                          <div
-                            key={rev.id}
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: 8,
-                              padding: "6px 8px",
-                              borderRadius: "var(--radius-sm)",
-                              border: "var(--hairline)",
-                              background: "var(--bg-surface)",
-                            }}
-                          >
-                            <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
-                              <span className="mono-tag" style={{ marginRight: 6 }}>
-                                {rev.personaRole} · {rev.severity} · {rev.status}
+                          <div key={rev.id} className="settings-review-row">
+                            <div className="settings-value">
+                              <span className="mono-tag">
+                                {rev.personaRole} / {rev.severity} / {rev.status}
                               </span>
                               <span>{rev.lesson}</span>
                             </div>
@@ -1605,7 +1447,7 @@ export function SettingsView({
                       Persisted to <code>system/profile.json</code>. Probes installed CLI/ACP harnesses and host hardware without touching secrets.
                     </p>
                   </div>
-                  <div style={{ display: "flex", gap: 6 }}>
+                  <div className="settings-row">
                     <button
                       type="button"
                       className="btn xs"
@@ -1660,7 +1502,7 @@ export function SettingsView({
                     </div>
                   </>
                 ) : (
-                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                  <div className="settings-hint">
                     {loadingProfile ? "Probing local harnesses and hardware..." : "Machine profile unavailable."}
                   </div>
                 )}
@@ -1722,11 +1564,11 @@ export function SettingsView({
           )}
 
           {tab === "teams_traces" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="settings-teams-traces-tab">
+            <div className="settings-profile-stack" data-testid="settings-teams-traces-tab">
               <div className="settings-card">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                <div className="settings-card-head">
                   <strong>Reusable Persistent Bot Teams ({teamTemplates.length})</strong>
-                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <div className="settings-row">
                     <input
                       type="text"
                       className="input sm"
@@ -1761,31 +1603,20 @@ export function SettingsView({
                   </div>
                 </div>
                 {teamTemplates.length === 0 ? (
-                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                  <div className="settings-hint">
                     No saved team templates yet. Save a reusable multi-bot roster above to instantiate across projects.
                   </div>
                 ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div className="settings-stack">
                     {teamTemplates.map((tpl) => (
-                      <div
-                        key={tpl.id}
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          padding: "8px 10px",
-                          borderRadius: 8,
-                          border: "1px solid var(--border-hairline)",
-                          background: "var(--bg-canvas)",
-                        }}
-                      >
+                      <div key={tpl.id} className="team-template-row">
                         <div>
-                          <div style={{ fontWeight: 600, fontSize: "var(--text-xs)" }}>{tpl.name}</div>
-                          <div className="mono-tag" style={{ marginTop: 3 }}>
+                          <div className="settings-card-title">{tpl.name}</div>
+                          <div className="mono-tag">
                             {tpl.members.map((m) => `${m.name} (${m.scope})`).join(" · ")}
                           </div>
                         </div>
-                        <div style={{ display: "flex", gap: 6 }}>
+                        <div className="settings-row">
                           {activeProject && (
                             <button
                               type="button"
@@ -1826,9 +1657,9 @@ export function SettingsView({
               </div>
 
               <div className="settings-card">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                <div className="settings-card-head">
                   <strong>Bot &amp; Harness Boundary Traces ({traces.length})</strong>
-                  <div style={{ display: "flex", gap: 6 }}>
+                  <div className="settings-row">
                     <select
                       className="input sm"
                       value={traceFilter}
@@ -1855,25 +1686,13 @@ export function SettingsView({
                   </div>
                 </div>
                 {traces.length === 0 ? (
-                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                  <div className="settings-hint">
                     No boundary spans recorded yet. MCP, CodeMode, and Team actions appear here automatically.
                   </div>
                 ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" }}>
+                  <div className="settings-scroll-list tall">
                     {traces.slice(0, 30).map((tr) => (
-                      <div
-                        key={tr.id}
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          padding: "5px 8px",
-                          borderRadius: 6,
-                          background: "var(--bg-canvas)",
-                          fontSize: "11px",
-                          fontFamily: "var(--font-mono)",
-                        }}
-                      >
+                      <div key={tr.id} className="trace-row">
                         <span>
                           [{tr.boundary}] {tr.action}
                         </span>
@@ -1889,24 +1708,14 @@ export function SettingsView({
           )}
 
           {tab === "desktop" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div
-                style={{
-                  padding: "12px 14px",
-                  borderRadius: "var(--radius-md)",
-                  border: "var(--hairline)",
-                  background: "var(--bg-canvas)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div className="settings-section">
+              <div className="settings-card">
+                <div className="settings-row between wide">
                   <div>
-                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                    <div className="settings-card-title">
                       Headless Native Desktop Computer Use (agent-desktop)
                     </div>
-                    <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                    <div className="settings-hint">
                       Fail-closed by default. Requires explicit operator consent before snapshots or desktop actions run.
                     </div>
                   </div>
@@ -1938,7 +1747,7 @@ export function SettingsView({
 
                 {desktopStatus && (
                   <>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    <div className="settings-chip-row">
                       <span className="mono-tag">consent: {desktopStatus.consent.enabled ? "ENABLED" : "DISABLED (fail-closed)"}</span>
                       <span className="mono-tag">platform: {desktopStatus.platform}</span>
                       <span className="mono-tag">backend: {desktopStatus.accessibilityBackend}</span>
@@ -1947,15 +1756,15 @@ export function SettingsView({
                       </span>
                       <span className="mono-tag">vmRequired: {String(desktopStatus.isolation.vmRequired)}</span>
                     </div>
-                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                    <div className="settings-label">
                       {desktopStatus.isolation.notes}
                     </div>
                     {!desktopStatus.agentDesktop.installed && (
-                      <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
+                      <div className="settings-hint">
                         {desktopStatus.agentDesktop.installHint}
                       </div>
                     )}
-                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <div className="settings-row wide">
                       <button
                         type="button"
                         className="btn sm"
@@ -1987,48 +1796,27 @@ export function SettingsView({
                 )}
 
                 {desktopSnapshot && (
-                  <div
-                    style={{
-                      marginTop: 6,
-                      padding: 10,
-                      borderRadius: "var(--radius-sm)",
-                      border: "var(--hairline)",
-                      background: "var(--bg-surface)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 8,
-                    }}
-                  >
-                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                  <div className="desktop-snapshot">
+                    <div className="settings-label">
                       {desktopSnapshot.note} ({desktopSnapshot.mode}, {desktopSnapshot.fpsBudget} FPS tile)
                     </div>
                     <img
                       src={desktopSnapshot.surveillanceFrameDataUrl}
                       alt="Desktop surveillance grid preview tile"
-                      style={{ width: "100%", maxWidth: 480, borderRadius: "var(--radius-sm)", border: "var(--hairline)" }}
+                      className="desktop-snapshot-frame"
                     />
                   </div>
                 )}
               </div>
 
-              <div
-                style={{
-                  padding: "12px 14px",
-                  borderRadius: "var(--radius-md)",
-                  border: "var(--hairline)",
-                  background: "var(--bg-canvas)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                }}
-              >
-                <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+              <div className="settings-card">
+                <div className="settings-card-title">
                   Rust / Tauri v2 Desktop Shell Boundary
                 </div>
-                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                <div className="settings-label">
                   Native macOS &amp; Windows desktop shell crate supervising the local loopback JSON-RPC / WebSocket daemon.
                 </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                <div className="settings-chip-row">
                   <span className="mono-tag">crate: {desktopStatus?.tauriShell.cratePath ?? "apps/desktop/src-tauri"}</span>
                   <span className="mono-tag">
                     scaffold:{" "}

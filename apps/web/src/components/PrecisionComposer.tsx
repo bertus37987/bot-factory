@@ -55,20 +55,20 @@ export interface PrecisionComposerProps {
 }
 
 const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
-  { cmd: "/plan", desc: "Draft an implementation plan first" },
-  { cmd: "/verify", desc: "Run fresh cross-family verification" },
-  { cmd: "/preview", desc: "Open project preview in In-App Browser" },
-  { cmd: "/spawn-bot", desc: "Spawn a new peer bot in the team" },
-  { cmd: "/diff", desc: "Inspect current Git diff" },
-  { cmd: "/sprint", desc: "Start 5-round Guided Design System Sprint" },
-  { cmd: "/idea", desc: "Convene 3 dynamic specialist bots to brainstorm a spec" },
+  { cmd: "/plan", desc: "Draft a plan first" },
+  { cmd: "/verify", desc: "Verify again" },
+  { cmd: "/preview", desc: "Open the preview" },
+  { cmd: "/spawn-bot", desc: "Spawn a bot" },
+  { cmd: "/diff", desc: "View the diff" },
+  { cmd: "/sprint", desc: "Design sprint" },
+  { cmd: "/idea", desc: "Brainstorm a spec" },
 ];
 
 const AUTONOMY_OPTIONS: { value: AutonomyLevel; label: string; desc: string }[] = [
-  { value: "spec", label: "Spec", desc: "Plan and specify only — no tool execution." },
-  { value: "low", label: "Low", desc: "Ask before executing side-effect tools." },
-  { value: "medium", label: "Medium", desc: "Scoped edits; confirm destructive actions." },
-  { value: "high", label: "High", desc: "Full autonomous speed; review diff after." },
+  { value: "spec", label: "Spec", desc: "Plan only. No tool execution." },
+  { value: "low", label: "Low", desc: "Ask before any side-effect tool." },
+  { value: "medium", label: "Medium", desc: "Scoped edits. Confirm destructive actions." },
+  { value: "high", label: "High", desc: "Act fully. Review the diff after." },
 ];
 
 const AUTONOMY_LABEL: Record<AutonomyLevel, string> = {
@@ -486,7 +486,7 @@ export function PrecisionComposer({
           }}
         />
 
-        <div className="pc-bar">
+        <div className="pc-bar" style={{ flexWrap: "nowrap" }}>
           <span className="pc-anchor">
             <button
               type="button"
@@ -685,8 +685,9 @@ export function PrecisionComposer({
           <button
             type="button"
             className="pc-send"
-            title={mode === "steer" ? "Send steer" : "Send message"}
-            aria-label={mode === "steer" ? "Send steer" : "Send message"}
+            title={isBusy ? "Sending" : mode === "steer" ? "Send steer" : "Send message"}
+            aria-label={isBusy ? "Sending" : mode === "steer" ? "Send steer" : "Send message"}
+            aria-busy={isBusy}
             disabled={!canSend}
             onClick={() => void submit()}
           >
@@ -716,11 +717,12 @@ export function PrecisionComposer({
       )}
 
       <div className="pc-strip">
-        <span className="pc-chip static">
-          <span className={`pc-mode-dot ${mode === "steer" ? "steer" : ""}`} />
-          {mode === "steer" ? "Steer → Team Lead" : "Local · 127.0.0.1"}
-        </span>
-        <span className="pc-strip-sep" />
+        {mode === "steer" && (
+          <>
+            <span className="pc-chip static">Steer to Team Lead</span>
+            <span className="pc-strip-sep" />
+          </>
+        )}
         {projects.length > 0 && (
           <span className="pc-anchor">
             <button
@@ -766,8 +768,6 @@ export function PrecisionComposer({
               Browser
             </button>
           )}
-          <kbd className="pc-kbd">Ctrl+E</kbd>
-          <kbd className="pc-kbd">Ctrl+K</kbd>
         </span>
       </div>
     </div>

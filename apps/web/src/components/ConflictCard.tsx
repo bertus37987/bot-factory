@@ -45,23 +45,26 @@ export function ConflictCard({ conflict, projectName, onResolve }: ConflictCardP
     <div className="conflict-card" data-testid={`conflict-card-${conflict.decisionId}`} data-conflict-id={conflict.id}>
       <div className="conflict-card-header">
         <div className="conflict-card-title-row">
-          <AlertTriangle size={14} strokeWidth={1.8} color="var(--status-warning-ink)" />
+          <AlertTriangle size={14} strokeWidth={1.8} color="var(--status-warning-ink)" aria-hidden="true" />
+          <strong className="conflict-card-title">{conflict.decisionTitle}</strong>
+          <span className="pill warning">Conflict</span>
           <span className="conflict-dec-badge">{conflict.decisionId}</span>
-          <strong className="conflict-card-title">Decision Conflict · {conflict.decisionTitle}</strong>
-          {projectName && <span className="mono-tag">{projectName}</span>}
         </div>
-        <span className="mono-tag">Binding Canon Escalation</span>
+        {projectName && <span className="mono-tag">{projectName}</span>}
       </div>
 
       <div className="conflict-card-body">
         <p className="conflict-row">
-          <strong>Conflict:</strong> {conflict.reason}
+          <strong>Conflict</strong>
+          <span className="conflict-row-text">{conflict.reason}</span>
         </p>
         <p className="conflict-row">
-          <strong>Trade-off if kept exact:</strong> {conflict.tradeOffSummary}
+          <strong>Trade-off if kept exact</strong>
+          <span className="conflict-row-text">{conflict.tradeOffSummary}</span>
         </p>
         <p className="conflict-row">
-          <strong>Proposed alternative:</strong> {conflict.proposedAlternative}
+          <strong>Proposed alternative</strong>
+          <span className="conflict-row-text">{conflict.proposedAlternative}</span>
         </p>
       </div>
 

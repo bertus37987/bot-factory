@@ -381,41 +381,26 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
         <>
           {activeGoal && (
             <div className="goal-banner">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                <Target size={13} strokeWidth={1.6} color="var(--accent-orange)" style={{ flexShrink: 0 }} />
-                <span
-                  className={`pill ${
-                    activeGoal.status === "completed"
-                      ? "success"
-                      : activeGoal.status === "blocked"
-                        ? "danger"
-                        : "active"
-                  }`}
-                >
-                  Goal · {activeGoal.status}
-                </span>
-                <span
-                  style={{
-                    color: "var(--ink-primary)",
-                    fontWeight: 500,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                  title={activeGoal.goal}
-                >
-                  {activeGoal.goal}
-                </span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <Target size={13} strokeWidth={1.6} color="var(--accent-orange)" aria-hidden="true" />
+              <span
+                className={`pill ${
+                  activeGoal.status === "completed"
+                    ? "success"
+                    : activeGoal.status === "blocked"
+                      ? "danger"
+                      : "active"
+                }`}
+              >
+                Goal · {activeGoal.status}
+              </span>
+              <span className="todo-board-title-text" title={activeGoal.goal}>
+                {activeGoal.goal}
+              </span>
+              <div className="group-target-actions">
                 <span className="mono-tag">
                   {tasks.filter((t) => t.status === "verified" || t.status === "merged").length}/{tasks.length} done
                 </span>
-                <button
-                  type="button"
-                  className="btn xs"
-                  onClick={() => onSelectSubView("board")}
-                >
+                <button type="button" className="btn xs" onClick={() => onSelectSubView("board")}>
                   <Kanban size={11} strokeWidth={1.6} />
                   <span>Board</span>
                 </button>
@@ -454,15 +439,9 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                   <button
                     key={bot.id}
                     type="button"
-                    className="group-target-chip"
+                    className={`group-target-chip subview-tab${selected ? " active" : ""}`}
+                    aria-pressed={selected}
                     onClick={() => setControlTargetId(bot.id)}
-                    style={{
-                      cursor: "pointer",
-                      borderColor: selected ? "var(--accent-orange)" : undefined,
-                      background: selected ? "var(--accent-orange-soft)" : undefined,
-                      color: selected ? "var(--ink-primary)" : undefined,
-                      fontWeight: selected ? 600 : undefined,
-                    }}
                     title={`Select ${bot.name} (${bot.scope} · ${bot.status}) for Pause/Resume/Stop`}
                   >
                     <BotAvatar
@@ -473,9 +452,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                       seed={bot.id}
                     />
                     <span>{bot.name}</span>
-                    <span className="mono-tag" style={{ fontSize: "9.5px" }}>
-                      {bot.status}
-                    </span>
+                    <span className="mono-tag">{bot.status}</span>
                   </button>
                 );
               })}
@@ -485,7 +462,6 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                 <>
                   <span
                     className="mono-tag"
-                    style={{ maxWidth: "100%" }}
                     title={`Confirmed control target: ${controlTargetAgent.name}`}
                   >
                     Target: {controlTargetAgent.name} ({controlTargetAgent.status})
@@ -497,6 +473,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                       type="button"
                       className="btn xs"
                       disabled={busyAction}
+                      aria-busy={busyAction}
                       onClick={() => void handleBotControl(controlTargetAgent, "bot.resume")}
                       title={`Resume ${controlTargetAgent.name}`}
                     >
@@ -512,6 +489,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                       controlTargetAgent.status === "paused" ||
                       controlTargetAgent.status === "stopped"
                     }
+                    aria-busy={busyAction}
                     onClick={() => void handleBotControl(controlTargetAgent, "bot.pause")}
                     title={`Pause ${controlTargetAgent.name}`}
                   >
@@ -522,6 +500,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
                     type="button"
                     className="btn xs danger"
                     disabled={busyAction || controlTargetAgent.status === "stopped"}
+                    aria-busy={busyAction}
                     onClick={() => void handleBotControl(controlTargetAgent, "bot.stop")}
                     title={`Hard-stop ${controlTargetAgent.name}`}
                   >
@@ -573,16 +552,14 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
 
       <div className="bots-center-scroll">
         {uiError && (
-          <div style={{ padding: "10px 18px 0" }}>
-            <div className="inline-error">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <AlertCircle size={13} strokeWidth={1.6} />
-                <span>{uiError}</span>
-              </span>
-              <button type="button" className="btn xs ghost" onClick={() => setUiError(null)}>
-                Dismiss
-              </button>
-            </div>
+          <div className="inline-error" role="alert">
+            <span className="todo-board-error-text">
+              <AlertCircle size={13} strokeWidth={1.6} />
+              <span>{uiError}</span>
+            </span>
+            <button type="button" className="btn xs ghost" onClick={() => setUiError(null)}>
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -590,10 +567,16 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
           <div className="bots-empty-state">
             <div className="bots-empty-title">No Project Team Active</div>
             <p className="bots-empty-sub">
-              Create a project workspace or attach a local Git repository — Bot-Factory provisions a Team Lead,
+              Create a project workspace or attach a local Git repository. Bot-Factory provisions a Team Lead,
               isolated bot worktrees, and annotatable preview artifacts.
             </p>
-            <button type="button" className="btn primary" disabled={busyAction} onClick={onOpenProjectModal}>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busyAction}
+              aria-busy={busyAction}
+              onClick={onOpenProjectModal}
+            >
               <Plus size={14} strokeWidth={1.6} />
               <span>Create Project Workspace</span>
             </button>
@@ -751,7 +734,7 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
       {activeProject && (
         <div className="bots-composer-wrap">
           {mentionPrefix && (
-            <div style={{ maxWidth: 704, margin: "0 auto 6px", display: "flex", alignItems: "center", gap: 6 }}>
+            <div className="todo-board-action-group">
               <button
                 type="button"
                 className="mention-chip"

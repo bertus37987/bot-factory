@@ -771,7 +771,7 @@ export function App() {
                 Unlock Bot-Factory Studio
               </h1>
               <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
-                Local loopback authentication required (127.0.0.1)
+                Local loopback authentication required
               </div>
             </div>
           </div>
@@ -942,7 +942,7 @@ export function App() {
                 ? "Reconnecting to daemon…"
                 : bf.quietStatus.runningBots > 0
                   ? `${bf.quietStatus.runningBots} bots running`
-                  : "Bot-Factory connected (127.0.0.1)"
+                  : "Bot-Factory connected"
             }
           />
         </div>
@@ -956,7 +956,6 @@ export function App() {
             <>
               <div className="drawer-header">
                 <span className="drawer-title">Bot-Factory</span>
-                <span className="mono-tag">127.0.0.1</span>
               </div>
 
               <div className="drawer-scroll">
@@ -1409,8 +1408,8 @@ export function App() {
               <div className="ws-banner-left">
                 <WifiOff size={14} strokeWidth={1.7} />
                 <span>
-                  Daemon WebSocket disconnected — reconnecting to 127.0.0.1
-                  {bf.reconnectingAttempt > 0 ? ` (attempt ${bf.reconnectingAttempt})` : ""}…
+                  Daemon disconnected. Reconnecting.
+                  {bf.reconnectingAttempt > 0 ? ` Attempt ${bf.reconnectingAttempt}.` : ""}
                 </span>
               </div>
               <span className="mono-tag">Read-only until restored</span>
@@ -1562,7 +1561,7 @@ export function App() {
                 activeModelLabel={
                   effectiveChatTarget
                     ? `${effectiveChatTarget.provider}/${effectiveChatTarget.model}`
-                    : "mistral-hosted/mistral-large-latest"
+                    : "No model selected"
                 }
                 providers={bf.providers}
                 selectedTarget={effectiveChatTarget}
@@ -1994,7 +1993,10 @@ export function App() {
             <div className="palette-list">
               {paletteEntries.length === 0 && (
                 <div style={{ padding: "14px 10px", color: "var(--ink-muted)", fontSize: "var(--text-xs)" }}>
-                  No matching projects, bots, artifacts, or files found.
+                  <div>No matching projects, bots, artifacts, or files found.</div>
+                  <div style={{ marginTop: 6 }}>
+                    Ctrl+E switches world. Ctrl+K opens this palette. Ctrl+B toggles the sidebar.
+                  </div>
                 </div>
               )}
               {paletteEntries.map((entry, idx) => {

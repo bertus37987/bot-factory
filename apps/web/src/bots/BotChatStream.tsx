@@ -302,7 +302,7 @@ export function BotChatStream({
           ts: d.createdAt,
           ord: ord++,
           type: "system",
-          text: `Debate opened — ${d.topic}`,
+          text: `Debate opened - ${d.topic}`,
         });
         for (const m of debateMessages[d.id] ?? []) {
           raw.push({ ts: m.createdAt, ord: ord++, type: "debate_msg", msg: m, debate: d });
@@ -314,8 +314,8 @@ export function BotChatStream({
             type: "system",
             text:
               d.status === "resolved"
-                ? `Debate resolved — ${d.resolutionSummary ?? d.topic}`
-                : `Debate escalated to Team Lead — ${d.topic}`,
+                ? `Debate resolved - ${d.resolutionSummary ?? d.topic}`
+                : `Debate escalated to Team Lead - ${d.topic}`,
           });
         }
       }
@@ -545,8 +545,8 @@ export function BotChatStream({
           </div>
           <div className="bcs-empty-sub">
             {mode === "group"
-              ? "No team messages yet — Team Lead steers, specialist replies, subagent merges, and verification verdicts appear here chronologically."
-              : "No timeline events yet — messages, tool traces, and bot-scoped artifacts appear here."}
+              ? "No team messages yet - Team Lead steers, specialist replies, subagent merges, and verification verdicts appear here chronologically."
+              : "No timeline events yet - messages, tool traces, and bot-scoped artifacts appear here."}
           </div>
         </div>
       )}
@@ -737,7 +737,7 @@ export function BotChatStream({
                           {isSubMerge ? "subagent merge" : i.kind}
                         </span>
                         <span>
-                          {i.title ? `${i.title} — ` : ""}
+                          {i.title ? `${i.title} - ` : ""}
                           {i.content}
                           {i.exitCode !== null && i.exitCode !== undefined
                             ? ` (exit ${i.exitCode})`
@@ -863,7 +863,7 @@ export function BotChatStream({
               <circle cx="6" cy="6" r="5" fill="none" stroke="currentColor" strokeWidth="1.4" />
               <path d="M6 1a5 5 0 0 1 0 10z" fill="currentColor" />
             </svg>
-            <span className="bcs-progress-title">{project.name} — Team Progress</span>
+            <span className="bcs-progress-title">{project.name} - Team Progress</span>
             <span className="bcs-progress-count">
               {doneTasks}/{tasks.length}
             </span>

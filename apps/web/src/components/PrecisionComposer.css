@@ -1,3 +1,11 @@
+/* ==========================================================================
+   PrecisionComposer - the calm floating composer
+   One crisp pill: --bg-surface-subtle fill, a --border-control ring at rest,
+   a specular top hairline, and a monochrome circular send.
+   Loads after app.css and wins on specificity so the dock never depends
+   on bundle order.
+   ========================================================================== */
+
 .pc-root {
   width: 100%;
   min-width: 0;
@@ -12,81 +20,338 @@
   container-name: pc-card;
 }
 
+/* The card: fill step plus a ring, never a border and a shadow together.
+   The top hairline is the specular edge; the bottom shade is its thickness. */
+.pc-root .pc-card {
+  background: var(--bg-surface-subtle);
+  border: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    0 0 0 1px var(--border-control);
+  transition:
+    box-shadow var(--duration-fast) var(--ease-state),
+    background-color var(--duration-fast) var(--ease-state);
+}
+
+.pc-root .pc-card:focus-within {
+  background: var(--bg-elevated);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    var(--focus-ring);
+}
+
+[data-theme="light"] .pc-root .pc-card {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(26, 25, 23, 0.06),
+    0 0 0 1px var(--border-control);
+}
+
+.pc-root .pc-input {
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  letter-spacing: var(--tracking-normal);
+  color: var(--ink-primary);
+}
+
+.pc-root .pc-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.pc-root .pc-input:disabled {
+  color: var(--ink-faint);
+}
+
+.pc-input.pc-input-resizable {
+  max-height: 300px;
+}
+
+/* The bar never wraps: every child may shrink, the send never does. */
+.pc-root .pc-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px 10px;
+}
+
+/* Anchors may shrink so the dock compresses instead of overflowing;
+   their pill labels ellipsize. The popover anchor keeps its own
+   containing block so app.css never has to provide one. */
+.pc-root .pc-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.pc-root .bf-effort-root,
+.pc-root .pc-context-ring {
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.pc-root .pc-spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Every action inside the composer is a pill. One radius per job. */
+.pc-root .pc-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition:
+    background-color var(--duration-fast) var(--ease-state),
+    color var(--duration-fast) var(--ease-state),
+    transform var(--duration-fast) var(--ease-out-quiet);
+}
+
+.pc-root .pc-btn.on {
+  background: var(--bg-active);
+  color: var(--ink-primary);
+}
+
+.pc-root .pc-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pc-root .pc-autonomy,
+.pc-root .pc-model-btn {
+  min-width: 0;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--bg-pill);
+  box-shadow: inset 0 0 0 1px var(--border-hairline);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 1 auto;
+  transition:
+    background-color var(--duration-fast) var(--ease-state),
+    box-shadow var(--duration-fast) var(--ease-state),
+    color var(--duration-fast) var(--ease-state),
+    transform var(--duration-fast) var(--ease-out-quiet);
+}
+
+.pc-root .pc-model-btn {
+  max-width: 190px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-normal);
+}
+
+.pc-root .pc-model-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-root .pc-model-static {
+  min-width: 0;
+  max-width: 190px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink-secondary);
+  flex: 0 1 auto;
+}
+
+.pc-root .pc-autonomy:disabled,
+.pc-root .pc-model-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* The send: circular, monochrome, and it dims on hover rather than brightening. */
+.pc-root .pc-send {
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-state),
+    color var(--duration-fast) var(--ease-state),
+    transform var(--duration-fast) var(--ease-out-quiet);
+}
+
+/* Disabled is legible, not invisible: a muted icon on the card fill, 5.3:1. */
+.pc-root .pc-send:disabled {
+  background: transparent;
+  color: var(--ink-faint);
+  box-shadow: inset 0 0 0 1px var(--border-control);
+  cursor: not-allowed;
+}
+
+.pc-root .pc-btn:active:not(:disabled),
+.pc-root .pc-autonomy:active:not(:disabled),
+.pc-root .pc-model-btn:active:not(:disabled),
+.pc-root .pc-send:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.pc-root .pc-context-ring {
+  gap: 5px;
+  padding: 0 8px;
+  height: 28px;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--border-hairline);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+/* Colour-only hover, and only where a real pointer exists. */
+@media (hover: hover) and (pointer: fine) {
+  .pc-root .pc-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .pc-root .pc-autonomy:hover:not(:disabled),
+  .pc-root .pc-model-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .pc-root .pc-send:hover:not(:disabled) {
+    background: var(--action-primary-hover);
+  }
+
+  .pc-root .pc-att-remove:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .pc-resize-grip:hover .pc-resize-grip-bar {
+    opacity: 1;
+    background: var(--accent-orange);
+  }
+}
+
+/* Drag grip: a 3px rule that thickens on intent. */
 .pc-resize-grip {
   position: absolute;
   top: -4px;
   left: 16px;
   right: 16px;
   height: 9px;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: ns-resize;
   touch-action: none;
   user-select: none;
-  z-index: 4;
 }
 
 .pc-resize-grip-bar {
   width: 34px;
   height: 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--border-strong);
   opacity: 0.35;
-  transition: opacity 120ms ease, background 120ms ease, width 120ms ease;
+  transition:
+    opacity var(--duration-fast) var(--ease-state),
+    background-color var(--duration-fast) var(--ease-state);
 }
 
-.pc-resize-grip:hover .pc-resize-grip-bar,
 .pc-resize-grip[data-dragging="true"] .pc-resize-grip-bar {
   opacity: 1;
-  width: 48px;
-  background: var(--accent-orange, #d95d22);
+  background: var(--accent-orange);
 }
 
-.pc-attachments {
+/* Attachments */
+.pc-root .pc-attachments {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   padding: 10px 14px 2px;
 }
 
-.pc-att-chip {
+.pc-root .pc-att-chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   max-width: 100%;
+  min-width: 0;
   padding: 5px 7px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
+  border-radius: var(--radius-control);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--border-hairline);
   color: var(--ink-primary);
-  font-size: var(--text-xs, 12px);
+  font-size: var(--text-xs);
 }
 
-.pc-att-thumb {
+.pc-root .pc-att-thumb {
   width: 34px;
   height: 34px;
-  border-radius: var(--radius-xs, 4px);
+  border-radius: var(--radius-xs);
   object-fit: cover;
-  border: 1px solid var(--border-hairline);
   flex-shrink: 0;
   background: var(--bg-canvas);
 }
 
-.pc-att-icon {
+.pc-root .pc-att-icon {
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-xs, 4px);
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-elevated, var(--bg-canvas));
-  color: var(--accent-orange, #d95d22);
+  border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  background: var(--bg-canvas);
+  color: var(--accent-orange);
 }
 
-.pc-att-copy {
+.pc-root .pc-att-copy {
   min-width: 0;
   max-width: 240px;
   display: flex;
@@ -94,93 +359,120 @@
   gap: 1px;
 }
 
-.pc-att-title {
-  font-weight: var(--weight-medium, 500);
-  font-size: var(--text-2xs, 11px);
+.pc-root .pc-att-title {
+  font-weight: var(--weight-medium);
+  font-size: var(--text-2xs);
   color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pc-att-sub {
-  font-size: var(--text-2xs, 11px);
+.pc-root .pc-att-sub {
+  font-size: var(--text-2xs);
   color: var(--ink-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pc-att-remove {
+.pc-root .pc-att-remove {
   width: 18px;
   height: 18px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ink-muted);
+  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
   flex-shrink: 0;
-  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-state),
+    color var(--duration-fast) var(--ease-state),
+    transform var(--duration-fast) var(--ease-out-quiet);
 }
 
-.pc-att-remove:hover {
-  background: var(--bg-hover);
-  color: var(--ink-primary);
+.pc-root .pc-att-remove:active {
+  transform: scale(0.97);
 }
 
-.pc-input.pc-input-resizable {
-  max-height: 300px;
-}
+/* ---- The dock: progressive tightening instead of wrapping ------------- */
 
-@container pc-card (max-width: 460px) {
-  .pc-bar {
-    gap: 4px;
-    padding: 6px 8px 8px;
+@container pc-card (max-width: 620px) {
+  .pc-root .pc-bar {
+    gap: 5px;
+    padding: 7px 8px 9px;
   }
 
-  .pc-model-btn,
-  .pc-model-static {
-    max-width: 118px;
-    padding: 0 7px;
+  .pc-root .pc-model-btn {
+    max-width: 148px;
   }
 
-  .pc-autonomy {
-    padding: 0 7px;
-  }
-
-  .pc-context-ring {
-    padding: 0 5px;
-    gap: 3px;
+  .pc-root .pc-autonomy,
+  .pc-root .pc-model-btn,
+  .pc-root .pc-model-static {
+    padding: 0 8px;
   }
 }
 
-@container pc-card (max-width: 380px) {
-  .pc-bar {
+@container pc-card (max-width: 520px) {
+  .pc-root .pc-bar {
     gap: 4px;
     padding: 6px 7px 8px;
   }
 
-  .pc-model-btn,
-  .pc-model-static {
-    max-width: 112px;
-    padding: 0 6px;
+  .pc-root .pc-model-btn,
+  .pc-root .pc-model-static {
+    max-width: 116px;
+    padding: 0 7px;
   }
 
-  .pc-autonomy {
-    padding: 0 6px;
+  .pc-root .pc-autonomy {
+    padding: 0 7px;
     gap: 4px;
   }
 
-  .pc-pop {
+  .pc-root .pc-context-ring {
+    padding: 0 5px;
+    gap: 3px;
+  }
+
+  .pc-root .pc-pop {
     min-width: min(248px, 92cqw);
     max-width: min(340px, 94cqw);
   }
 }
 
-@container pc-root (max-width: 380px) {
+@container pc-card (max-width: 420px) {
+  .pc-root .pc-model-btn,
+  .pc-root .pc-model-static {
+    max-width: 88px;
+  }
+
+  .pc-root .pc-context-ring > span {
+    display: none;
+  }
+
+  .pc-root .pc-att-copy {
+    max-width: 160px;
+  }
+}
+
+@container pc-card (max-width: 380px) {
+  .pc-root .pc-model-btn,
+  .pc-root .pc-model-static {
+    max-width: 64px;
+  }
+
+  .pc-root .pc-autonomy {
+    max-width: 72px;
+  }
+}
+
+@container pc-root (max-width: 520px) {
   .pc-strip {
     flex-wrap: wrap;
     row-gap: 4px;
@@ -196,7 +488,7 @@
 
   .pc-chip {
     padding: 2px 6px;
-    font-size: 11px;
+    font-size: var(--text-2xs);
     max-width: 100%;
     flex-shrink: 1;
   }
@@ -212,17 +504,22 @@
   }
 }
 
-@container pc-card (max-width: 340px) {
-  .pc-model-btn,
-  .pc-model-static {
-    max-width: 88px;
+@media (prefers-reduced-motion: reduce) {
+  .pc-root .pc-card,
+  .pc-root .pc-btn,
+  .pc-root .pc-autonomy,
+  .pc-root .pc-model-btn,
+  .pc-root .pc-send,
+  .pc-root .pc-att-remove,
+  .pc-resize-grip-bar {
+    transition-duration: 0.01ms;
   }
 
-  .pc-context-ring > span {
-    display: none;
-  }
-
-  .pc-att-copy {
-    max-width: 160px;
+  .pc-root .pc-btn:active,
+  .pc-root .pc-autonomy:active,
+  .pc-root .pc-model-btn:active,
+  .pc-root .pc-send:active,
+  .pc-root .pc-att-remove:active {
+    transform: none;
   }
 }

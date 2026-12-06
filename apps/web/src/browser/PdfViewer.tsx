@@ -53,7 +53,7 @@ export function PdfViewer({ projectId, filePath }: PdfViewerProps): JSX.Element 
           flex: 1,
           width: "100%",
           border: "none",
-          background: "#12151E",
+          background: "var(--bg-canvas)",
         }}
       />
     </div>

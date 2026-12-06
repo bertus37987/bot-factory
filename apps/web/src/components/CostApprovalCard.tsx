@@ -36,42 +36,46 @@ export function CostApprovalCard({ approval, projectName, onRespond }: CostAppro
       <div className="cost-approval-header">
         <div className="cost-approval-title-row">
           {isModelSwap ? (
-            <Cpu size={14} strokeWidth={1.7} color="var(--accent-orange-ink)" />
+            <Cpu size={14} strokeWidth={1.7} color="var(--accent-orange-ink)" aria-hidden="true" />
           ) : (
-            <ShieldAlert size={14} strokeWidth={1.7} color="var(--status-danger-ink)" />
+            <ShieldAlert size={14} strokeWidth={1.7} color="var(--status-danger-ink)" aria-hidden="true" />
           )}
-          <strong className="cost-approval-title">
-            {isModelSwap ? `Model Swap Approval · ${approval.agentName}` : `Fire Bot Approval · ${approval.agentName}`}
-          </strong>
-          {projectName && <span className="mono-tag">{projectName}</span>}
+          <strong className="cost-approval-title">{approval.agentName}</strong>
+          <span className={`pill ${isModelSwap ? "accent" : "danger"}`}>
+            {isModelSwap ? "Model swap" : "Fire bot"}
+          </span>
         </div>
-        <span className="mono-tag">Cost-Safety Gate</span>
+        {projectName && <span className="mono-tag">{projectName}</span>}
       </div>
 
       <div className="cost-approval-body">
         {isModelSwap ? (
           <p className="cost-approval-row">
-            <strong>Change:</strong>{" "}
+            <strong>Change</strong>
             <code>
               {approval.currentProvider}/{approval.currentModel}
-            </code>{" "}
-            -&gt;{" "}
+            </code>
+            <span aria-hidden="true">-&gt;</span>
             <code>
               {approval.targetProvider}/{approval.targetModel}
             </code>
           </p>
         ) : (
           <p className="cost-approval-row">
-            <strong>Action:</strong> Permanently stop/fire <strong>{approval.agentName}</strong> (
-            <code>
-              {approval.currentProvider}/{approval.currentModel}
-            </code>
-            )
+            <strong>Action</strong>
+            <span>
+              Permanently stop/fire <strong>{approval.agentName}</strong> (
+              <code>
+                {approval.currentProvider}/{approval.currentModel}
+              </code>
+              )
+            </span>
           </p>
         )}
         {approval.reason && (
           <p className="cost-approval-row">
-            <strong>Reason:</strong> {approval.reason}
+            <strong>Reason</strong>
+            <span>{approval.reason}</span>
           </p>
         )}
       </div>

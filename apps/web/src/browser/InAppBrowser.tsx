@@ -58,19 +58,7 @@ class ViewerErrorBoundary extends Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div
-          className="iab-error-banner"
-          role="alert"
-          style={{
-            margin: 16,
-            padding: "10px 14px",
-            borderRadius: "var(--radius-md)",
-            border: "1px solid var(--status-danger-border)",
-            background: "var(--status-danger-bg)",
-            color: "var(--status-danger-ink)",
-            fontSize: "var(--text-sm)",
-          }}
-        >
+        <div className="iab-error-banner is-danger" role="alert">
           {this.props.fallbackTitle}: {this.state.message || "Unexpected viewer error."}
         </div>
       );
@@ -256,20 +244,7 @@ export function InAppBrowser({
   const canForward = historyIdxRef.current < historyRef.current.length - 1;
 
   return (
-    <div
-      className={`iab-root iab-shell ${effectiveDockMode === "fullscreen" ? "iab-expanded" : ""}`}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        minHeight: 0,
-        background: "var(--bg-canvas)",
-        color: "var(--ink-primary)",
-        fontFamily: "var(--font-sans)",
-        position: "relative",
-        overflow: "hidden",
-      }}
-    >
+    <div className={`iab-root iab-shell ${effectiveDockMode === "fullscreen" ? "iab-expanded" : ""}`.trim()}>
       <BrowserChrome
         project={project}
         tabs={tabs}
@@ -310,34 +285,16 @@ export function InAppBrowser({
       {/* ============================ CONTENT CANVAS ============================ */}
       <div
         className="iab-canvas iab-body"
-        style={{
-          flex: 1,
-          minHeight: 0,
-          position: "relative",
-          background: "var(--bg-canvas)",
-          overflow: "hidden",
-        }}
+        id={activeTabId ? `iab-panel-${activeTabId}` : "iab-panel-empty"}
+        role="tabpanel"
+        aria-labelledby={activeTabId ? `iab-tab-${activeTabId}` : undefined}
+        aria-label={activeTabId ? undefined : "Browser canvas"}
+        tabIndex={-1}
       >
         {!activeTab && (
-          <div
-            className="iab-empty"
-            style={{
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 8,
-              padding: 24,
-              textAlign: "center",
-              color: "var(--ink-muted)",
-              fontSize: "var(--text-sm)",
-            }}
-          >
-            <Globe size={22} strokeWidth={1.4} color="var(--ink-faint)" />
-            <span>
-              No tab open — click <b>+</b> above to open docs, images, 3D assets, code files, Git diff, or a local URL.
-            </span>
+          <div className="iab-empty">
+            <Globe size={22} strokeWidth={1.4} aria-hidden="true" />
+            <span>No tab open. Use the plus button above to open docs, images, 3D assets, code, Git diff, or a local URL.</span>
           </div>
         )}
 
@@ -370,19 +327,7 @@ export function InAppBrowser({
           <ViewerErrorBoundary key={`${activeTab.id}:${reloadNonce}`} fallbackTitle="3D viewport error">
             <Suspense
               fallback={
-                <div
-                  className="model3d-stage"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    background: "var(--stage-3d-bg, var(--bg-surface-subtle))",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: "var(--ink-muted)",
-                    fontSize: "var(--text-sm)",
-                  }}
-                >
+                <div className="model3d-stage is-loading">
                   Loading 3D viewport...
                 </div>
               }
@@ -452,19 +397,8 @@ export function InAppBrowser({
           activeTab.kind !== "diff" &&
           activeTab.kind !== "web" &&
           activeTab.kind !== "surveillance" && (
-          <div
-            className="iab-error-banner"
-            style={{
-              margin: 16,
-              padding: "10px 14px",
-              borderRadius: "var(--radius-md)",
-              border: "1px solid var(--status-warning-border)",
-              background: "var(--status-warning-bg)",
-              color: "var(--status-warning-ink)",
-              fontSize: "var(--text-sm)",
-            }}
-          >
-            No project selected — unable to load workspace file.
+          <div className="iab-error-banner is-warning" role="status">
+            No project selected, so this workspace file cannot load.
           </div>
         )}
       </div>

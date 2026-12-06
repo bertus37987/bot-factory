@@ -8,6 +8,7 @@ import {
   useState,
   type CSSProperties,
   type JSX,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -30,6 +31,33 @@ export interface FloatRect {
   y: number;
   w: number;
   h: number;
+}
+
+function resizeFloatRect(startRect: FloatRect, dir: ResizeHandleDir, dx: number, dy: number): FloatRect {
+  const { vw, vh } = viewportSize();
+  const minW = Math.min(FLOAT_MIN_W, Math.max(240, vw - VIEWPORT_PAD_LEFT - VIEWPORT_PAD));
+  const minH = Math.min(FLOAT_MIN_H, Math.max(200, vh - VIEWPORT_PAD * 2));
+
+  let { x, y, w, h } = startRect;
+  if (dir.includes("e")) {
+    w = clamp(startRect.w + dx, minW, Math.max(minW, vw - startRect.x - VIEWPORT_PAD));
+  }
+  if (dir.includes("s")) {
+    h = clamp(startRect.h + dy, minH, Math.max(minH, vh - startRect.y - VIEWPORT_PAD));
+  }
+  if (dir.includes("w")) {
+    const rightEdge = startRect.x + startRect.w;
+    const nextX = clamp(startRect.x + dx, VIEWPORT_PAD_LEFT, rightEdge - minW);
+    x = nextX;
+    w = rightEdge - nextX;
+  }
+  if (dir.includes("n")) {
+    const bottomEdge = startRect.y + startRect.h;
+    const nextY = clamp(startRect.y + dy, VIEWPORT_PAD, bottomEdge - minH);
+    y = nextY;
+    h = bottomEdge - nextY;
+  }
+  return { x, y, w, h };
 }
 
 export interface BrowserShellContextValue {
@@ -278,32 +306,7 @@ export function BrowserWorkspaceShell({
     }
 
     const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      const { vw, vh } = viewportSize();
-      const minW = Math.min(FLOAT_MIN_W, Math.max(240, vw - VIEWPORT_PAD_LEFT - VIEWPORT_PAD));
-      const minH = Math.min(FLOAT_MIN_H, Math.max(200, vh - VIEWPORT_PAD * 2));
-
-      let { x, y, w, h } = startRect;
-      if (dir.includes("e")) {
-        w = clamp(startRect.w + dx, minW, Math.max(minW, vw - startRect.x - VIEWPORT_PAD));
-      }
-      if (dir.includes("s")) {
-        h = clamp(startRect.h + dy, minH, Math.max(minH, vh - startRect.y - VIEWPORT_PAD));
-      }
-      if (dir.includes("w")) {
-        const rightEdge = startRect.x + startRect.w;
-        const nextX = clamp(startRect.x + dx, VIEWPORT_PAD_LEFT, rightEdge - minW);
-        x = nextX;
-        w = rightEdge - nextX;
-      }
-      if (dir.includes("n")) {
-        const bottomEdge = startRect.y + startRect.h;
-        const nextY = clamp(startRect.y + dy, VIEWPORT_PAD, bottomEdge - minH);
-        y = nextY;
-        h = bottomEdge - nextY;
-      }
-      setFloatRect({ x, y, w, h });
+      setFloatRect(resizeFloatRect(startRect, dir, ev.clientX - startX, ev.clientY - startY));
     };
 
     const cleanup = () => {
@@ -327,6 +330,23 @@ export function BrowserWorkspaceShell({
     window.addEventListener("pointercancel", onUp);
   };
 
+  const nudgeFloatHandle = (dir: ResizeHandleDir, e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (dockMode !== "float") return;
+    const step = e.shiftKey ? 32 : 8;
+    let dx = 0;
+    let dy = 0;
+    if (e.key === "ArrowLeft") dx = -step;
+    else if (e.key === "ArrowRight") dx = step;
+    else if (e.key === "ArrowUp") dy = -step;
+    else if (e.key === "ArrowDown") dy = step;
+    else return;
+    e.preventDefault();
+    const next = resizeFloatRect(floatRectRef.current, dir, dx, dy);
+    floatRectRef.current = next;
+    setFloatRect(next);
+    writeStoredFloatRect(next);
+  };
+
   const ctxValue = useMemo<BrowserShellContextValue>(
     () => ({ dockMode, onStartFloatDrag }),
     [dockMode, onStartFloatDrag],
@@ -337,14 +357,8 @@ export function BrowserWorkspaceShell({
   const contentInner = (
     <BrowserShellContext.Provider value={ctxValue}>
       <div
-        style={{
-          flex: 1,
-          minWidth: 0,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          pointerEvents: floatInteracting ? "none" : "auto",
-        }}
+        className={`browser-shell-content ${floatInteracting ? "is-dragging" : ""}`.trim()}
+        style={floatInteracting ? { pointerEvents: "none" } : undefined}
       >
         {renderedChildren}
       </div>
@@ -356,18 +370,8 @@ export function BrowserWorkspaceShell({
       <section
         data-testid="browser-workspace-shell"
         data-dock-mode="fullscreen"
+        aria-label="Browser workspace"
         className={`browser-workspace-shell browser-sidebar-pane expanded ${className ?? ""}`.trim()}
-        style={{
-          flex: 1,
-          width: "100%",
-          height: "100%",
-          minWidth: 0,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          background: "var(--bg-canvas)",
-          position: "relative",
-        }}
       >
         {contentInner}
       </section>
@@ -379,18 +383,9 @@ export function BrowserWorkspaceShell({
       <aside
         data-testid="browser-workspace-shell"
         data-dock-mode="bottom"
+        aria-label="Browser workspace"
         className={`browser-workspace-shell browser-bottom-pane ${className ?? ""}`.trim()}
-        style={{
-          height: bottomHeight,
-          width: "100%",
-          flexShrink: 0,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          background: "var(--bg-canvas)",
-          borderTop: "1px solid var(--border-hairline)",
-          position: "relative",
-        }}
+        style={{ height: bottomHeight }}
       >
         <ResizeSplitter
           orientation="horizontal"
@@ -412,52 +407,46 @@ export function BrowserWorkspaceShell({
         data-testid="browser-workspace-shell"
         data-dock-mode="float"
         aria-label="Floating browser window"
-        className={`browser-workspace-shell browser-float-pane ${className ?? ""}`.trim()}
-        style={{
-          position: "fixed",
-          left: floatRect.x,
-          top: floatRect.y,
-          width: floatRect.w,
-          height: floatRect.h,
-          zIndex: 45,
-          display: "flex",
-          flexDirection: "column",
-          background: "var(--bg-elevated, var(--bg-canvas))",
-          border: "1px solid var(--border-strong)",
-          borderRadius: "var(--radius-lg, 10px)",
-          boxShadow: "var(--shadow-modal, 0 18px 48px rgba(0, 0, 0, 0.28))",
-          overflow: "visible",
-        }}
+        className={`browser-workspace-shell browser-float-pane ${floatInteracting ? "is-dragging" : ""} ${
+          className ?? ""
+        }`.trim()}
+        style={{ left: floatRect.x, top: floatRect.y, width: floatRect.w, height: floatRect.h }}
       >
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            minHeight: 0,
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-            borderRadius: "inherit",
-          }}
-        >
-          {contentInner}
-        </div>
-        {FLOAT_HANDLES.map((h) => (
-          <div
-            key={h.dir}
-            data-resize-handle={h.dir}
-            aria-hidden="true"
-            onPointerDown={(e) => startFloatHandleResize(h.dir, e)}
-            style={{
-              position: "absolute",
-              zIndex: 2,
-              cursor: h.cursor,
-              touchAction: "none",
-              userSelect: "none",
-              ...h.style,
-            }}
-          />
-        ))}
+        {contentInner}
+        {FLOAT_HANDLES.map((h) => {
+          const isEdge = h.dir === "n" || h.dir === "s" || h.dir === "e" || h.dir === "w";
+          const isHorizontalEdge = h.dir === "n" || h.dir === "s";
+          const { vw, vh } = viewportSize();
+          const axisValue = isHorizontalEdge ? floatRect.h : floatRect.w;
+          const axisMin = isHorizontalEdge
+            ? Math.min(FLOAT_MIN_H, Math.max(200, vh - VIEWPORT_PAD * 2))
+            : Math.min(FLOAT_MIN_W, Math.max(240, vw - VIEWPORT_PAD_LEFT - VIEWPORT_PAD));
+          const axisMax = isHorizontalEdge
+            ? Math.max(axisMin, vh - VIEWPORT_PAD * 2)
+            : Math.max(axisMin, vw - VIEWPORT_PAD_LEFT - VIEWPORT_PAD);
+
+          return (
+            <div
+              key={h.dir}
+              className="browser-float-handle"
+              data-resize-handle={h.dir}
+              {...(isEdge
+                ? {
+                    role: "separator",
+                    tabIndex: 0,
+                    "aria-label": `Resize floating window ${h.dir === "n" || h.dir === "s" ? "height" : "width"}`,
+                    "aria-orientation": isHorizontalEdge ? "horizontal" : "vertical",
+                    "aria-valuenow": Math.round(axisValue),
+                    "aria-valuemin": Math.round(axisMin),
+                    "aria-valuemax": Math.round(axisMax),
+                  }
+                : { "aria-hidden": true as const })}
+              onPointerDown={(e) => startFloatHandleResize(h.dir, e)}
+              onKeyDown={isEdge ? (e) => nudgeFloatHandle(h.dir, e) : undefined}
+              style={{ cursor: h.cursor, ...h.style }}
+            />
+          );
+        })}
       </section>
     );
   }
@@ -467,18 +456,9 @@ export function BrowserWorkspaceShell({
     <aside
       data-testid="browser-workspace-shell"
       data-dock-mode="right"
+      aria-label="Browser workspace"
       className={`browser-workspace-shell browser-sidebar-pane ${className ?? ""}`.trim()}
-      style={{
-        width: rightWidth,
-        height: "100%",
-        flexShrink: 0,
-        minHeight: 0,
-        display: "flex",
-        flexDirection: "row",
-        background: "var(--bg-canvas)",
-        borderLeft: "1px solid var(--border-hairline)",
-        position: "relative",
-      }}
+      style={{ width: rightWidth }}
     >
       <ResizeSplitter
         orientation="vertical"

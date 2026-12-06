@@ -76,44 +76,33 @@ export interface BrowserChromeProps {
 
 function TabKindIcon({ kind, size = 13 }: { kind: BrowserTabKind; size?: number }) {
   const sw = 1.6;
-  const color = "var(--ink-secondary)";
+  // Icons inherit ink from the owning class so the active tab changes one colour, not two.
   switch (kind) {
     case "doc":
-      return <FileText size={size} strokeWidth={sw} color={color} />;
+      return <FileText size={size} strokeWidth={sw} />;
     case "image":
-      return <ImageIcon size={size} strokeWidth={sw} color={color} />;
+      return <ImageIcon size={size} strokeWidth={sw} />;
     case "model_3d":
-      return <Box size={size} strokeWidth={sw} color={color} />;
+      return <Box size={size} strokeWidth={sw} />;
     case "code":
-      return <FileCode2 size={size} strokeWidth={sw} color={color} />;
+      return <FileCode2 size={size} strokeWidth={sw} />;
     case "diff":
-      return <GitCompareArrows size={size} strokeWidth={sw} color={color} />;
+      return <GitCompareArrows size={size} strokeWidth={sw} />;
     case "web":
-      return <Globe size={size} strokeWidth={sw} color={color} />;
+      return <Globe size={size} strokeWidth={sw} />;
     case "variants":
-      return <Layers size={size} strokeWidth={sw} color={color} />;
+      return <Layers size={size} strokeWidth={sw} />;
     case "surveillance":
-      return <Activity size={size} strokeWidth={sw} color={color} />;
+      return <Activity size={size} strokeWidth={sw} />;
     case "terminal":
-      return <Terminal size={size} strokeWidth={sw} color={color} />;
+      return <Terminal size={size} strokeWidth={sw} />;
   }
 }
 
 function QuickGroup({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="iab-quickgroup" style={{ marginBottom: 6 }}>
-      <div
-        style={{
-          fontSize: "var(--text-2xs)",
-          fontWeight: "var(--weight-semibold)",
-          letterSpacing: "var(--tracking-wide)",
-          textTransform: "uppercase",
-          color: "var(--ink-faint)",
-          padding: "5px 8px 3px",
-        }}
-      >
-        {label}
-      </div>
+    <div className="iab-quickgroup" role="group" aria-label={label}>
+      <div className="iab-quickgroup-label">{label}</div>
       {children}
     </div>
   );
@@ -131,55 +120,20 @@ function QuickItem({
   onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      className="iab-quickitem drawer-item"
-      onClick={onClick}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-        width: "100%",
-        textAlign: "left",
-        padding: "5px 8px",
-        borderRadius: "var(--radius-sm)",
-      }}
-    >
-      <span style={{ flexShrink: 0, display: "inline-flex" }}>{icon}</span>
-      <span style={{ minWidth: 0, flex: 1 }}>
-        <span
-          style={{
-            display: "block",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            fontSize: "var(--text-xs)",
-            color: "var(--ink-primary)",
-          }}
-        >
-          {primary}
-        </span>
-        {secondary && (
-          <span
-            style={{
-              display: "block",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              color: "var(--ink-muted)",
-              fontSize: "var(--text-2xs)",
-            }}
-          >
-            {secondary}
-          </span>
-        )}
+    <button type="button" className="iab-quickitem drawer-item" onClick={onClick}>
+      <span className="iab-quickitem-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="iab-quickitem-body">
+        <span className="iab-quickitem-title">{primary}</span>
+        {secondary && <span className="iab-quickitem-sub">{secondary}</span>}
       </span>
     </button>
   );
 }
 
 function QuickEmpty({ text }: { text: string }) {
-  return <div style={{ padding: "4px 8px", color: "var(--ink-faint)", fontSize: "var(--text-2xs)" }}>{text}</div>;
+  return <div className="iab-quickempty">{text}</div>;
 }
 
 function artifactToTabKind(kind: ArtifactEntry["kind"]): BrowserTabKind {
@@ -232,6 +186,12 @@ export function BrowserChrome({
 
   const projectId = project?.id ?? "";
 
+  const closeQuickOpen = () => {
+    setQuickOpenVisible(false);
+    setWebUrlError(null);
+    addBtnRef.current?.focus();
+  };
+
   useEffect(() => {
     if (!quickOpenVisible) return;
     const focusTimer = setTimeout(() => quickSearchRef.current?.focus(), 0);
@@ -277,8 +237,7 @@ export function BrowserChrome({
 
   const openQuickItem = (tab: Omit<BrowserTab, "id">) => {
     onOpenTab(tab);
-    setQuickOpenVisible(false);
-    setWebUrlError(null);
+    closeQuickOpen();
     onClearOmniboxFeedback();
   };
 
@@ -404,7 +363,7 @@ export function BrowserChrome({
     if (totalMatches > 1) {
       setFileQuery(cleanPath);
       setQuickOpenVisible(true);
-      onSetOmniboxFeedback(`Multiple matches for "${cleanPath}" — select a file from Quick Open.`);
+      onSetOmniboxFeedback(`Multiple matches for "${cleanPath}". Pick one from Quick Open.`);
       return;
     }
 
@@ -435,27 +394,8 @@ export function BrowserChrome({
   };
 
   const segments = activeTab ? breadcrumbSegments(activeTab) : [];
-
-  const iconBtnStyle: React.CSSProperties = {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: 26,
-    height: 24,
-    border: "1px solid transparent",
-    background: "transparent",
-    borderRadius: "var(--radius-sm)",
-    cursor: "pointer",
-    color: "var(--ink-secondary)",
-    flexShrink: 0,
-  };
-
-  const dockBtnStyle = (active: boolean): React.CSSProperties => ({
-    ...iconBtnStyle,
-    background: active ? "var(--bg-active)" : "transparent",
-    borderColor: active ? "var(--border-strong)" : "transparent",
-    color: active ? "var(--ink-primary)" : "var(--ink-muted)",
-  });
+  const activePanelId = activeTabId ? `iab-panel-${activeTabId}` : undefined;
+  const quickOpenId = "iab-quickopen";
 
   const handleTabbarPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (dockMode !== "float" || !onStartFloatDrag) return;
@@ -470,60 +410,21 @@ export function BrowserChrome({
     <>
       {/* ============================ ROW 1: TAB BAR ============================ */}
       <div
-        className="iab-tabbar browser-chrome-tabs"
+        className={`iab-tabbar browser-chrome-tabs ${dockMode === "float" ? "is-float" : ""}`.trim()}
         onPointerDown={handleTabbarPointerDown}
-        style={{
-          height: 36,
-          flexShrink: 0,
-          display: "flex",
-          alignItems: "flex-end",
-          background: "var(--bg-surface)",
-          borderBottom: "1px solid var(--border-hairline)",
-          paddingLeft: 6,
-          paddingRight: 4,
-          gap: 4,
-          cursor: dockMode === "float" ? "grab" : undefined,
-        }}
       >
-        <div
-          className="iab-tabstrip browser-tablist"
-          role="tablist"
-          aria-label="Browser tabs"
-          style={{
-            display: "flex",
-            alignItems: "flex-end",
-            gap: 2,
-            flex: 1,
-            minWidth: 0,
-            overflowX: "auto",
-            scrollbarWidth: "none",
-          }}
-        >
+        <div className="iab-tabstrip browser-tablist" role="tablist" aria-label="Browser tabs">
           {tabs.map((tab, idx) => {
             const active = tab.id === activeTabId;
             return (
               <div
                 key={tab.id}
-                className={`iab-tab browser-tab ${active ? "active" : ""}`}
+                className={`iab-tab browser-tab ${active ? "active" : ""}`.trim()}
                 onAuxClick={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
                     onCloseTab(tab.id);
                   }
-                }}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  height: 30,
-                  maxWidth: 196,
-                  minWidth: 0,
-                  background: active ? "var(--bg-canvas)" : "transparent",
-                  border: active ? "1px solid var(--border-hairline)" : "1px solid transparent",
-                  borderBottom: active ? "1px solid var(--bg-canvas)" : "1px solid transparent",
-                  marginBottom: active ? -1 : 0,
-                  borderRadius: "7px 7px 0 0",
-                  flexShrink: 0,
-                  paddingRight: 4,
                 }}
               >
                 <button
@@ -533,38 +434,17 @@ export function BrowserChrome({
                   }}
                   type="button"
                   role="tab"
+                  id={`iab-tab-${tab.id}`}
                   aria-selected={active}
+                  aria-controls={active ? activePanelId : undefined}
                   tabIndex={active ? 0 : -1}
                   title={tab.target}
                   className="iab-tab-trigger browser-tab-btn"
                   onClick={() => onSelectTab(tab.id)}
                   onKeyDown={(e) => handleTabKeyDown(e, idx, tab.id)}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    height: "100%",
-                    padding: "0 4px 0 10px",
-                    minWidth: 0,
-                    border: "none",
-                    background: "transparent",
-                    cursor: "pointer",
-                    fontSize: "var(--text-xs)",
-                    fontWeight: active ? "var(--weight-medium)" : "var(--weight-regular)",
-                    color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
-                  }}
                 >
                   <TabKindIcon kind={tab.kind} />
-                  <span
-                    style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      maxWidth: 132,
-                    }}
-                  >
-                    {tab.label}
-                  </span>
+                  <span className="iab-tab-label">{tab.label}</span>
                 </button>
                 <button
                   type="button"
@@ -572,18 +452,6 @@ export function BrowserChrome({
                   aria-label={`Close ${tab.label}`}
                   title={`Close ${tab.label}`}
                   onClick={() => onCloseTab(tab.id)}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    width: 18,
-                    height: 18,
-                    border: "none",
-                    borderRadius: 4,
-                    cursor: "pointer",
-                    padding: 0,
-                    flexShrink: 0,
-                  }}
                 >
                   <X size={11} strokeWidth={1.8} />
                 </button>
@@ -594,9 +462,10 @@ export function BrowserChrome({
           <button
             ref={addBtnRef}
             type="button"
-            className="iab-add-tab"
+            className={`iab-add-tab ${quickOpenVisible ? "active" : ""}`.trim()}
             aria-label="Open new browser tab"
             aria-expanded={quickOpenVisible}
+            aria-controls={quickOpenId}
             aria-haspopup="dialog"
             title="Open doc, image, 3D model, code, diff, or local URL"
             onClick={() => {
@@ -604,75 +473,57 @@ export function BrowserChrome({
               setFileQuery("");
               setWebUrlError(null);
             }}
-            style={{
-              ...iconBtnStyle,
-              width: 26,
-              height: 26,
-              marginBottom: 2,
-              marginLeft: 2,
-              border: quickOpenVisible ? "1px solid var(--border-strong)" : "1px solid transparent",
-              background: quickOpenVisible ? "var(--bg-active)" : "transparent",
-            }}
           >
             <Plus size={14} strokeWidth={1.6} />
           </button>
         </div>
 
         {/* Right Chrome Actions: 4-Mode Dock Switcher + Close */}
-        <div
-          className="iab-dock-switcher"
-          role="group"
-          aria-label="Browser layout mode"
-          style={{ display: "flex", alignItems: "center", gap: 2, paddingBottom: 5, flexShrink: 0 }}
-        >
+        <div className="iab-dock-switcher" role="group" aria-label="Browser layout mode">
           <button
             type="button"
-            className={`iab-chrome-btn iab-dock-right ${dockMode === "right" ? "active" : ""}`}
+            className="iab-chrome-btn iab-dock-btn iab-dock-right"
             aria-label="Dock Right"
             aria-pressed={dockMode === "right"}
             title="Dock Right"
             data-dock-btn="right"
             onClick={() => onChangeDockMode("right")}
-            style={dockBtnStyle(dockMode === "right")}
           >
             <PanelRight size={13} strokeWidth={1.6} />
           </button>
 
           <button
             type="button"
-            className={`iab-chrome-btn iab-dock-bottom ${dockMode === "bottom" ? "active" : ""}`}
+            className="iab-chrome-btn iab-dock-btn iab-dock-bottom"
             aria-label="Dock Bottom"
             aria-pressed={dockMode === "bottom"}
             title="Dock Bottom"
             data-dock-btn="bottom"
             onClick={() => onChangeDockMode("bottom")}
-            style={dockBtnStyle(dockMode === "bottom")}
           >
             <PanelBottom size={13} strokeWidth={1.6} />
           </button>
 
           <button
             type="button"
-            className={`iab-chrome-btn iab-dock-float ${dockMode === "float" ? "active" : ""}`}
+            className="iab-chrome-btn iab-dock-btn iab-dock-float"
             aria-label="Float"
             aria-pressed={dockMode === "float"}
             title="Float Window"
             data-dock-btn="float"
             onClick={() => onChangeDockMode("float")}
-            style={dockBtnStyle(dockMode === "float")}
           >
             <AppWindow size={13} strokeWidth={1.6} />
           </button>
 
           <button
             type="button"
-            className={`iab-chrome-btn iab-expand ${dockMode === "fullscreen" ? "active" : ""}`}
+            className="iab-chrome-btn iab-dock-btn iab-expand"
             aria-label={dockMode === "fullscreen" ? "Restore browser size" : "Fullscreen"}
             aria-pressed={dockMode === "fullscreen"}
             title={dockMode === "fullscreen" ? "Restore" : "Fullscreen"}
             data-dock-btn="fullscreen"
             onClick={() => onChangeDockMode(dockMode === "fullscreen" ? "right" : "fullscreen")}
-            style={dockBtnStyle(dockMode === "fullscreen")}
           >
             {dockMode === "fullscreen" ? (
               <Minimize2 size={13} strokeWidth={1.6} />
@@ -683,11 +534,10 @@ export function BrowserChrome({
 
           <button
             type="button"
-            className="iab-chrome-btn iab-close"
+            className="iab-chrome-btn iab-icon-btn iab-close"
             aria-label="Close browser"
             title="Close browser"
             onClick={onCloseSidebar}
-            style={iconBtnStyle}
           >
             <X size={14} strokeWidth={1.6} />
           </button>
@@ -695,83 +545,56 @@ export function BrowserChrome({
       </div>
 
       {/* ========================= ROW 2: ADDRESS BAR =========================== */}
-      <div
-        className="iab-addressbar browser-chrome-nav"
-        style={{
-          height: 34,
-          flexShrink: 0,
-          display: "flex",
-          alignItems: "center",
-          gap: 4,
-          background: "var(--bg-canvas)",
-          borderBottom: "1px solid var(--border-subtle)",
-          padding: "0 8px",
-        }}
-      >
+      <div className="iab-addressbar browser-chrome-nav">
         <button
           type="button"
-          className="iab-nav-btn"
+          className="iab-nav-btn iab-icon-btn"
           aria-label="Back"
           title="Back"
           disabled={!canBack}
           onClick={onBack}
-          style={{ ...iconBtnStyle, opacity: canBack ? 1 : 0.35, cursor: canBack ? "pointer" : "not-allowed" }}
         >
           <ArrowLeft size={14} strokeWidth={1.6} />
         </button>
 
         <button
           type="button"
-          className="iab-nav-btn"
+          className="iab-nav-btn iab-icon-btn"
           aria-label="Forward"
           title="Forward"
           disabled={!canForward}
           onClick={onForward}
-          style={{ ...iconBtnStyle, opacity: canForward ? 1 : 0.35, cursor: canForward ? "pointer" : "not-allowed" }}
         >
           <ArrowRight size={14} strokeWidth={1.6} />
         </button>
 
-        <button
-          type="button"
-          className="iab-nav-btn"
-          aria-label="Reload"
-          title="Reload current view"
-          onClick={onReload}
-          style={iconBtnStyle}
-        >
+        <button type="button" className="iab-nav-btn iab-icon-btn" aria-label="Reload" title="Reload current view" onClick={onReload}>
           <RefreshCw size={13} strokeWidth={1.6} />
         </button>
 
         {/* Interactive breadcrumb / URL omnibox */}
         <div
-          className="iab-omnibox browser-omnibox"
+          className={`iab-omnibox browser-omnibox ${omniboxEditing ? "is-editing" : ""} ${
+            omniboxFeedback ? "is-warning" : ""
+          }`.trim()}
+          role={omniboxEditing ? undefined : "button"}
+          tabIndex={omniboxEditing ? undefined : 0}
+          aria-label={omniboxEditing ? undefined : "Edit path or local loopback URL"}
           onClick={() => {
             if (!omniboxEditing) enterOmniboxEdit();
           }}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: "flex",
-            alignItems: "center",
-            height: 24,
-            marginLeft: 4,
-            padding: "0 10px",
-            borderRadius: "var(--radius-pill)",
-            border: omniboxEditing
-              ? "1px solid var(--border-strong)"
-              : omniboxFeedback
-                ? "1px solid var(--status-warning-border)"
-                : "1px solid var(--border-subtle)",
-            background: omniboxEditing ? "var(--bg-canvas)" : "var(--bg-surface-subtle)",
-            cursor: omniboxEditing ? "text" : "pointer",
-            overflow: "hidden",
+          onKeyDown={(e) => {
+            if (omniboxEditing) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              enterOmniboxEdit();
+            }
           }}
         >
           {activeTab?.kind === "web" ? (
-            <Lock size={11} strokeWidth={1.6} color="var(--ink-faint)" style={{ marginRight: 6, flexShrink: 0 }} />
+            <Lock size={11} strokeWidth={1.6} className="iab-omnibox-kind" aria-hidden="true" />
           ) : activeTab ? (
-            <span style={{ marginRight: 6, display: "inline-flex", flexShrink: 0 }}>
+            <span className="iab-omnibox-kind" aria-hidden="true">
               <TabKindIcon kind={activeTab.kind} size={11} />
             </span>
           ) : null}
@@ -802,34 +625,9 @@ export function BrowserChrome({
                   onClearOmniboxFeedback();
                 }
               }}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                border: "none",
-                outline: "none",
-                background: "transparent",
-                fontFamily: "var(--font-mono)",
-                fontSize: "var(--text-xs)",
-                color: "var(--ink-primary)",
-                padding: 0,
-              }}
             />
           ) : (
-            <div
-              className="iab-omnibox-breadcrumbs"
-              title="Click to type a path or local URL"
-              style={{
-                flex: 1,
-                minWidth: 0,
-                display: "flex",
-                alignItems: "center",
-                gap: 2,
-                overflow: "hidden",
-                fontFamily: "var(--font-mono)",
-                fontSize: "var(--text-xs)",
-                color: "var(--ink-secondary)",
-              }}
-            >
+            <div className="iab-omnibox-breadcrumbs" title="Click to type a path or local URL">
               {segments.map((seg, idx) => {
                 const isLast = idx === segments.length - 1;
                 const isFolderPrefix =
@@ -837,19 +635,8 @@ export function BrowserChrome({
                   (activeTab.kind === "code" || activeTab.kind === "doc") &&
                   !(activeTab.kind === "code" && idx === 0);
                 return (
-                  <span
-                    key={`${seg}-${idx}`}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 2,
-                      minWidth: 0,
-                      flexShrink: isLast ? 1 : 0,
-                    }}
-                  >
-                    {idx > 0 && (
-                      <ChevronRight size={11} strokeWidth={1.6} color="var(--ink-faint)" style={{ flexShrink: 0 }} />
-                    )}
+                  <span key={`${seg}-${idx}`} className={`iab-crumb ${isLast ? "is-current" : ""}`.trim()}>
+                    {idx > 0 && <ChevronRight size={11} strokeWidth={1.6} className="iab-crumb-sep" aria-hidden="true" />}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -863,20 +650,6 @@ export function BrowserChrome({
                           enterOmniboxEdit(activeTab.target);
                         }
                       }}
-                      style={{
-                        border: "none",
-                        background: "transparent",
-                        padding: "1px 3px",
-                        borderRadius: "var(--radius-xs)",
-                        cursor: "pointer",
-                        color: isLast ? "var(--ink-primary)" : "var(--ink-muted)",
-                        fontWeight: isLast ? "var(--weight-medium)" : "var(--weight-regular)",
-                        fontFamily: "inherit",
-                        fontSize: "inherit",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
                     >
                       {seg}
                     </button>
@@ -889,40 +662,16 @@ export function BrowserChrome({
 
         {/* Viewer-specific Row 2 Action Slot */}
         {activeTab?.kind === "image" && (
-          <div
-            className="image-zoom-toolbar"
-            role="group"
-            aria-label="Image zoom"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 2,
-              padding: 2,
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-surface-subtle)",
-              border: "1px solid var(--border-hairline)",
-              flexShrink: 0,
-            }}
-          >
+          <div className="iab-seg-toolbar image-zoom-toolbar" role="group" aria-label="Image zoom">
             {(["75%", "100%", "fit"] as ImageZoomMode[]).map((z) => {
               const selected = imageZoom === z;
               return (
                 <button
                   key={z}
                   type="button"
+                  className="iab-seg"
                   aria-pressed={selected}
                   onClick={() => onChangeImageZoom(z)}
-                  style={{
-                    border: "none",
-                    borderRadius: "var(--radius-xs)",
-                    padding: "2px 7px",
-                    fontSize: "var(--text-2xs)",
-                    fontWeight: selected ? "var(--weight-semibold)" : "var(--weight-medium)",
-                    background: selected ? "var(--bg-elevated, var(--bg-canvas))" : "transparent",
-                    color: selected ? "var(--ink-primary)" : "var(--ink-muted)",
-                    boxShadow: selected ? "0 1px 2px rgba(0, 0, 0, 0.14)" : "none",
-                    cursor: "pointer",
-                  }}
                 >
                   {z === "fit" ? "Fit" : z}
                 </button>
@@ -932,40 +681,16 @@ export function BrowserChrome({
         )}
 
         {activeTab?.kind === "model_3d" && (
-          <div
-            className="model3d-preset-toolbar"
-            role="group"
-            aria-label="3D viewport presets"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 2,
-              padding: 2,
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-surface-subtle)",
-              border: "1px solid var(--border-hairline)",
-              flexShrink: 0,
-            }}
-          >
+          <div className="iab-seg-toolbar model3d-preset-toolbar" role="group" aria-label="3D viewport presets">
             {(["Iso", "Front", "Top"] as Model3DPreset[]).map((preset) => {
               const selected = model3dPreset === preset;
               return (
                 <button
                   key={preset}
                   type="button"
+                  className="iab-seg"
                   aria-pressed={selected}
                   onClick={() => onSelectModel3DPreset(preset)}
-                  style={{
-                    border: "none",
-                    borderRadius: "var(--radius-xs)",
-                    padding: "2px 7px",
-                    fontSize: "var(--text-2xs)",
-                    fontWeight: selected ? "var(--weight-semibold)" : "var(--weight-medium)",
-                    background: selected ? "var(--bg-elevated, var(--bg-canvas))" : "transparent",
-                    color: selected ? "var(--ink-primary)" : "var(--ink-muted)",
-                    boxShadow: selected ? "0 1px 2px rgba(0, 0, 0, 0.14)" : "none",
-                    cursor: "pointer",
-                  }}
                 >
                   {preset}
                 </button>
@@ -973,18 +698,9 @@ export function BrowserChrome({
             })}
             <button
               type="button"
+              className="iab-seg"
               aria-pressed={model3dWireframe}
               onClick={onToggleModel3DWireframe}
-              style={{
-                border: "none",
-                borderRadius: "var(--radius-xs)",
-                padding: "2px 7px",
-                fontSize: "var(--text-2xs)",
-                fontWeight: model3dWireframe ? "var(--weight-semibold)" : "var(--weight-medium)",
-                background: model3dWireframe ? "var(--accent-orange-soft)" : "transparent",
-                color: model3dWireframe ? "var(--accent-orange)" : "var(--ink-muted)",
-                cursor: "pointer",
-              }}
             >
               Wire
             </button>
@@ -994,35 +710,9 @@ export function BrowserChrome({
 
       {/* Omnibox validation / lookup feedback bar */}
       {omniboxFeedback && (
-        <div
-          role="status"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            padding: "5px 10px",
-            background: "var(--status-warning-bg)",
-            borderBottom: "1px solid var(--status-warning-border)",
-            color: "var(--status-warning-ink)",
-            fontSize: "var(--text-2xs)",
-            flexShrink: 0,
-          }}
-        >
+        <div className="iab-warnbar" role="status">
           <span>{omniboxFeedback}</span>
-          <button
-            type="button"
-            aria-label="Dismiss notice"
-            onClick={onClearOmniboxFeedback}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: "inherit",
-              cursor: "pointer",
-              padding: 2,
-              display: "inline-flex",
-            }}
-          >
+          <button type="button" className="iab-warnbar-dismiss" aria-label="Dismiss notice" onClick={onClearOmniboxFeedback}>
             <X size={11} strokeWidth={1.8} />
           </button>
         </div>
@@ -1031,41 +721,14 @@ export function BrowserChrome({
       {/* ======================== QUICK-OPEN POPOVER ============================ */}
       {quickOpenVisible && (
         <>
-          <div
-            className="iab-popover-backdrop"
-            onClick={() => {
-              setQuickOpenVisible(false);
-              setWebUrlError(null);
-            }}
-            style={{ position: "absolute", inset: 0, zIndex: 30 }}
-          />
-          <div
-            className="iab-quickopen"
-            role="dialog"
-            aria-label="Quick Open"
-            style={{
-              position: "absolute",
-              top: 38,
-              left: 8,
-              width: 316,
-              maxWidth: "calc(100% - 16px)",
-              maxHeight: 440,
-              overflowY: "auto",
-              background: "var(--bg-elevated, var(--bg-canvas))",
-              border: "1px solid var(--border-strong)",
-              borderRadius: "var(--radius-lg)",
-              boxShadow: "var(--shadow-popover)",
-              zIndex: 31,
-              padding: 8,
-              fontSize: "var(--text-xs)",
-            }}
-          >
+          <div className="iab-popover-backdrop" aria-hidden="true" onClick={closeQuickOpen} />
+          <div className="iab-quickopen" id={quickOpenId} role="dialog" aria-label="Quick Open">
             <QuickGroup label="Docs & Plans">
               {docArtifacts.length === 0 && <QuickEmpty text="No documents in this project" />}
               {docArtifacts.map((a) => (
                 <QuickItem
                   key={a.relativePath}
-                  icon={<FileText size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                  icon={<FileText size={13} strokeWidth={1.6} />}
                   primary={a.name}
                   secondary={a.relativePath}
                   onClick={() => openQuickItem({ kind: "doc", target: a.relativePath, label: a.name, projectId })}
@@ -1080,9 +743,9 @@ export function BrowserChrome({
                   key={a.relativePath}
                   icon={
                     a.kind === "image" ? (
-                      <ImageIcon size={13} strokeWidth={1.6} color="var(--ink-secondary)" />
+                      <ImageIcon size={13} strokeWidth={1.6} />
                     ) : (
-                      <Box size={13} strokeWidth={1.6} color="var(--ink-secondary)" />
+                      <Box size={13} strokeWidth={1.6} />
                     )
                   }
                   primary={a.name}
@@ -1100,44 +763,24 @@ export function BrowserChrome({
             </QuickGroup>
 
             <QuickGroup label="Code Search">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "4px 8px",
-                  marginBottom: 4,
-                  borderRadius: "var(--radius-sm)",
-                  background: "var(--bg-surface-subtle)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                <Search size={12} strokeWidth={1.6} color="var(--ink-muted)" />
+              <div className="iab-quickfield">
+                <Search size={12} strokeWidth={1.6} aria-hidden="true" />
                 <input
                   ref={quickSearchRef}
                   className="iab-quickopen-search"
                   placeholder="Filter workspace files..."
                   value={fileQuery}
                   onChange={(e) => setFileQuery(e.target.value)}
-                  style={{
-                    flex: 1,
-                    border: "none",
-                    outline: "none",
-                    background: "transparent",
-                    fontSize: "var(--text-xs)",
-                    fontFamily: "var(--font-mono)",
-                    color: "var(--ink-primary)",
-                    padding: 0,
-                  }}
                 />
+                <kbd className="pc-kbd">Filter</kbd>
               </div>
               {filteredFiles.length === 0 && <QuickEmpty text="No matching repository files" />}
               {filteredFiles.map((f) => (
                 <QuickItem
                   key={f.relativePath}
-                  icon={<FileCode2 size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                  icon={<FileCode2 size={13} strokeWidth={1.6} />}
                   primary={f.name}
-                  secondary={`${f.relativePath} · ${formatBytes(f.sizeBytes)}`}
+                  secondary={`${f.relativePath} (${formatBytes(f.sizeBytes)})`}
                   onClick={() => openQuickItem({ kind: "code", target: f.relativePath, label: f.name, projectId })}
                 />
               ))}
@@ -1145,17 +788,17 @@ export function BrowserChrome({
 
             <QuickGroup label="Git Diff">
               <QuickItem
-                icon={<GitCompareArrows size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                icon={<GitCompareArrows size={13} strokeWidth={1.6} />}
                 primary="diff://HEAD"
                 secondary={
                   gitDiff
-                    ? `${gitDiff.filesChanged} ${gitDiff.filesChanged === 1 ? "file" : "files"} · +${gitDiff.insertions} -${gitDiff.deletions}`
+                    ? `${gitDiff.filesChanged} ${gitDiff.filesChanged === 1 ? "file" : "files"}, +${gitDiff.insertions} / -${gitDiff.deletions}`
                     : "Open workspace diff"
                 }
                 onClick={() => openQuickItem({ kind: "diff", target: "diff://HEAD", label: "Git Diff", projectId })}
               />
               <QuickItem
-                icon={<Layers size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                icon={<Layers size={13} strokeWidth={1.6} />}
                 primary="UI Variant Picker (/__bf-variant/1..4)"
                 secondary="Cross-Tab Mix & Lock + Unified Feedback"
                 onClick={() =>
@@ -1168,7 +811,7 @@ export function BrowserChrome({
                 }
               />
               <QuickItem
-                icon={<Activity size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                icon={<Activity size={13} strokeWidth={1.6} />}
                 primary="Surveillance Grid (Low-FPS)"
                 secondary="Live tiles + DevTools console/network"
                 onClick={() =>
@@ -1181,7 +824,7 @@ export function BrowserChrome({
                 }
               />
               <QuickItem
-                icon={<Terminal size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                icon={<Terminal size={13} strokeWidth={1.6} />}
                 primary="Scoped Project Terminal"
                 secondary="Project-scoped CLI with secret redaction"
                 onClick={() =>
@@ -1196,18 +839,8 @@ export function BrowserChrome({
             </QuickGroup>
 
             <QuickGroup label="Loopback Web URL">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "4px 8px",
-                  borderRadius: "var(--radius-sm)",
-                  background: "var(--bg-surface-subtle)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                <Globe size={12} strokeWidth={1.6} color="var(--ink-muted)" />
+              <div className="iab-quickfield">
+                <Globe size={12} strokeWidth={1.6} aria-hidden="true" />
                 <input
                   className="iab-quickopen-url"
                   placeholder="http://127.0.0.1:3000"
@@ -1223,23 +856,13 @@ export function BrowserChrome({
                       openWebDraft(webUrlDraft);
                     }
                   }}
-                  style={{
-                    flex: 1,
-                    border: "none",
-                    outline: "none",
-                    background: "transparent",
-                    fontSize: "var(--text-xs)",
-                    fontFamily: "var(--font-mono)",
-                    color: "var(--ink-primary)",
-                    padding: 0,
-                  }}
                 />
                 <button type="button" className="btn xs primary" onClick={() => openWebDraft(webUrlDraft)}>
                   Open
                 </button>
               </div>
               {webUrlError && (
-                <div style={{ marginTop: 4, padding: "0 4px", fontSize: "var(--text-2xs)", color: "var(--status-danger-ink)" }}>
+                <div className="iab-quickopen-error" role="alert">
                   {webUrlError}
                 </div>
               )}

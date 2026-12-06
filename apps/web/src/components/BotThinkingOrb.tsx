@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { AgentRecord } from "@bot-factory/shared";
 import { ThinkingOrb, type OrbSize, type OrbState } from "thinking-orbs";
 
@@ -19,9 +20,43 @@ interface ResolvedOrb {
   tone: OrbTone;
   paused: boolean;
   activeBreath: boolean;
-  color?: string;
   speed: number;
   label: string;
+}
+
+type OrbSubstrate = "dark" | "light";
+
+// Studio v2.6 status inks, per theme. The orb paints its tint into a canvas, so these
+// mirror --status-*-ink as literals; var() cannot resolve there.
+const ORB_TINT: Record<Exclude<OrbTone, "neutral">, Record<OrbSubstrate, string>> = {
+  active: { dark: "#5cc8d8", light: "#0f6172" },
+  success: { dark: "#34d399", light: "#0f6b45" },
+  warning: { dark: "#e8b45a", light: "#7d5108" },
+  danger: { dark: "#ff6363", light: "#a8221c" },
+};
+
+function orbTint(tone: OrbTone, substrate: OrbSubstrate): string | undefined {
+  return tone === "neutral" ? undefined : ORB_TINT[tone][substrate];
+}
+
+function readSubstrate(): OrbSubstrate {
+  if (typeof document === "undefined") return "dark";
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+// `vanta` is the dark theme, so only an explicit `light` leaves the dark substrate.
+function useSubstrate(): OrbSubstrate {
+  const [substrate, setSubstrate] = useState<OrbSubstrate>(readSubstrate);
+
+  useEffect(() => {
+    const sync = () => setSubstrate(readSubstrate());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+
+  return substrate;
 }
 
 const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
@@ -40,7 +75,6 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "active",
     paused: false,
     activeBreath: true,
-    color: "#1e4e79",
     speed: 0.82,
     label: "Agent working",
   },
@@ -50,7 +84,6 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: false,
     activeBreath: true,
-    color: "#8a530b",
     speed: 0.72,
     label: "Waiting for review",
   },
@@ -60,7 +93,6 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: false,
     activeBreath: true,
-    color: "#8a530b",
     speed: 0.76,
     label: "Requires operator decision",
   },
@@ -70,7 +102,6 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: false,
     activeBreath: true,
-    color: "#8a530b",
     speed: 0.8,
     label: "In conflict debate",
   },
@@ -80,7 +111,6 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "warning",
     paused: true,
     activeBreath: false,
-    color: "#8a530b",
     speed: 0.65,
     label: "Paused",
   },
@@ -99,7 +129,6 @@ const AGENT_STATUS_MAP: Record<AgentRecord["status"], ResolvedOrb> = {
     tone: "danger",
     paused: true,
     activeBreath: false,
-    color: "#9e2626",
     speed: 0.65,
     label: "Error",
   },
@@ -134,16 +163,16 @@ function resolveOrbConfig(
       return { ...base, tone: toneOverride ?? base.tone };
     }
 
-    const defaultToneByState: Record<OrbState, { tone: OrbTone; color?: string; label: string; speed: number }> = {
+    const defaultToneByState: Record<OrbState, { tone: OrbTone; label: string; speed: number }> = {
       working: { tone: "neutral", label: "Processing task", speed: 0.82 },
-      searching: { tone: "active", color: "#1e4e79", label: "Searching context & memory", speed: 0.8 },
-      solving: { tone: "active", color: "#1e4e79", label: "Resolving conflict", speed: 0.8 },
-      listening: { tone: "warning", color: "#8a530b", label: "Waiting for input", speed: 0.74 },
-      connecting: { tone: "active", color: "#1e4e79", label: "Connecting to daemon", speed: 0.82 },
+      searching: { tone: "active", label: "Searching context & memory", speed: 0.8 },
+      solving: { tone: "active", label: "Resolving conflict", speed: 0.8 },
+      listening: { tone: "warning", label: "Waiting for input", speed: 0.74 },
+      connecting: { tone: "active", label: "Connecting to daemon", speed: 0.82 },
       weaving: { tone: "neutral", label: "Coordinating team", speed: 0.8 },
       composing: { tone: "neutral", label: "Composing response", speed: 0.82 },
       breathing: { tone: "neutral", label: "Ready", speed: 0.68 },
-      shaping: { tone: "success", color: "#165e3d", label: "Shaping artifact", speed: 0.8 },
+      shaping: { tone: "success", label: "Shaping artifact", speed: 0.8 },
     };
     const meta = defaultToneByState[activity];
     return {
@@ -152,7 +181,6 @@ function resolveOrbConfig(
       tone: toneOverride ?? meta.tone,
       paused: false,
       activeBreath: true,
-      color: meta.color,
       speed: meta.speed,
       label: meta.label,
     };
@@ -202,6 +230,7 @@ export function BotThinkingOrb({
   const resolved = resolveOrbConfig(status, activity, tone);
   const ariaLabel = label ?? resolved.label;
   const orbSize = toOrbSize(size);
+  const substrate = useSubstrate();
 
   const shellPad = orbSize === 64 ? 8 : orbSize === 32 ? 4 : 3;
   const shellDim = orbSize + shellPad * 2;
@@ -233,10 +262,10 @@ export function BotThinkingOrb({
     <ThinkingOrb
       state={resolved.state}
       size={orbSize}
-      theme="light"
+      theme={substrate}
       speed={resolved.speed}
       paused={resolved.paused}
-      color={resolved.color}
+      color={orbTint(resolved.tone, substrate)}
       aria-label={ariaLabel}
     />
   );

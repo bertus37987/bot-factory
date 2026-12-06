@@ -26,6 +26,7 @@ export interface TerminalViewProps {
 }
 
 const PRESET_COMMANDS = ["git status --short", "git log -n 5 --oneline", "bun --version"];
+const STICK_THRESHOLD_PX = 24;
 
 export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
   const [command, setCommand] = useState("");
@@ -33,6 +34,7 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
   const [chunks, setChunks] = useState<PtyChunk[]>([]);
   const [connecting, setConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [stuckToBottom, setStuckToBottom] = useState(true);
 
   const sessionIdRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -40,6 +42,8 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
   const lastSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const genRef = useRef(0);
+  const historyRef = useRef<string[]>([]);
+  const historyIdxRef = useRef(-1);
 
   const deleteSessionBestEffort = useCallback((targetProjectId: string, sid: string) => {
     void fetch(`/api/projects/${encodeURIComponent(targetProjectId)}/terminal/sessions/${encodeURIComponent(sid)}`, {
@@ -170,9 +174,33 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
   }, [startSession, closeActiveSession]);
 
   useEffect(() => {
+    if (!stuckToBottom) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [chunks.length]);
+  }, [chunks.length, stuckToBottom]);
+
+  const handleOutputScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setStuckToBottom(distanceFromBottom <= STICK_THRESHOLD_PX);
+  };
+
+  const jumpToLatest = () => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    setStuckToBottom(true);
+  };
+
+  const recallHistory = (step: -1 | 1) => {
+    const history = historyRef.current;
+    if (history.length === 0) return;
+    const current = historyIdxRef.current;
+    let next = current === -1 ? (step === -1 ? history.length - 1 : -1) : current + step;
+    if (next < 0 || next >= history.length) next = -1;
+    historyIdxRef.current = next;
+    setCommand(next === -1 ? "" : (history[next] ?? ""));
+  };
 
   const sendLine = async (rawCmd: string) => {
     const sid = sessionIdRef.current;
@@ -191,6 +219,12 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
+      const trimmed = rawCmd.trim();
+      if (historyRef.current[historyRef.current.length - 1] !== trimmed) {
+        historyRef.current = [...historyRef.current, trimmed].slice(-100);
+      }
+      historyIdxRef.current = -1;
+      setStuckToBottom(true);
       setCommand("");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -211,9 +245,13 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
           <Terminal size={13} strokeWidth={1.7} />
           <strong>Interactive Project Shell</strong>
           {session && (
-            <span className={`mono-tag ${isRunning ? "ok" : "err"}`}>
-              {session.shell} · {session.status}
-              {session.pid ? ` · pid ${session.pid}` : ""}
+            <span
+              className={`p12-status-chip ${isRunning ? "is-running" : "is-closed"}`}
+              role="status"
+              aria-label={`Shell ${session.status}`}
+            >
+              {session.shell}, {session.status}
+              {session.pid ? `, pid ${session.pid}` : ""}
             </span>
           )}
           {PRESET_COMMANDS.map((preset) => (
@@ -229,6 +267,11 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
           ))}
         </div>
         <div className="p12-tool-group">
+          {!stuckToBottom && chunks.length > 0 && (
+            <button type="button" className="btn xs p12-jump-latest" onClick={jumpToLatest}>
+              Jump to latest
+            </button>
+          )}
           <button
             type="button"
             className="btn xs ghost"
@@ -262,12 +305,12 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
       </div>
 
       {errorMsg && (
-        <div className="inline-error" role="alert" style={{ margin: "6px 12px 0" }}>
+        <div className="inline-error p12-inline-error" role="alert">
           <span>{errorMsg}</span>
         </div>
       )}
 
-      <div className="p12-terminal-scroll" ref={scrollRef}>
+      <div className="p12-terminal-scroll" ref={scrollRef} onScroll={handleOutputScroll}>
         {chunks.length === 0 ? (
           <div className="p12-terminal-empty">
             {connecting
@@ -275,7 +318,14 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
               : "Persistent interactive shell scoped to the project repository (env scrubbed, secret-redacted output, stateful working directory)."}
           </div>
         ) : (
-          <pre className="p12-terminal-out" data-testid="pty-terminal-output">
+          <pre
+            className="p12-terminal-out"
+            data-testid="pty-terminal-output"
+            role="log"
+            aria-live="off"
+            aria-relevant="additions"
+            aria-label="Shell output"
+          >
             {chunks.map((c) => (
               <span key={c.seq} className={c.stream === "stderr" ? "p12-terminal-err" : undefined}>
                 {c.data}
@@ -286,13 +336,24 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
       </div>
 
       <form className="p12-terminal-form" onSubmit={handleSubmit}>
-        <span className="p12-term-prompt">$</span>
+        <span className="p12-term-prompt" aria-hidden="true">
+          $
+        </span>
         <input
           type="text"
           className="p12-terminal-input"
           value={command}
           onChange={(e) => setCommand(e.target.value)}
-          placeholder={isRunning ? "Send interactive stdin line to persistent shell..." : "Session closed — click Restart"}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              recallHistory(-1);
+            } else if (e.key === "ArrowDown") {
+              e.preventDefault();
+              recallHistory(1);
+            }
+          }}
+          placeholder={isRunning ? "Send a line to the persistent shell..." : "Session closed. Click Restart."}
           aria-label="Scoped terminal command"
           disabled={!isRunning || connecting}
         />

@@ -115,17 +115,17 @@ export function DecisionLedgerPanel({
   return (
     <div className="decision-ledger-root" data-testid="decision-ledger-panel">
       <div className="decision-ledger-header">
-        <div>
-          <h3 className="panel-heading" style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-            <Lock size={15} strokeWidth={1.7} />
+        <div className="decision-ledger-head">
+          <h3 className="panel-heading decision-ledger-title">
+            <Lock size={15} strokeWidth={1.7} aria-hidden="true" />
             <span>Enforced Decision Ledger</span>
             <span className="mono-tag">{lockedCount} locked</span>
           </h3>
-          <p className="muted-copy" style={{ margin: "4px 0 0", fontSize: 12 }}>
+          <p className="muted-copy decision-ledger-sub">
             Synced automatically to <code>.botfactory/decisions.json</code> and <code>Plan.md</code> and injected into worker briefs.
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <div className="decision-ledger-actions">
           <button
             type="button"
             className="btn xs"
@@ -176,11 +176,11 @@ export function DecisionLedgerPanel({
               data-testid="decision-title-input"
             />
             <select
-              className="input"
+              className="input decision-category-select"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               disabled={busy}
-              style={{ maxWidth: 160 }}
+              aria-label="Decision category"
             >
               {CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
@@ -224,7 +224,7 @@ export function DecisionLedgerPanel({
             onChange={(e) => setArtifactSnippet(e.target.value)}
             disabled={busy}
           />
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+          <div className="decision-form-actions">
             <button type="button" className="btn xs" onClick={() => setCreating(false)} disabled={busy}>
               Cancel
             </button>
@@ -235,8 +235,8 @@ export function DecisionLedgerPanel({
               disabled={busy || !title.trim() || !summary.trim()}
               onClick={() => void handleLock()}
             >
-              <Lock size={11} strokeWidth={1.8} />
-              <span>{busy ? "Locking…" : "Lock & Sync Repo"}</span>
+              <Lock size={11} strokeWidth={1.8} aria-hidden="true" />
+              <span>{busy ? "Locking..." : "Lock & Sync Repo"}</span>
             </button>
           </div>
         </div>
@@ -244,7 +244,7 @@ export function DecisionLedgerPanel({
 
       {visible.length === 0 ? (
         <div className="decision-empty-card">
-          <p className="muted-copy" style={{ margin: 0 }}>
+          <p className="muted-copy">
             No canonical decisions locked yet for {project.name}. Lock a decision here or ask the Main Agent to record one.
           </p>
         </div>
@@ -260,15 +260,15 @@ export function DecisionLedgerPanel({
                 className={`decision-card ${isSuperseded ? "superseded" : "locked"} ${isHighlighted ? "highlighted" : ""}`.trim()}
               >
                 <div className="decision-card-top">
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div className="decision-card-meta">
                     <span className="decision-id-chip">{dec.id}</span>
                     <strong className="decision-card-title">{dec.title}</strong>
                     <span className="mono-tag">{dec.category}</span>
-                    <span className={`mono-tag ${isSuperseded ? "" : "accent"}`}>
+                    <span className={`pill ${isSuperseded ? "" : "success"}`}>
                       {isSuperseded ? `superseded -> ${dec.supersededBy ?? "?"}` : "locked"}
                     </span>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <div className="decision-card-tools">
                     <span className="mono-tag" title={`Source: ${dec.sourceKind}`}>
                       {dec.sourceKind}
                     </span>
@@ -283,7 +283,7 @@ export function DecisionLedgerPanel({
                         }}
                         title={`Supersede ${dec.id} with a newer decision`}
                       >
-                        <RefreshCw size={11} strokeWidth={1.6} />
+                        <RefreshCw size={11} strokeWidth={1.6} aria-hidden="true" />
                         <span>Supersede</span>
                       </button>
                     )}
@@ -326,7 +326,7 @@ export function DecisionLedgerPanel({
                       onClick={() => onOpenBrowserItem(project.id, "code", "Plan.md", "Plan.md")}
                     >
                       <span>View in Plan.md</span>
-                      <ArrowRight size={11} strokeWidth={1.6} />
+                      <ArrowRight size={11} strokeWidth={1.6} aria-hidden="true" />
                     </button>
                   </div>
                 )}
@@ -340,16 +340,18 @@ export function DecisionLedgerPanel({
                       value={superTitle}
                       onChange={(e) => setSuperTitle(e.target.value)}
                       disabled={busy}
+                      aria-label={`Replacement title superseding ${dec.id}`}
                     />
                     <textarea
                       className="input"
                       rows={2}
-                      placeholder={`Replacement decision superseding ${dec.id}…`}
+                      placeholder={`Replacement decision superseding ${dec.id}`}
                       value={superSummary}
                       onChange={(e) => setSuperSummary(e.target.value)}
                       disabled={busy}
+                      aria-label={`Replacement decision body superseding ${dec.id}`}
                     />
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                    <div className="decision-supersede-actions">
                       <button type="button" className="btn xs" onClick={() => setSupersedingId(null)} disabled={busy}>
                         Cancel
                       </button>

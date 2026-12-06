@@ -551,7 +551,7 @@ function MarkdownBlockBody({ parsed, annotate }: { parsed: ParsedMdBlock; annota
                     borderRadius: 3,
                     border: item.checked ? "1px solid var(--accent-orange)" : "1px solid var(--border-strong)",
                     background: item.checked ? "var(--accent-orange)" : "var(--bg-canvas)",
-                    color: "var(--action-primary-fg, #ffffff)",
+                    color: "var(--action-primary-fg)",
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
@@ -1067,7 +1067,7 @@ export function DocViewer({
                         padding: "1px 7px",
                         borderRadius: "var(--radius-pill)",
                         background: "var(--accent-orange)",
-                        color: "var(--action-primary-fg, #ffffff)",
+                        color: "var(--action-primary-fg)",
                         fontSize: "var(--text-2xs)",
                         fontWeight: "var(--weight-semibold)",
                       }}

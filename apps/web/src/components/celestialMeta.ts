@@ -59,6 +59,21 @@ export interface ResolvedBotMeta {
   accentVar: string;
 }
 
+/* Palette rule (DESIGN.md §3, zero violet): no hue in 250-290 at any saturation, and every
+ * neutral sits on the warm axis (hue 25-40, sat <= 6%). Slate and sky ramps are rejected
+ * because they read as a second, cooler temperature next to warm obsidian ink.
+ *
+ * Five families, one accent per role so hardware stays legible at 18px:
+ *   Ember     #E0453A  #FF8C7A  #FFE3DC
+ *   Amber     #F5B041  #FFCF54  #B45309  #FFF2A6
+ *   Emerald   #34D399  #2E9E6B  #1E7C52
+ *   Ice       #22D3EE  #67E8F9  #1A5C74  #DFFAFD
+ *   Patina    #2DD4BF  #7FE3D2  #0E6B60
+ *   Titanium  #E9E4DC  #C9C4BD  #A8A29A  #6E6862  #332F2B  #26231F  #171513
+ *
+ * Role assignment has no collisions: orchestrator amber, team_lead copper, builder ice,
+ * artist_3d ice over a teal body, research patina, verifier ember, cub titanium.
+ */
 export const CELESTIAL_ARCHETYPES: Record<BotRoleKind, CelestialArchetype> = {
   orchestrator: {
     body: "sun",
@@ -90,9 +105,9 @@ export const CELESTIAL_ARCHETYPES: Record<BotRoleKind, CelestialArchetype> = {
     accessory: "comms_antenna",
     accessoryLabel: "Comms Antenna & HUD Arc",
     visorLabel: "Precision Scanner Visor",
-    visorColor: "#7dd3fc",
-    visorGlow: "#38bdf8",
-    eyeColor: "#e0f2fe",
+    visorColor: "#9BE9F5",
+    visorGlow: "#22D3EE",
+    eyeColor: "#E4FAFD",
     rimColor: "#fb923c",
     sphereStops: ["#ea7b4f", "#b84426", "#5c1f14"],
   },
@@ -102,11 +117,11 @@ export const CELESTIAL_ARCHETYPES: Record<BotRoleKind, CelestialArchetype> = {
     accessory: "orbital_satellite",
     accessoryLabel: "Orbital Micro-Satellite",
     visorLabel: "Holographic Cyber Glasses",
-    visorColor: "#67e8f9",
-    visorGlow: "#22d3ee",
-    eyeColor: "#cffafe",
-    rimColor: "#60a5fa",
-    sphereStops: ["#5bc0f8", "#1d5fa7", "#0b254d"],
+    visorColor: "#67E8F9",
+    visorGlow: "#22D3EE",
+    eyeColor: "#DFFAFD",
+    rimColor: "#7FE3F0",
+    sphereStops: ["#48C6DE", "#1A5C74", "#08202B"],
   },
   research: {
     body: "saturn",
@@ -114,9 +129,9 @@ export const CELESTIAL_ARCHETYPES: Record<BotRoleKind, CelestialArchetype> = {
     accessory: "planetary_ring_dish",
     accessoryLabel: "Planetary Ring & Dish Probe",
     visorLabel: "Deep-Space Scanner Shades",
-    visorColor: "#c4b5fd",
-    visorGlow: "#818cf8",
-    eyeColor: "#ede9fe",
+    visorColor: "#7FE3D2",
+    visorGlow: "#2DD4BF",
+    eyeColor: "#DFFBF4",
     rimColor: "#fcd34d",
     sphereStops: ["#f3dfa2", "#b69558", "#574326"],
   },
@@ -126,11 +141,11 @@ export const CELESTIAL_ARCHETYPES: Record<BotRoleKind, CelestialArchetype> = {
     accessory: "plasma_probes",
     accessoryLabel: "Orbiting Spark Probes",
     visorLabel: "Diagnostic Dual-Lens Visor",
-    visorColor: "#fda4af",
-    visorGlow: "#f43f5e",
-    eyeColor: "#ffe4e6",
-    rimColor: "#fb7185",
-    sphereStops: ["#64748b", "#334155", "#0f172a"],
+    visorColor: "#FF8C7A",
+    visorGlow: "#E0453A",
+    eyeColor: "#FFE3DC",
+    rimColor: "#E0453A",
+    sphereStops: ["#6E6862", "#332F2B", "#171513"],
   },
   cub: {
     body: "moon",
@@ -139,10 +154,10 @@ export const CELESTIAL_ARCHETYPES: Record<BotRoleKind, CelestialArchetype> = {
     accessoryLabel: "Twin Micro-Probes",
     visorLabel: "Lunar Ocular Band",
     visorColor: "#a5f3fc",
-    visorGlow: "#38bdf8",
-    eyeColor: "#ecfeff",
-    rimColor: "#cbd5e1",
-    sphereStops: ["#e2e8f0", "#94a3b8", "#475569"],
+    visorGlow: "#22D3EE",
+    eyeColor: "#DFFAFD",
+    rimColor: "#C9C4BD",
+    sphereStops: ["#E9E4DC", "#9A938A", "#4A453F"],
   },
 };
 

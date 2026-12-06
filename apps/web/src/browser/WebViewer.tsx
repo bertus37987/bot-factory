@@ -133,7 +133,7 @@ export function WebViewer({ url, initialViewport = "desktop" }: WebViewerProps):
             border: viewport === "desktop" ? "none" : "var(--hairline)",
             borderRadius: viewport === "desktop" ? 0 : "var(--radius-md)",
             display: "block",
-            background: "#FFFFFF",
+            background: "var(--bg-elevated)",
           }}
         />
       </div>

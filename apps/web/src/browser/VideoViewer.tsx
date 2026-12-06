@@ -79,7 +79,7 @@ export function VideoViewer({ projectId, filePath }: VideoViewerProps): JSX.Elem
             maxHeight: "100%",
             borderRadius: "var(--radius-md)",
             border: "var(--hairline)",
-            background: "#000000",
+            background: "var(--bg-canvas)",
           }}
         >
           <track kind="captions" />

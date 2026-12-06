@@ -177,7 +177,16 @@ describe("Phase P8 — Radii ladder, Visual Calm motion, G-02 single safety targ
     expect(APP_TSX).not.toContain("safety-controls");
     expect(APP_CSS).not.toContain(".safety-controls");
 
-    expect(CHAT_TAB_TSX).toContain('className="chat-stream" ref={streamRef} role="log" aria-live="polite" aria-relevant="additions text"');
+    // The stream is a log region and stays silent: streaming tokens must not re-announce per chunk.
+    const chatStreamTag = CHAT_TAB_TSX.match(/<div\b[^>]*\bclassName="chat-stream"[^>]*>/)?.[0] ?? "";
+    expect(chatStreamTag).not.toBe("");
+    expect(chatStreamTag).toContain('role="log"');
+    expect(chatStreamTag).not.toContain('aria-live="polite"');
+    expect(chatStreamTag).not.toContain('aria-relevant="additions text"');
+
+    // One dedicated polite status region carries milestones instead.
+    expect(CHAT_TAB_TSX).toContain('className="sr-only chat-status-announcer"');
+    expect(CHAT_TAB_TSX).toMatch(/role="status"[\s\S]*?aria-live="polite"[\s\S]*?aria-atomic="true"/);
     expect(BOT_CHAT_STREAM_TSX).toContain('className="bcs-root" role="log" aria-live="polite" aria-relevant="additions text"');
   });
 });

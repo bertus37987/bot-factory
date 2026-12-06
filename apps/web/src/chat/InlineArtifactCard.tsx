@@ -125,12 +125,25 @@ export function InlineArtifactCard({
       style={{ display: "flex", flexDirection: "column", gap: 8 }}
     >
       <div className="delivery-card-top" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-        <div className="inline-preview-copy">
+        <div
+          className="inline-preview-copy"
+          style={{ flexGrow: 1, flexShrink: 1, flexBasis: "min(40%, 180px)", minWidth: 0 }}
+        >
           <span className="inline-preview-title">{active.title}</span>
           <span className="inline-preview-sub">{active.subtitle || active.artifactPath}</span>
         </div>
 
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            gap: 6,
+            marginLeft: "auto",
+            minWidth: 0,
+          }}
+        >
           {step.total > 1 && (
             <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
               <button
@@ -157,18 +170,19 @@ export function InlineArtifactCard({
 
           <span className={`pill ${isLive ? "active" : ""}`}>
             {lifecycleState === "live"
-              ? "Live Inline"
+              ? "Live"
               : lifecycleState === "docked"
                 ? "Docked"
-                : "Frozen Snapshot"}
+                : "Snapshot"}
           </span>
 
           {onTogglePause && lifecycleState !== "docked" && (
             <button
               type="button"
               className="btn xs ghost"
+              aria-label={isLive ? "Pause preview" : "Resume preview"}
               onClick={onTogglePause}
-              title={isLive ? "Pause inline viewport to save resources" : "Resume live inline preview"}
+              title={isLive ? "Pause preview" : "Resume preview"}
             >
               {isLive ? <Pause size={12} strokeWidth={1.6} /> : <Play size={12} strokeWidth={1.6} />}
             </button>
@@ -179,7 +193,7 @@ export function InlineArtifactCard({
             className="btn xs"
             onClick={() => onDockToBrowser(projectId, active.artifactPath)}
           >
-            <span>Dock in Browser</span>
+            <span>Dock in browser</span>
             <ExternalLink size={12} strokeWidth={1.6} />
           </button>
         </div>
@@ -206,7 +220,7 @@ export function InlineArtifactCard({
               src={src}
               controls
               preload="metadata"
-              style={{ display: "block", width: "100%", maxHeight: 280, background: "#000000" }}
+              style={{ display: "block", width: "100%", maxHeight: 280, background: "var(--bg-canvas)" }}
             >
               <track kind="captions" />
             </video>

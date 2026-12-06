@@ -197,14 +197,35 @@ export function BotSpawnModal({
             <div>
               <h2
                 id="bot-spawn-modal-title"
-                style={{ margin: 0, fontSize: "var(--text-base)", fontWeight: 600, color: "var(--ink-primary)" }}
+                style={{ margin: 0, fontSize: "var(--text-base)", fontWeight: 500, color: "var(--ink-primary)" }}
               >
                 Spawn Project Bot
               </h2>
-              <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
-                {project
-                  ? `${project.name} · ${previewMeta.celestialLabel} · ${previewMeta.jobTitle}`
-                  : "No active project"}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  minWidth: 0,
+                  fontSize: "var(--text-xs)",
+                  color: "var(--ink-muted)",
+                }}
+              >
+                {project ? (
+                  <>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {project.name}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      style={{ width: 1, height: 9, background: "var(--border-hairline)", flexShrink: 0 }}
+                    />
+                    <span style={{ whiteSpace: "nowrap" }}>{previewMeta.celestialLabel}</span>
+                    <span style={{ whiteSpace: "nowrap", color: "var(--ink-faint)" }}>{previewMeta.jobTitle}</span>
+                  </>
+                ) : (
+                  <span>No active project</span>
+                )}
               </div>
             </div>
           </div>
@@ -347,7 +368,7 @@ export function BotSpawnModal({
                         <span
                           style={{
                             fontSize: "var(--text-xs)",
-                            fontWeight: 600,
+                            fontWeight: 500,
                             color: active ? "var(--accent-orange-ink)" : "var(--ink-primary)",
                             display: "inline-flex",
                             alignItems: "center",
@@ -361,7 +382,7 @@ export function BotSpawnModal({
                           )}
                           {opt.label}
                         </span>
-                        <span style={{ fontSize: "11px", color: "var(--ink-muted)", lineHeight: 1.35 }}>
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)", lineHeight: 1.35 }}>
                           {opt.desc}
                         </span>
                       </button>
@@ -446,10 +467,10 @@ export function BotSpawnModal({
                             cursor: busy ? "not-allowed" : "pointer",
                           }}
                         >
-                          <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                          <div style={{ fontSize: "var(--text-xs)", fontWeight: 500, color: "var(--ink-primary)" }}>
                             {a.label}
                           </div>
-                          <div style={{ fontSize: "10.5px", color: "var(--ink-muted)" }}>{a.desc}</div>
+                          <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>{a.desc}</div>
                         </button>
                       );
                     })}
@@ -476,7 +497,7 @@ export function BotSpawnModal({
                             background: active ? "var(--accent-orange-soft)" : "var(--bg-surface)",
                             color: active ? "var(--accent-orange-ink)" : "var(--ink-primary)",
                             fontSize: "var(--text-xs)",
-                            fontWeight: 600,
+                            fontWeight: 500,
                             textAlign: "left",
                             cursor: busy ? "not-allowed" : "pointer",
                           }}

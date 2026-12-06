@@ -2,14 +2,36 @@ import { CheckCircle2, Cpu, GitMerge, ShieldCheck, Sparkles, X } from "lucide-re
 import { useEffect, useRef, useState, type JSX } from "react";
 import type { MergeAuthorityMode } from "@bot-factory/shared";
 
+/**
+ * Shape of `/api/system/profile` as returned by the daemon. The persisted
+ * profile in `system/profile.json` is authored by `machineProfile.ts`, so the
+ * field names here mirror `MachineProfile` exactly. The optional legacy fields
+ * keep a profile written by an older daemon build readable.
+ */
+interface WizardHostInfo {
+  platform: string;
+  arch: string;
+  cpuCount: number;
+  totalRamGb?: number;
+  totalMemoryGb?: number;
+  totalMemGb?: number;
+}
+
+interface WizardHarnessInfo {
+  id: string;
+  label: string;
+  installed: boolean;
+  resolvedPath?: string | null;
+  binaryPath?: string | null;
+}
+
 interface WizardProfilePayload {
-  host: { platform: string; arch: string; cpuCount: number; totalMemoryGb: number };
-  harnesses: Array<{ id: string; label: string; installed: boolean; binaryPath: string | null }>;
+  host: WizardHostInfo;
+  harnesses: WizardHarnessInfo[];
   recommendations: {
     maxConcurrentPeers: number;
     maxSubagentsPerPeer: number;
     tier: string;
-    rationale: string;
   };
 }
 
@@ -20,6 +42,12 @@ export interface OnboardingWizardModalProps {
   onSelectDefaultMergeMode?: (mode: MergeAuthorityMode) => Promise<void>;
   onOpenSettings: () => void;
 }
+
+const STEPS: ReadonlyArray<{ title: string }> = [
+  { title: "Hardware" },
+  { title: "Keys" },
+  { title: "Merge authority" },
+];
 
 const MERGE_MODES: Array<{ mode: MergeAuthorityMode; title: string; desc: string }> = [
   {
@@ -43,6 +71,19 @@ const MERGE_MODES: Array<{ mode: MergeAuthorityMode; title: string; desc: string
     desc: "Never auto-merge; every verified task waits for your manual click in Bot Factory.",
   },
 ];
+
+/** RAM in GB, tolerant of the legacy field names older daemon builds persisted. */
+function readRamGb(host: WizardHostInfo | null | undefined): number | null {
+  if (!host) return null;
+  for (const value of [host.totalRamGb, host.totalMemoryGb, host.totalMemGb]) {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
+  }
+  return null;
+}
+
+function readHarnessPath(harness: WizardHarnessInfo): string | null {
+  return harness.resolvedPath ?? harness.binaryPath ?? null;
+}
 
 export function OnboardingWizardModal({
   open,
@@ -76,19 +117,43 @@ export function OnboardingWizardModal({
       .catch((err) => {
         if (!cancelled) setErrorMsg(err instanceof Error ? err.message : "Failed to load machine profile");
       });
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !applying) {
-        e.preventDefault();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    cardRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      const node = cardRef.current;
+      if (event.key === "Escape") {
+        if (applying) return;
+        event.preventDefault();
         onClose();
+        return;
+      }
+      if (event.key !== "Tab" || !node) return;
+      const focusables = Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && (active === first || active === node)) {
+        event.preventDefault();
+        last.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    cardRef.current?.focus();
-    return () => {
-      cancelled = true;
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onClose]);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose, applying]);
 
   if (!open) return null;
 
@@ -129,38 +194,45 @@ export function OnboardingWizardModal({
     }
   };
 
+  const ramGb = readRamGb(profile?.host);
+  const goToStep = (next: 0 | 1 | 2) => setStep(next);
+
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      data-testid="onboarding-wizard-modal"
-    >
+    <div className="modal-backdrop" role="presentation" data-testid="onboarding-wizard-modal">
       <div
         ref={cardRef}
-        className="modal-card"
+        className="modal-card wizard-modal-card"
         role="dialog"
         aria-modal="true"
         aria-label="Bot Factory First-Run Setup Wizard"
         tabIndex={-1}
-        style={{ maxWidth: 620 }}
       >
-        <div className="modal-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Sparkles size={16} strokeWidth={1.8} />
-            <strong>Welcome to Bot Factory v2.5</strong>
-            <span className="mono-tag">Step {step + 1} / 3</span>
+        <div className="modal-header wizard-header">
+          <div className="wizard-title-row">
+            <Sparkles size={16} strokeWidth={1.8} aria-hidden="true" />
+            <strong className="wizard-title">Welcome to Bot Factory</strong>
           </div>
-          <button
-            type="button"
-            className="btn xs ghost"
-            aria-label="Skip setup wizard"
-            onClick={finishWizard}
-          >
-            <X size={14} />
+          <button type="button" className="btn xs ghost" aria-label="Skip setup wizard" onClick={finishWizard}>
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <ol className="wizard-steps" aria-label="Setup steps">
+          {STEPS.map((item, index) => (
+            <li key={item.title}>
+              <button
+                type="button"
+                className={`wizard-step-pill ${index === step ? "active" : ""} ${index < step ? "done" : ""}`}
+                aria-current={index === step ? "step" : undefined}
+                onClick={() => goToStep(index as 0 | 1 | 2)}
+              >
+                {item.title}
+              </button>
+            </li>
+          ))}
+        </ol>
+
+        <div className="modal-body wizard-body">
           {errorMsg && (
             <div className="inline-error" role="alert">
               <span>{errorMsg}</span>
@@ -168,32 +240,50 @@ export function OnboardingWizardModal({
           )}
 
           {step === 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Cpu size={15} />
-                <strong>1. Hardware &amp; Installed Agent Harnesses</strong>
+            <section className="wizard-section">
+              <div className="wizard-section-title">
+                <Cpu size={15} strokeWidth={1.7} aria-hidden="true" />
+                <strong>Hardware &amp; installed agent harnesses</strong>
               </div>
               {profile ? (
                 <>
-                  <p style={{ margin: 0, fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
-                    Detected <strong>{profile.host.cpuCount} CPUs</strong>,{" "}
-                    <strong>{profile.host.totalMemoryGb} GB RAM</strong> ({profile.host.platform}/{profile.host.arch}).
-                    Recommended tier: <strong>{profile.recommendations.tier}</strong> (
-                    {profile.recommendations.maxConcurrentPeers} parallel peers ·{" "}
-                    {profile.recommendations.maxSubagentsPerPeer} subagents/peer).
+                  <div className="wizard-hw-grid">
+                    <div className="wizard-hw-card">
+                      <span className="wizard-hw-label">CPUs</span>
+                      <strong className="wizard-hw-value">{profile.host.cpuCount}</strong>
+                    </div>
+                    <div className="wizard-hw-card">
+                      <span className="wizard-hw-label">RAM</span>
+                      <strong className="wizard-hw-value">{ramGb === null ? "Unknown" : `${ramGb} GB`}</strong>
+                    </div>
+                    <div className="wizard-hw-card">
+                      <span className="wizard-hw-label">Recommended tier</span>
+                      <strong className="wizard-hw-value">{profile.recommendations.tier}</strong>
+                    </div>
+                  </div>
+
+                  <p className="wizard-copy">
+                    {profile.host.platform}/{profile.host.arch} · {profile.recommendations.maxConcurrentPeers}{" "}
+                    parallel peers · {profile.recommendations.maxSubagentsPerPeer} subagents per peer.
                   </p>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {profile.harnesses.map((h) => (
-                      <span
-                        key={h.id}
-                        className={`pill ${h.installed ? "active" : ""}`}
-                        title={h.binaryPath ?? "Not detected on PATH"}
-                      >
-                        {h.label}: {h.installed ? "Detected" : "Not Found"}
-                      </span>
+
+                  <div className="wizard-harness-list">
+                    {profile.harnesses.map((harness) => (
+                      <div key={harness.id} className="wizard-harness-row" data-harness-id={harness.id}>
+                        <span className="wizard-harness-label">{harness.label}</span>
+                        <span className={`pill ${harness.installed ? "success" : ""}`}>
+                          {harness.installed ? "Detected" : "Not found"}
+                        </span>
+                        {readHarnessPath(harness) && (
+                          <span className="mono-tag" title={readHarnessPath(harness) ?? undefined}>
+                            {readHarnessPath(harness)}
+                          </span>
+                        )}
+                      </div>
                     ))}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+
+                  <div className="wizard-actions">
                     <button
                       type="button"
                       className="btn sm primary"
@@ -202,7 +292,7 @@ export function OnboardingWizardModal({
                     >
                       {appliedConcurrency ? (
                         <>
-                          <CheckCircle2 size={13} />
+                          <CheckCircle2 size={13} aria-hidden="true" />
                           <span>Recommended Concurrency Applied</span>
                         </>
                       ) : (
@@ -212,56 +302,47 @@ export function OnboardingWizardModal({
                   </div>
                 </>
               ) : (
-                <p style={{ margin: 0, fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
-                  Probing local machine profile and CLI harnesses...
-                </p>
+                <p className="wizard-copy">Probing local machine profile and CLI harnesses...</p>
               )}
-            </div>
+            </section>
           )}
 
           {step === 1 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <ShieldCheck size={15} />
-                <strong>2. Provider Keys &amp; Safety Guardrails</strong>
+            <section className="wizard-section">
+              <div className="wizard-section-title">
+                <ShieldCheck size={15} strokeWidth={1.7} aria-hidden="true" />
+                <strong>Provider keys &amp; safety guardrails</strong>
               </div>
-              <p style={{ margin: 0, fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+              <p className="wizard-copy">
                 Bot Factory keeps API keys isolated inside local <code>secrets.env</code>, scrubs every log and trace
                 boundary, and gates costly model swaps or bot firing behind explicit approval cards by default.
               </p>
-              <button
-                type="button"
-                className="btn sm"
-                onClick={() => {
-                  finishWizard();
-                  onOpenSettings();
-                }}
-              >
-                Open Settings &amp; API Keys
-              </button>
-            </div>
+              <div className="wizard-actions">
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => {
+                    finishWizard();
+                    onOpenSettings();
+                  }}
+                >
+                  Open Settings &amp; API Keys
+                </button>
+              </div>
+            </section>
           )}
 
           {step === 2 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <GitMerge size={15} />
-                <strong>3. PR Merge Authority Mode</strong>
+            <section className="wizard-section">
+              <div className="wizard-section-title">
+                <GitMerge size={15} strokeWidth={1.7} aria-hidden="true" />
+                <strong>PR merge authority mode</strong>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="wizard-merge-list" role="radiogroup" aria-label="PR merge authority mode">
                 {MERGE_MODES.map((opt) => (
                   <label
                     key={opt.mode}
-                    style={{
-                      display: "flex",
-                      alignItems: "flex-start",
-                      gap: 10,
-                      padding: "8px 10px",
-                      borderRadius: "var(--radius-control)",
-                      border: mergeMode === opt.mode ? "1px solid var(--accent-orange)" : "var(--hairline)",
-                      background: "var(--bg-surface)",
-                      cursor: "pointer",
-                    }}
+                    className={`wizard-merge-option ${mergeMode === opt.mode ? "active" : ""}`}
                   >
                     <input
                       type="radio"
@@ -269,29 +350,37 @@ export function OnboardingWizardModal({
                       checked={mergeMode === opt.mode}
                       onChange={() => setMergeMode(opt.mode)}
                     />
-                    <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <strong style={{ fontSize: "var(--text-xs)" }}>{opt.title}</strong>
-                      <span style={{ fontSize: "var(--text-2xs)", color: "var(--ink-secondary)" }}>{opt.desc}</span>
+                    <span className="wizard-merge-copy">
+                      <strong>{opt.title}</strong>
+                      <span className="wizard-merge-desc">{opt.desc}</span>
                     </span>
                   </label>
                 ))}
               </div>
-            </div>
+            </section>
           )}
         </div>
 
-        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+        <div className="modal-footer wizard-footer">
           <button type="button" className="btn sm ghost" onClick={finishWizard}>
             Skip
           </button>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="wizard-footer-actions">
             {step > 0 && (
-              <button type="button" className="btn sm" onClick={() => setStep((s) => (s > 0 ? ((s - 1) as 0 | 1 | 2) : s))}>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => setStep((current) => (current > 0 ? ((current - 1) as 0 | 1 | 2) : current))}
+              >
                 Back
               </button>
             )}
             {step < 2 ? (
-              <button type="button" className="btn sm primary" onClick={() => setStep((s) => ((s + 1) as 0 | 1 | 2))}>
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => setStep((current) => ((current + 1) as 0 | 1 | 2))}
+              >
                 Next
               </button>
             ) : (

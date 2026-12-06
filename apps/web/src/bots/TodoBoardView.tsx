@@ -16,6 +16,7 @@ import {
   GitMerge,
   Layers,
   ListChecks,
+  LoaderCircle,
   Lock,
   MessageSquare,
   Play,
@@ -88,23 +89,20 @@ const STATUS_GROUPS: ReadonlyArray<{
   id: string;
   label: string;
   statuses: ReadonlyArray<TaskStatus>;
-  sampleStatus: TaskStatus;
 }> = [
-  { id: "in_progress", label: "In Progress", statuses: ["claimed"], sampleStatus: "claimed" },
+  { id: "in_progress", label: "In Progress", statuses: ["claimed"] },
   {
     id: "review",
     label: "Needs Attention / Review",
     statuses: ["in_review", "blocked"],
-    sampleStatus: "in_review",
   },
-  { id: "ready", label: "Ready / Backlog", statuses: ["ready", "backlog"], sampleStatus: "ready" },
+  { id: "ready", label: "Ready / Backlog", statuses: ["ready", "backlog"] },
   {
     id: "verified",
     label: "Verified (Ready to Merge)",
     statuses: ["verified"],
-    sampleStatus: "verified",
   },
-  { id: "merged", label: "Merged to Main", statuses: ["merged"], sampleStatus: "merged" },
+  { id: "merged", label: "Merged to Main", statuses: ["merged"] },
 ];
 
 const FILTER_OPTIONS: ReadonlyArray<{ id: TodoFilterMode; label: string }> = [
@@ -162,34 +160,6 @@ function toneClass(tone: "neutral" | "active" | "warning" | "danger" | "success"
   }
 }
 
-function StatusDot({ status }: { status: TaskStatus }): JSX.Element {
-  const tone = STATUS_META[status].tone;
-  const color =
-    tone === "success"
-      ? "var(--status-success-ink)"
-      : tone === "active"
-        ? "var(--accent-orange)"
-        : tone === "warning"
-          ? "var(--status-warning-ink)"
-          : tone === "danger"
-            ? "var(--status-danger-ink)"
-            : "var(--ink-faint)";
-
-  return (
-    <span
-      aria-hidden="true"
-      style={{
-        width: 8,
-        height: 8,
-        borderRadius: "9999px",
-        background: color,
-        display: "inline-block",
-        flexShrink: 0,
-      }}
-    />
-  );
-}
-
 function TaskStatusIndicator({
   status,
   onClick,
@@ -209,7 +179,7 @@ function TaskStatusIndicator({
       onClick={onClick}
       aria-label={`Status: ${meta.label}. Toggle details`}
       aria-expanded={expanded}
-      title={`${meta.label} — click to ${expanded ? "collapse" : "inspect"}`}
+      title={`${meta.label}. Click to ${expanded ? "collapse" : "inspect"}`}
     >
       {(status === "ready" || status === "backlog") && (
         <span className={`todo-board-ring-idle ${status === "backlog" ? "is-backlog" : ""}`.trim()} />
@@ -274,7 +244,6 @@ function TaskStatusIndicator({
 interface TodoRowProps {
   project: ProjectRecord;
   task: TaskRecord;
-  rowIndex: number;
   expanded: boolean;
   highlighted: boolean;
   assignedBot: AgentRecord | null;
@@ -299,7 +268,6 @@ interface TodoRowProps {
 function TodoRow({
   project,
   task,
-  rowIndex,
   expanded,
   highlighted,
   assignedBot,
@@ -364,11 +332,7 @@ function TodoRow({
         : "NEEDS HUMAN";
 
   return (
-    <div
-      id={`todo-row-${task.id}`}
-      className={rowClasses}
-      style={{ animationDelay: `${Math.min(rowIndex, 10) * 24}ms` }}
-    >
+    <div id={`todo-row-${task.id}`} className={rowClasses}>
       <div className="todo-board-row-main">
         <div className="todo-board-row-left">
           <button
@@ -455,9 +419,7 @@ function TodoRow({
               <span className="todo-board-bot-name">{assignedBot.name}</span>
             </button>
           ) : (
-            <span className="todo-board-pill" style={{ color: "var(--ink-faint)" }}>
-              Unassigned
-            </span>
+            <span className="todo-board-pill">Unassigned</span>
           )}
 
           <span className={`todo-board-priority ${priorityClass}`.trim()}>P{task.priority}</span>
@@ -469,6 +431,7 @@ function TodoRow({
               type="button"
               className="todo-board-btn is-xs is-primary"
               disabled={disabled}
+              aria-busy={pendingOp === "dispatch"}
               onClick={() => onDispatch(task.id, selectedDispatchBotId || undefined)}
               title={
                 selectedDispatchBotId
@@ -478,8 +441,12 @@ function TodoRow({
                     : "Auto-assign / spawn peer bot"
               }
             >
-              <Play size={10} strokeWidth={1.9} />
-              <span>{pendingOp === "dispatch" ? "Dispatching…" : "Dispatch"}</span>
+              {pendingOp === "dispatch" ? (
+                <LoaderCircle size={10} strokeWidth={1.9} />
+              ) : (
+                <Play size={10} strokeWidth={1.9} />
+              )}
+              <span>Dispatch</span>
             </button>
           )}
 
@@ -488,11 +455,16 @@ function TodoRow({
               type="button"
               className="todo-board-btn is-xs is-accent"
               disabled={disabled}
+              aria-busy={pendingOp === "verify"}
               onClick={() => onVerify(task.id)}
               title="Run independent cross-family verification"
             >
-              <ShieldCheck size={10} strokeWidth={1.9} />
-              <span>{pendingOp === "verify" ? "Verifying…" : "Verify"}</span>
+              {pendingOp === "verify" ? (
+                <LoaderCircle size={10} strokeWidth={1.9} />
+              ) : (
+                <ShieldCheck size={10} strokeWidth={1.9} />
+              )}
+              <span>Verify</span>
             </button>
           )}
 
@@ -501,11 +473,16 @@ function TodoRow({
               type="button"
               className="todo-board-btn is-xs is-success"
               disabled={disabled}
+              aria-busy={pendingOp === "merge"}
               onClick={() => onMerge(task.id)}
               title="Merge verified branch into main"
             >
-              <GitMerge size={10} strokeWidth={1.9} />
-              <span>{pendingOp === "merge" ? "Merging…" : "Merge"}</span>
+              {pendingOp === "merge" ? (
+                <LoaderCircle size={10} strokeWidth={1.9} />
+              ) : (
+                <GitMerge size={10} strokeWidth={1.9} />
+              )}
+              <span>Merge</span>
             </button>
           )}
         </div>
@@ -546,7 +523,7 @@ function TodoRow({
                           >
                             {met ? <Check size={10} strokeWidth={2} /> : <Lock size={10} strokeWidth={1.8} />}
                             <span>{d.depTask?.title ?? d.id}</span>
-                            <span style={{ opacity: 0.72 }}>[{d.depTask?.status ?? "missing"}]</span>
+                            <span>[{d.depTask?.status ?? "missing"}]</span>
                           </button>
                         );
                       })}
@@ -623,10 +600,15 @@ function TodoRow({
                           type="button"
                           className="todo-board-btn is-primary"
                           disabled={disabled}
+                          aria-busy={pendingOp === "dispatch"}
                           onClick={() => onDispatch(task.id, selectedDispatchBotId || undefined)}
                         >
-                          <Play size={12} strokeWidth={1.8} />
-                          <span>{pendingOp === "dispatch" ? "Dispatching…" : "Dispatch"}</span>
+                          {pendingOp === "dispatch" ? (
+                            <LoaderCircle size={12} strokeWidth={1.8} />
+                          ) : (
+                            <Play size={12} strokeWidth={1.8} />
+                          )}
+                          <span>Dispatch</span>
                         </button>
                       </>
                     ) : (
@@ -655,16 +637,15 @@ function TodoRow({
                       type="button"
                       className={`todo-board-btn ${task.status === "verified" ? "" : "is-accent"}`.trim()}
                       disabled={disabled}
+                      aria-busy={pendingOp === "verify"}
                       onClick={() => onVerify(task.id)}
                     >
-                      <ShieldCheck size={12} strokeWidth={1.8} />
-                      <span>
-                        {pendingOp === "verify"
-                          ? "Verifying…"
-                          : task.status === "verified"
-                            ? "Re-Verify"
-                            : "Verify"}
-                      </span>
+                      {pendingOp === "verify" ? (
+                        <LoaderCircle size={12} strokeWidth={1.8} />
+                      ) : (
+                        <ShieldCheck size={12} strokeWidth={1.8} />
+                      )}
+                      <span>{task.status === "verified" ? "Re-Verify" : "Verify"}</span>
                     </button>
                   )}
 
@@ -673,10 +654,15 @@ function TodoRow({
                       type="button"
                       className="todo-board-btn is-success"
                       disabled={disabled}
+                      aria-busy={pendingOp === "merge"}
                       onClick={() => onMerge(task.id)}
                     >
-                      <GitMerge size={12} strokeWidth={1.8} />
-                      <span>{pendingOp === "merge" ? "Merging…" : "Merge to Main"}</span>
+                      {pendingOp === "merge" ? (
+                        <LoaderCircle size={12} strokeWidth={1.8} />
+                      ) : (
+                        <GitMerge size={12} strokeWidth={1.8} />
+                      )}
+                      <span>Merge to Main</span>
                     </button>
                   )}
 
@@ -712,8 +698,7 @@ function TodoRow({
 
                 {task.worktreeBranch && (
                   <span className="todo-board-branch-tag" title={`Worktree branch: ${task.worktreeBranch}`}>
-                    <GitBranch size={10} strokeWidth={1.7} style={{ marginRight: 4, verticalAlign: "middle" }} />
-                    {task.worktreeBranch}
+                    <GitBranch size={10} strokeWidth={1.7} /> {task.worktreeBranch}
                   </span>
                 )}
               </div>
@@ -997,7 +982,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
     }
   };
 
-  const renderTaskRow = (task: TaskRecord, index: number) => {
+  const renderTaskRow = (task: TaskRecord) => {
     const assignedBot = task.assignedAgentId ? agentById.get(task.assignedAgentId) ?? null : null;
     const pendingOp = pendingByTask[task.id] ?? null;
     return (
@@ -1005,7 +990,6 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
         key={task.id}
         project={project}
         task={task}
-        rowIndex={index}
         expanded={expandedIds.has(task.id)}
         highlighted={highlightedTaskId === task.id}
         assignedBot={assignedBot}
@@ -1236,15 +1220,14 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
             type="submit"
             className="todo-board-btn is-accent"
             disabled={busyAction || submitting || !title.trim()}
+            aria-busy={submitting}
           >
-            <Plus size={13} strokeWidth={2} />
-            <span>
-              {submitting
-                ? "Adding…"
-                : quickBotId && !quickHasUnmetDeps
-                  ? "Add & Dispatch"
-                  : "Add Todo"}
-            </span>
+            {submitting ? (
+              <LoaderCircle size={13} strokeWidth={2} />
+            ) : (
+              <Plus size={13} strokeWidth={2} />
+            )}
+            <span>{quickBotId && !quickHasUnmetDeps ? "Add & Dispatch" : "Add Todo"}</span>
           </button>
         </div>
 
@@ -1276,7 +1259,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                       >
                         {selected && <Check size={10} strokeWidth={2.2} />}
                         <span>{candidate.title}</span>
-                        <span style={{ opacity: 0.72 }}>[{candidate.status}]</span>
+                        <span>[{candidate.status}]</span>
                       </button>
                     );
                   })}
@@ -1293,13 +1276,15 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
           <CheckCircle2 size={24} strokeWidth={1.5} color="var(--ink-faint)" />
           <div className="todo-board-empty-title">No todos in {project.name} yet</div>
           <p className="todo-board-empty-sub">
-            Add a todo above to queue work for the Bear crew, or steer the Team Lead in Group Chat to
+            Add a todo above to queue work for the bot crew, or steer the Team Lead in Group Chat to
             decompose a goal automatically.
           </p>
         </div>
       ) : filteredTasks.length === 0 ? (
         <div className="todo-board-empty">
-          <div className="todo-board-empty-title">No matching todos for "{filterMode}"</div>
+          <div className="todo-board-empty-title">
+            No matching todos for {FILTER_OPTIONS.find((option) => option.id === filterMode)?.label ?? "this filter"}
+          </div>
           <p className="todo-board-empty-sub">
             Switch filters to view active, review, or completed items.
           </p>
@@ -1318,19 +1303,19 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
               {filterMode !== "done" && openTasks.length > 0 && (
                 <section className="todo-board-section" aria-label="Open todos">
                   <div className="todo-board-section-head">
-                    <span className="todo-board-section-meta" style={{ fontWeight: 600, color: "var(--ink-secondary)" }}>
+                    <span className="todo-board-section-meta">
                       <span>Active &amp; Queued</span>
                       <span className="todo-board-section-count">{openTasks.length}</span>
                     </span>
                   </div>
                   <div className="todo-board-rows-card">
-                    {openTasks.map((task, idx) => renderTaskRow(task, idx))}
+                    {openTasks.map((task) => renderTaskRow(task))}
                   </div>
                 </section>
               )}
 
               {filterMode !== "done" && openTasks.length === 0 && completedTasks.length > 0 && (
-                <div className="todo-board-empty" style={{ padding: "18px 16px" }}>
+                <div className="todo-board-empty">
                   <Sparkles size={18} strokeWidth={1.6} color="var(--status-success-ink)" />
                   <div className="todo-board-empty-title">All open todos are completed!</div>
                 </div>
@@ -1355,7 +1340,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                   </div>
                   {isCompletedOpen && (
                     <div className="todo-board-rows-card">
-                      {completedTasks.map((task, idx) => renderTaskRow(task, idx))}
+                      {completedTasks.map((task) => renderTaskRow(task))}
                     </div>
                   )}
                 </section>
@@ -1373,7 +1358,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
               return (
                 <section key={sectionKey} className="todo-board-section">
                   <div className="todo-board-section-head">
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <div className="todo-board-action-group">
                       <button
                         type="button"
                         className="todo-board-section-toggle"
@@ -1424,7 +1409,7 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                           No todos assigned to {groupBot?.name ?? "this bot"} right now.
                         </div>
                       ) : (
-                        group.tasks.map((task, idx) => renderTaskRow(task, idx))
+                        group.tasks.map((task) => renderTaskRow(task))
                       )}
                     </div>
                   )}
@@ -1450,14 +1435,13 @@ export function TodoBoardView(props: TodoBoardViewProps): JSX.Element {
                         strokeWidth={2}
                         className={`todo-board-section-chevron ${!isCollapsed ? "is-open" : ""}`.trim()}
                       />
-                      <StatusDot status={group.sampleStatus} />
                       <span>{group.label}</span>
                       <span className="todo-board-section-count">{group.tasks.length}</span>
                     </button>
                   </div>
                   {!isCollapsed && (
                     <div className="todo-board-rows-card">
-                      {group.tasks.map((task, idx) => renderTaskRow(task, idx))}
+                      {group.tasks.map((task) => renderTaskRow(task))}
                     </div>
                   )}
                 </section>

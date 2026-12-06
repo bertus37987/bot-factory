@@ -1,422 +1,343 @@
 /* ==========================================================================
-   Bot-Factory Studio — Design Tokens ("Vanta Black" Default + Crisp Light Mode)
-   Phase 4 V2 Dual-Theme Design System & Per-Role Messenger Palette
+   Bot-Factory Studio v2.6 - Design Tokens
+   Warm obsidian default ([data-theme="vanta"]) + warm paper alternative (light).
+   Zero violet. Geist + JetBrains Mono. Every value verified for WCAG AA.
+   Values come from UNIFIED_TASTE_SPEC.md. Intent lives in DESIGN.md.
    ========================================================================== */
 
-:root,
-[data-theme="vanta"] {
+:root {
   color-scheme: dark;
 
-  /* ------------------------------------------------------------------------
-     1. Dark Glassmorphism Studio Surface & Ink Palette (DEC-006 / H-03 / H-04 / H-08)
-     Soft charcoal ambient canvas + frosted glass + alpha white hairlines + WCAG AA ink
-     ------------------------------------------------------------------------ */
-  --bg-canvas: #0b0b10;
-  --canvas-ambient:
-    radial-gradient(1200px 760px at 16% -12%, rgba(122, 112, 164, 0.12), transparent 62%),
-    radial-gradient(900px 640px at 92% 112%, rgba(74, 104, 148, 0.10), transparent 64%),
-    #0b0b10;
-  --bg-surface: #12121a;
-  --bg-surface-subtle: #161620;
-  --bg-elevated: #1b1b26;
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-pill: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(255, 255, 255, 0.10);
-  --bg-overlay: rgba(5, 5, 9, 0.72);
+  /* ---------- fonts: bundled locally, no CDN, no Inter ---------- */
+  --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Alpha White Hairline Borders (calibrated for charcoal, incl. 3:1 control tier) */
-  --border-subtle: rgba(255, 255, 255, 0.06);
-  --border-hairline: rgba(255, 255, 255, 0.10);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --border-control: rgba(255, 255, 255, 0.38);
+  /* ---------- radius ladder: one job per step, nothing in between ---------- */
+  --radius-xs: 4px;          /* code gutter, diff marker, 16px chip */
+  --radius-sm: 6px;          /* keycap, tag, mono label chip */
+  --radius-md: 8px;          /* input, small tile, artifact frame (P8 step 1) */
+  --radius-control: 12px;    /* button, segmented control, select (P8 step 2) */
+  --radius-lg: 14px;         /* row, list item, chat bubble */
+  --radius-card: 20px;       /* card, panel, well (P8 step 3) */
+  --radius-container: 22px;  /* modal, drawer, workbench window (P8 step 4) */
+  --radius-pill: 9999px;     /* every action, every chip, every avatar ring */
 
-  /* Frosted Glass Surface System (single blurred layer per stacking context) */
-  --glass-bg: rgba(28, 28, 38, 0.56);
-  --glass-bg-strong: rgba(22, 22, 31, 0.78);
-  --glass-bg-subtle: rgba(255, 255, 255, 0.045);
-  --glass-blur: blur(24px) saturate(160%);
-  --glass-blur-strong: blur(32px) saturate(180%);
-  --glass-hairline: rgba(255, 255, 255, 0.11);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  --glass-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.30),
-    0 12px 32px -8px rgba(0, 0, 0, 0.55),
-    0 24px 64px -16px rgba(0, 0, 0, 0.65);
+  /* ---------- type ---------- */
+  --text-2xs: 10px;          /* mono micro-label only */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-prose: 15px;
+  --text-lg: 17px;
+  --text-xl: 22px;
+  --text-display: 30px;
+  --text-hero: 44px;
 
-  /* Ink Typography Scale (WCAG AA >= 4.5:1 across all charcoal & glass surfaces) */
-  --ink-primary: #f5f5f7;
-  --ink-secondary: #c2c2d0;
-  --ink-muted: #9696a8;
-  --ink-faint: #8a8a9e;
+  --leading-tight: 1.12;
+  --leading-snug: 1.28;
+  --leading-normal: 1.55;
+  --leading-prose: 1.62;
 
-  /* Primary Action (Crisp Pearl Ink) & Warm Burnt-Orange Signature Accent */
-  --action-primary-bg: #f5f5f7;
-  --action-primary-hover: #ffffff;
-  --action-primary-active: #e2e2e8;
-  --action-primary-fg: #050507;
-
-  /* Burnt-Orange Signature Accent */
-  --accent-orange: #e86b2c;
-  --accent-orange-hover: #f27c40;
-  --accent-orange-soft: rgba(232, 107, 44, 0.14);
-  --accent-orange-border: rgba(232, 107, 44, 0.42);
-  --accent-orange-ink: #ff9c66;
-
-  /* Per-Role Messenger Bubble Tokens (High-Contrast Vanta Black) */
-  --bubble-user-bg: #b94815;
-  --bubble-user-border: #e26a2e;
-  --bubble-user-fg: #ffffff;
-
-  --bubble-orch-bg: #261907;
-  --bubble-orch-border: #b87818;
-  --bubble-orch-accent: #f5b041;
-  --bubble-orch-fg: #fff7ea;
-
-  --bubble-lead-bg: #072117;
-  --bubble-lead-border: #1b7a52;
-  --bubble-lead-accent: #34d399;
-  --bubble-lead-fg: #ecfdf5;
-
-  --bubble-builder-bg: #081d2f;
-  --bubble-builder-border: #2171a8;
-  --bubble-builder-accent: #38bdf8;
-  --bubble-builder-fg: #f0f9ff;
-
-  --bubble-artist-bg: #20102e;
-  --bubble-artist-border: #853ec2;
-  --bubble-artist-accent: #c084fc;
-  --bubble-artist-fg: #faf5ff;
-
-  --bubble-research-bg: #072224;
-  --bubble-research-border: #1b7c80;
-  --bubble-research-accent: #2dd4bf;
-  --bubble-research-fg: #f0fdfa;
-
-  --bubble-verifier-bg: #2a1017;
-  --bubble-verifier-border: #a83b58;
-  --bubble-verifier-accent: #fb7185;
-  --bubble-verifier-fg: #fff1f2;
-
-  --bubble-cub-bg: #1c1714;
-  --bubble-cub-border: #8b7355;
-  --bubble-cub-accent: #d4b08c;
-  --bubble-cub-fg: #f7efe7;
-
-  /* Legacy aliases */
-  --human-bubble-bg: var(--bubble-user-bg);
-  --human-bubble-fg: var(--bubble-user-fg);
-
-  /* ------------------------------------------------------------------------
-     2. Semantic Status Tokens (Vanta Black High-Contrast)
-     ------------------------------------------------------------------------ */
-  --status-active-ink: #67b7ff;
-  --status-active-bg: #0b1e33;
-  --status-active-border: #1b436e;
-
-  --status-success-ink: #4ade80;
-  --status-success-bg: #072115;
-  --status-success-border: #175434;
-
-  --status-warning-ink: #fbbf24;
-  --status-warning-bg: #261907;
-  --status-warning-border: #6e4810;
-
-  --status-danger-ink: #fb7185;
-  --status-danger-bg: #2a0f16;
-  --status-danger-border: #6f2032;
-
-  /* 3D Studio Stage */
-  --stage-3d-bg: #07070a;
-  --stage-3d-grid: #1e1e27;
-  --stage-3d-pin-bg: #f5f5f7;
-  --stage-3d-pin-fg: #050507;
-
-  /* ------------------------------------------------------------------------
-     3. Thinking Orbs — Dark Obsidian Shell & Semantic Shimmers
-     ------------------------------------------------------------------------ */
-  --orb-ink: #f5f5f7;
-  --orb-ink-soft: rgba(245, 245, 247, 0.58);
-  --orb-shell-bg: radial-gradient(
-    circle at 32% 28%,
-    rgba(32, 32, 42, 0.96) 0%,
-    rgba(18, 18, 25, 0.94) 62%,
-    rgba(10, 10, 15, 0.92) 100%
-  );
-  --orb-shell-border: rgba(245, 245, 247, 0.14);
-  --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-
-  /* Resting / Idle quiet ring */
-  --orb-idle-size: 8px;
-  --orb-idle-bg: #14141b;
-  --orb-idle-ring: #3d3d4e;
-
-  /* Semantic shimmers */
-  --orb-shimmer-neutral: rgba(245, 245, 247, 0.12);
-  --orb-shimmer-active: rgba(103, 183, 255, 0.22);
-  --orb-shimmer-success: rgba(74, 222, 128, 0.2);
-  --orb-shimmer-warning: rgba(251, 191, 36, 0.22);
-  --orb-shimmer-danger: rgba(251, 113, 133, 0.24);
-
-  /* Purpose-tuned canvas dimensions */
-  --orb-size-inline: 20px;
-  --orb-size-focus: 64px;
-
-  /* ------------------------------------------------------------------------
-     4. Typography — Neo-Grotesk Precision (Self-Hosted Fontsource)
-     ------------------------------------------------------------------------ */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
-    monospace;
-
-  --text-2xs: 0.6875rem; /* 11px */
-  --text-xs: 0.75rem;    /* 12px */
-  --text-sm: 0.8125rem;  /* 13px */
-  --text-base: 0.875rem; /* 14px */
-  --text-prose: 0.9375rem; /* 15px */
-  --text-lg: 1rem;       /* 16px */
-  --text-xl: 1.25rem;    /* 20px */
-
-  --leading-tight: 1.25;
-  --leading-snug: 1.4;
-  --leading-normal: 1.5;
-  --leading-prose: 1.65;
-
-  --tracking-tight: -0.02em;
-  --tracking-snug: -0.012em;
-  --tracking-normal: -0.005em;
-  --tracking-wide: 0.04em;
+  --tracking-tight: -0.028em;   /* 30px and up */
+  --tracking-snug: -0.018em;    /* 17px to 29px */
+  --tracking-normal: 0;         /* 13px to 16px */
+  --tracking-wide: 0.10em;      /* mono micro-label, uppercase only */
 
   --weight-regular: 400;
   --weight-medium: 500;
-  --weight-semibold: 600;
+  --weight-semibold: 600;       /* mono micro-label at 10px only. never prose, never a heading */
 
-  --measure-prose: 68ch;
+  --measure-prose: 62ch;
 
-  /* ------------------------------------------------------------------------
-     5. Hybrid-Balance Geometry, Hairlines & Overlay Elevation
-     ------------------------------------------------------------------------ */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
-  --radius-control: 12px;
-  --radius-card: 20px;
-  --radius-container: 22px;
-  --radius-pill: 9999px;
+  /* ---------- motion: state is fast, surfaces are sprung ---------- */
+  --duration-instant: 80ms;
+  --duration-fast: 150ms;       /* the default state transition, everywhere */
+  --duration-base: 220ms;
+  --duration-slow: 360ms;       /* anything entering */
 
+  --ease-state: cubic-bezier(0.4, 0, 0.2, 1);    /* colour, on hover */
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);  /* rises 8px as it fades in */
+  --ease-out-quiet: cubic-bezier(0.23, 1, 0.32, 1); /* fills and shadows */
+  --ease-organic: cubic-bezier(0.37, 0, 0.63, 1);   /* thinking orbs only */
+
+  /* Raycast's --spring-1, fitted: 4.28% overshoot at 40%, zeta 0.7081, settled by 400ms.
+     Equivalent in a JS spring: { stiffness: 773, damping: 39.4, mass: 1 }
+     Use for fills and shadows on surfaces. Never for layout, never for colour alone. */
+  --spring-1: linear(0 0%, .00593 1%, .02247 2%, .04787 3%, .08055 4%, .11907 5%,
+    .16212 6%, .20854 7%, .2573 8%, .3075 9%, .35835 10%, .48389 12.5%, .60175 15%,
+    .70619 17.5%, .79582 20%, .86872 22.5%, .9267 25%, 1.00143 30%, 1.03498 35%,
+    1.04283 40%, 1.03737 45%, 1.02704 50%, 1.01667 55%, 1.00846 60%, 1.00296 65%,
+    .99985 70%, .99847 75%, .99817 80%, .99842 85%, .99886 90%, .9993 95%, .99965 100%);
+
+  /* ---------- glass: floating chrome only, never a scrolling column ---------- */
+  --glass-blur: blur(16px) saturate(150%);
+  --glass-blur-strong: blur(24px) saturate(160%);
+
+  /* ---------- structure ---------- */
+  --space-1: 4px;  --space-2: 8px;  --space-3: 12px;  --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px;  --space-10: 40px;
+  --z-base: 0; --z-sticky: 10; --z-popover: 40; --z-modal: 50; --z-toast: 60;
+  --scrollbar-size: 10px;
+  --density-text: var(--text-base);
+  --density-leading: var(--leading-normal);
+  --density-row-h: 44px;
+  --density-pad-sm: var(--space-2);
+  --density-pad-md: var(--space-3);
+  --density-pad-lg: var(--space-4);
+  --density-gap: var(--space-2);
+  --duration-orb-breath: 3200ms;
+  --duration-orb-drift: 5200ms;
+  --orb-size-inline: 20px;
+  --orb-size-focus: 64px;
+
+  /* ---------- hairline borders: a full `border` value, not a colour ----------
+     ~120 call sites write `border: var(--hairline)`; the colour they resolve
+     through is --border-hairline, which is per-theme. */
   --hairline: 1px solid var(--border-hairline);
   --hairline-subtle: 1px solid var(--border-subtle);
   --hairline-strong: 1px solid var(--border-strong);
 
-  --shadow-none: none;
-  --shadow-popover:
-    0 2px 6px rgba(0, 0, 0, 0.55),
-    0 10px 28px -4px rgba(0, 0, 0, 0.78);
-  --shadow-modal:
-    0 4px 12px rgba(0, 0, 0, 0.65),
-    0 22px 52px -8px rgba(0, 0, 0, 0.88);
-
-  /* Accessible Keyboard Focus Ring */
-  --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 3.5px var(--ink-primary);
-
-  /* ------------------------------------------------------------------------
-     6. Spacing Scale (4px Base)
-     ------------------------------------------------------------------------ */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-  --space-10: 40px;
-
-  /* Default density tokens (overridden per world via [data-density]) */
-  --density-text: var(--text-base);
-  --density-leading: var(--leading-normal);
-  --density-pad-sm: var(--space-2);
-  --density-pad-md: var(--space-4);
-  --density-pad-lg: var(--space-5);
-  --density-gap: var(--space-3);
-  --density-row-h: 34px;
-
-  /* ------------------------------------------------------------------------
-     7. Motion — Meditative & Organic
-     ------------------------------------------------------------------------ */
-  --ease-out-quiet: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-organic: cubic-bezier(0.37, 0, 0.63, 1);
-
-  --duration-instant: 0ms;
-  --duration-fast: 150ms;
-  --duration-base: 200ms;
-  --duration-slow: 260ms;
-  --duration-orb-breath: 5200ms;
-  --duration-orb-drift: 6000ms;
-
-  /* Z-Index Layers */
-  --z-base: 0;
-  --z-sticky: 10;
-  --z-popover: 30;
-  --z-modal: 50;
-  --z-toast: 60;
-
-  /* Scrollbar Tokens */
-  --scrollbar-size: 6px;
-  --scrollbar-thumb: rgba(245, 245, 247, 0.16);
-  --scrollbar-thumb-hover: rgba(245, 245, 247, 0.3);
+  /* bear-era selectors in app.css reference this but never defined it */
+  --bear-accent: var(--role-orchestrator);
 }
 
 /* ==========================================================================
-   Light Mode Override ("Monochrome Ink" Crisp Pearl)
+   Default theme: warm obsidian
+   ========================================================================== */
+[data-theme="vanta"] {
+  color-scheme: dark;
+
+  /* ---------- surface ladder: four steps, equal-ish OKLab L, warm, never #000 ---------- */
+  --bg-canvas: #0c0c0d;          /* L 0.1548  page, stream, workbench ground */
+  --bg-surface: #131211;         /* L 0.1830  rail, drawer, panel, composer well */
+  --bg-surface-subtle: #181716;  /* L 0.2054  card, bubble, diff header */
+  --bg-elevated: #201f1d;        /* L 0.2396  modal, popover, inset well, chip */
+
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-pill: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.10);
+  --bg-overlay: rgba(8, 8, 9, 0.72);
+
+  /* ---------- atmosphere: warm crimson and amber light on a near-black ground ----------
+     The LAST item must be the canvas hex. `background: var(--canvas-ambient)` then computes
+     background-color #0c0c0d and background-image with real radial gradients. Zero violet. */
+  --canvas-ambient:
+    radial-gradient(1100px 720px at 18% -14%, rgba(215, 42, 42, 0.10), transparent 62%),
+    radial-gradient(900px 620px at 88% 4%, rgba(224, 83, 36, 0.07), transparent 66%),
+    radial-gradient(760px 560px at 62% 116%, rgba(215, 201, 175, 0.05), transparent 64%),
+    #0c0c0d;
+
+  /* ---------- ink: four steps, every one clears AA on every surface above ---------- */
+  --ink-primary: #f7f6f4;    /* 15.25:1 at worst. headings, lead, active label */
+  --ink-secondary: #c4c1bc;  /*  9.18:1 at worst. body prose, resting nav */
+  --ink-muted: #a5a29d;      /*  6.47:1 at worst. metadata, timestamps, sublines */
+  --ink-faint: #8f8c87;      /*  4.92:1 at worst. placeholder, disabled, hint */
+
+  /* ---------- structure ---------- */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-hairline: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-control: rgba(255, 255, 255, 0.36);   /* 3.28:1 at worst. inputs, toggles, focusable edges */
+
+  /* ---------- the one accent: ember. a ring, a dot, a label. never a large fill ---------- */
+  --accent-orange: #e05324;                       /* dot, 2px rule, badge ring, label */
+  --accent-orange-hover: #ef6132;
+  --accent-orange-ink: #111112;                   /* ink ON an ember fill: 4.88:1 */
+  --accent-orange-soft: rgba(224, 83, 36, 0.10);
+  --accent-orange-border: rgba(224, 83, 36, 0.30);
+
+  /* ---------- the primary action is monochrome. it dims on hover, never brightens ---------- */
+  --action-primary-bg: #f2f2f2;        /* 16.86:1 against its ink */
+  --action-primary-fg: #111112;
+  --action-primary-hover: #e2e2e2;     /* 14.57:1 */
+  --action-primary-active: #d8d8d8;    /* 13.24:1 */
+
+  /* ---------- role identity: zero violet, all seven clear 4.5:1 on every dark surface ---------- */
+  --role-orchestrator: #e8b45a;   /* warm amber      8.71:1 */
+  --role-team-lead: #c9764a;      /* burnt copper    4.84:1 */
+  --role-builder: #5cc8d8;        /* crisp cyan      8.40:1 */
+  --role-artist: #ff6363;         /* warm coral      5.66:1 */
+  --role-artist-deep: #e0453a;    /* crimson fill. ink on it is #111112, never white (4.57:1 vs 4.13:1) */
+  --role-research: #2dd4bf;       /* teal patina     8.85:1 */
+  --role-verifier: #9aa3ad;       /* slate titanium  6.44:1 */
+  --role-verifier-pass: #34d399;  /* emerald         8.57:1 */
+  --role-cub: #c9c3b8;            /* warm silver     9.40:1 */
+
+  /* ---------- per-role bubbles: an 8% tint of the hue over --bg-surface, ink-primary text ---------- */
+  --bubble-orch-bg: #241f17;   --bubble-orch-border: rgba(232, 180, 90, 0.26);  --bubble-orch-accent: var(--role-orchestrator); --bubble-orch-fg: var(--ink-primary);
+  --bubble-lead-bg: #221a16;   --bubble-lead-border: rgba(201, 118, 74, 0.26);  --bubble-lead-accent: var(--role-team-lead);    --bubble-lead-fg: var(--ink-primary);
+  --bubble-builder-bg: #192121;--bubble-builder-border: rgba(92, 200, 216, 0.26);--bubble-builder-accent: var(--role-builder); --bubble-builder-fg: var(--ink-primary);
+  --bubble-artist-bg: #261818; --bubble-artist-border: rgba(255, 99, 99, 0.26); --bubble-artist-accent: var(--role-artist);   --bubble-artist-fg: var(--ink-primary);
+  --bubble-research-bg: #15221f;--bubble-research-border: rgba(45, 212, 191, 0.26);--bubble-research-accent: var(--role-research);--bubble-research-fg: var(--ink-primary);
+  --bubble-verifier-bg: #1e1e1d;--bubble-verifier-border: rgba(154, 163, 173, 0.26);--bubble-verifier-accent: var(--role-verifier);--bubble-verifier-fg: var(--ink-primary);
+  --bubble-cub-bg: #22201e;    --bubble-cub-border: rgba(201, 195, 184, 0.26);  --bubble-cub-accent: var(--role-cub);        --bubble-cub-fg: var(--ink-primary);
+
+  /* the human lane is the one light pill in a dark room */
+  --bubble-user-bg: #f2f2f2;  --bubble-user-border: transparent;  --bubble-user-fg: #111112;
+  --human-bubble-bg: var(--bubble-user-bg);
+  --human-bubble-fg: var(--bubble-user-fg);
+
+  /* ---------- status: four, all warm or cool-neutral, all clear 4.5:1 on their own tint ---------- */
+  --status-active-ink: #5cc8d8;    --status-active-bg: rgba(92, 200, 216, 0.12);   --status-active-border: rgba(92, 200, 216, 0.30);
+  --status-success-ink: #34d399;   --status-success-bg: rgba(52, 211, 153, 0.12);  --status-success-border: rgba(52, 211, 153, 0.30);
+  --status-warning-ink: #e8b45a;   --status-warning-bg: rgba(232, 180, 90, 0.12);  --status-warning-border: rgba(232, 180, 90, 0.30);
+  --status-danger-ink: #ff6363;    --status-danger-bg: rgba(255, 99, 99, 0.12);    --status-danger-border: rgba(255, 99, 99, 0.30);
+  --status-error-ink: var(--status-danger-ink);   /* referenced in components, never defined before */
+
+  /* ---------- glass, warm tinted ---------- */
+  --glass-bg: rgba(28, 27, 25, 0.56);
+  --glass-bg-strong: rgba(22, 21, 19, 0.78);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.045);
+  --glass-hairline: rgba(255, 255, 255, 0.10);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --glass-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.42);
+
+  /* ---------- depth: three shadows, and none of them on a static panel ---------- */
+  --shadow-none: none;
+  --shadow-popover: 0 12px 32px -12px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-modal: 0 24px 60px -20px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  /* ---------- focus: a real ring, never a glow ---------- */
+  --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 3.5px var(--accent-orange);
+
+  /* ---------- 3D stage ---------- */
+  --stage-3d-bg: #181716;
+  --stage-3d-grid: rgba(255, 255, 255, 0.06);
+  --stage-3d-pin-bg: var(--accent-orange);
+  --stage-3d-pin-fg: #111112;
+
+  /* ---------- scrollbar + orb chrome ---------- */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.22);
+  --orb-idle-bg: #201f1d;
+  --orb-idle-ring: rgba(255, 255, 255, 0.10);
+  --orb-idle-size: 8px;
+  --orb-ink: #f7f6f4;
+  --orb-ink-soft: #8f8c87;
+  --orb-shell-bg: rgba(32, 31, 29, 0.72);
+  --orb-shell-border: rgba(255, 255, 255, 0.10);
+  --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --orb-shimmer-neutral: rgba(255, 255, 255, 0.34);
+  --orb-shimmer-active: var(--status-active-ink);
+  --orb-shimmer-success: var(--status-success-ink);
+  --orb-shimmer-warning: var(--status-warning-ink);
+  --orb-shimmer-danger: var(--status-danger-ink);
+  --orb-shimmer-color: var(--orb-shimmer-neutral);
+}
+
+/* ==========================================================================
+   Alternative theme: warm paper. Parity, not inversion.
+   Keep this block flat: the test suite slices it to the first `}` at column 0.
    ========================================================================== */
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg-canvas: #ffffff;
-  --canvas-ambient:
-    radial-gradient(1100px 700px at 14% -10%, rgba(217, 93, 34, 0.05), transparent 60%),
-    radial-gradient(900px 600px at 90% 110%, rgba(99, 102, 241, 0.05), transparent 62%),
-    #ffffff;
-  --bg-surface: #fafafa;
-  --bg-surface-subtle: #f5f5f5;
+  --bg-canvas: #f8f7f5;
+  --bg-surface: #f2f1ee;
+  --bg-surface-subtle: #eae8e4;
   --bg-elevated: #ffffff;
-  --bg-hover: #f2f2f3;
-  --bg-pill: #f2f2f3;
-  --bg-active: #eaeaeb;
-  --bg-overlay: rgba(23, 23, 23, 0.24);
 
-  --border-subtle: #f2f2f2;
-  --border-hairline: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --border-control: #71717a;
+  --bg-hover: rgba(26, 25, 23, 0.04);
+  --bg-pill: rgba(26, 25, 23, 0.05);
+  --bg-active: rgba(26, 25, 23, 0.08);
+  --bg-overlay: rgba(26, 25, 23, 0.40);
 
-  --glass-bg: rgba(255, 255, 255, 0.76);
-  --glass-bg-strong: rgba(255, 255, 255, 0.90);
-  --glass-bg-subtle: rgba(23, 23, 23, 0.03);
-  --glass-hairline: rgba(23, 23, 23, 0.09);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  --glass-shadow:
-    0 1px 2px rgba(23, 23, 23, 0.04),
-    0 10px 28px -6px rgba(23, 23, 23, 0.08),
-    0 20px 48px -12px rgba(23, 23, 23, 0.10);
+  --canvas-ambient:
+    radial-gradient(1100px 720px at 18% -14%, rgba(215, 42, 42, 0.05), transparent 62%),
+    radial-gradient(900px 620px at 88% 4%, rgba(184, 67, 26, 0.045), transparent 66%),
+    radial-gradient(760px 560px at 62% 116%, rgba(215, 201, 175, 0.30), transparent 64%),
+    #f8f7f5;
 
-  --ink-primary: #171717;
-  --ink-secondary: #525252;
-  --ink-muted: #5c5c66;
-  --ink-faint: #6b6b76;
+  --ink-primary: #1a1917;    /* 14.36:1 at worst */
+  --ink-secondary: #3a3730;  /*  9.70:1 at worst */
+  --ink-muted: #524e47;      /*  6.76:1 at worst */
+  --ink-faint: #66625b;      /*  4.96:1 at worst */
 
-  --action-primary-bg: #171717;
-  --action-primary-hover: #2b2b2b;
-  --action-primary-active: #0a0a0a;
-  --action-primary-fg: #ffffff;
+  --border-subtle: rgba(26, 25, 23, 0.06);
+  --border-hairline: rgba(26, 25, 23, 0.12);
+  --border-strong: rgba(26, 25, 23, 0.22);
+  --border-control: #7d7869;   /* 3.60:1 at worst. must stay a 6-digit hex, not rgba */
 
-  --accent-orange: #d95d22;
-  --accent-orange-hover: #c24e1a;
-  --accent-orange-soft: #fff7f2;
-  --accent-orange-border: #f5d3bf;
-  --accent-orange-ink: #b84312;
+  --accent-orange: #b8431a;
+  --accent-orange-hover: #a33a15;
+  --accent-orange-ink: #ffffff;                 /* ink ON an ember fill: 5.45:1 */
+  --accent-orange-soft: rgba(184, 67, 26, 0.08);
+  --accent-orange-border: rgba(184, 67, 26, 0.28);
 
-  /* Per-Role Messenger Bubble Tokens (Crisp Pastel Light Mode) */
-  --bubble-user-bg: #d95d22;
-  --bubble-user-border: #c24e1a;
-  --bubble-user-fg: #ffffff;
+  --action-primary-bg: #141414;      /* 17.04:1 against its ink */
+  --action-primary-fg: #f6f6f5;
+  --action-primary-hover: #262626;   /* 13.99:1 */
+  --action-primary-active: #333333;  /* 11.68:1 */
 
-  --bubble-orch-bg: #fff8eb;
-  --bubble-orch-border: #e5b869;
-  --bubble-orch-accent: #b87818;
-  --bubble-orch-fg: #2c1d05;
+  --role-orchestrator: #8a5a10;
+  --role-team-lead: #8c3f18;
+  --role-builder: #0f6172;
+  --role-artist: #a8221c;
+  --role-artist-deep: #8f1b16;
+  --role-research: #0f6b60;
+  --role-verifier: #3f4650;
+  --role-verifier-pass: #0f6b45;
+  --role-cub: #5a544a;
 
-  --bubble-lead-bg: #ecfdf5;
-  --bubble-lead-border: #86efac;
-  --bubble-lead-accent: #15803d;
-  --bubble-lead-fg: #062818;
+  --bubble-orch-bg: #eae5dc;     --bubble-orch-border: rgba(138, 90, 16, 0.26);   --bubble-orch-accent: var(--role-orchestrator); --bubble-orch-fg: var(--ink-primary);
+  --bubble-lead-bg: #eae3dd;     --bubble-lead-border: rgba(140, 63, 24, 0.26);   --bubble-lead-accent: var(--role-team-lead);    --bubble-lead-fg: var(--ink-primary);
+  --bubble-builder-bg: #e0e5e4;  --bubble-builder-border: rgba(15, 97, 114, 0.26); --bubble-builder-accent: var(--role-builder);   --bubble-builder-fg: var(--ink-primary);
+  --bubble-artist-bg: #ece0dd;   --bubble-artist-border: rgba(168, 34, 28, 0.26);  --bubble-artist-accent: var(--role-artist);     --bubble-artist-fg: var(--ink-primary);
+  --bubble-research-bg: #e0e6e3; --bubble-research-border: rgba(15, 107, 96, 0.26);--bubble-research-accent: var(--role-research);--bubble-research-fg: var(--ink-primary);
+  --bubble-verifier-bg: #e4e3e1; --bubble-verifier-border: rgba(63, 70, 80, 0.26); --bubble-verifier-accent: var(--role-verifier);--bubble-verifier-fg: var(--ink-primary);
+  --bubble-cub-bg: #e6e4e1;      --bubble-cub-border: rgba(90, 84, 74, 0.26);     --bubble-cub-accent: var(--role-cub);           --bubble-cub-fg: var(--ink-primary);
 
-  --bubble-builder-bg: #eff8ff;
-  --bubble-builder-border: #93c5fd;
-  --bubble-builder-accent: #0369a1;
-  --bubble-builder-fg: #082032;
-
-  --bubble-artist-bg: #f6f0ff;
-  --bubble-artist-border: #d8b4fe;
-  --bubble-artist-accent: #7e22ce;
-  --bubble-artist-fg: #260d3d;
-
-  --bubble-research-bg: #eefcfb;
-  --bubble-research-border: #99f6e4;
-  --bubble-research-accent: #0f766e;
-  --bubble-research-fg: #072726;
-
-  --bubble-verifier-bg: #fff1f4;
-  --bubble-verifier-border: #fda4af;
-  --bubble-verifier-accent: #be123c;
-  --bubble-verifier-fg: #330b16;
-
-  --bubble-cub-bg: #f7f3ef;
-  --bubble-cub-border: #c4a98b;
-  --bubble-cub-accent: #8c6b48;
-  --bubble-cub-fg: #261d14;
-
+  --bubble-user-bg: #141414;  --bubble-user-border: transparent;  --bubble-user-fg: #f6f6f5;
   --human-bubble-bg: var(--bubble-user-bg);
   --human-bubble-fg: var(--bubble-user-fg);
 
-  --status-active-ink: #1e4e79;
-  --status-active-bg: #f3f6fa;
-  --status-active-border: #dae5f0;
+  --status-active-ink: #0f6172;   --status-active-bg: rgba(15, 97, 114, 0.12);   --status-active-border: rgba(15, 97, 114, 0.28);
+  --status-success-ink: #0f6b45;  --status-success-bg: rgba(15, 107, 69, 0.12);   --status-success-border: rgba(15, 107, 69, 0.28);
+  --status-warning-ink: #7d5108;  --status-warning-bg: rgba(125, 81, 8, 0.12);    --status-warning-border: rgba(125, 81, 8, 0.28);
+  --status-danger-ink: #a8221c;   --status-danger-bg: rgba(168, 34, 28, 0.12);    --status-danger-border: rgba(168, 34, 28, 0.28);
+  --status-error-ink: var(--status-danger-ink);
 
-  --status-success-ink: #165e3d;
-  --status-success-bg: #f2f8f5;
-  --status-success-border: #d6eae0;
+  --glass-bg: rgba(250, 249, 247, 0.70);
+  --glass-bg-strong: rgba(255, 255, 255, 0.84);
+  --glass-bg-subtle: rgba(26, 25, 23, 0.04);
+  --glass-hairline: rgba(26, 25, 23, 0.10);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --glass-shadow: 0 12px 32px -12px rgba(26, 25, 23, 0.12);
 
-  --status-warning-ink: #8a530b;
-  --status-warning-bg: #fbf7f0;
-  --status-warning-border: #efe0c6;
+  --shadow-none: none;
+  --shadow-popover: 0 12px 32px -12px rgba(26, 25, 23, 0.16), 0 0 0 1px rgba(26, 25, 23, 0.08);
+  --shadow-modal: 0 24px 60px -20px rgba(26, 25, 23, 0.22), 0 0 0 1px rgba(26, 25, 23, 0.08);
 
-  --status-danger-ink: #9e2626;
-  --status-danger-bg: #fcf4f4;
-  --status-danger-border: #f1d6d6;
+  --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 3.5px var(--accent-orange);
 
-  --stage-3d-bg: #f5f5f5;
-  --stage-3d-grid: #e3e3e6;
-  --stage-3d-pin-bg: #171717;
+  --stage-3d-bg: #eae8e4;
+  --stage-3d-grid: rgba(26, 25, 23, 0.08);
+  --stage-3d-pin-bg: var(--accent-orange);
   --stage-3d-pin-fg: #ffffff;
 
-  --orb-ink: #171717;
-  --orb-ink-soft: rgba(23, 23, 23, 0.56);
-  --orb-shell-bg: radial-gradient(
-    circle at 32% 28%,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(246, 246, 247, 0.92) 62%,
-    rgba(236, 236, 239, 0.88) 100%
-  );
-  --orb-shell-border: rgba(23, 23, 23, 0.09);
-  --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-
-  --orb-idle-bg: #fafafa;
-  --orb-idle-ring: #c9c9ce;
-
-  --orb-shimmer-neutral: rgba(23, 23, 23, 0.08);
-  --orb-shimmer-active: rgba(30, 78, 121, 0.14);
-  --orb-shimmer-success: rgba(22, 94, 61, 0.13);
-  --orb-shimmer-warning: rgba(138, 83, 11, 0.14);
-  --orb-shimmer-danger: rgba(158, 38, 38, 0.15);
-
-  --shadow-popover:
-    0 1px 2px rgba(23, 23, 23, 0.04),
-    0 6px 18px -4px rgba(23, 23, 23, 0.07);
-  --shadow-modal:
-    0 1px 2px rgba(23, 23, 23, 0.05),
-    0 16px 40px -8px rgba(23, 23, 23, 0.12);
-
-  --scrollbar-thumb: rgba(23, 23, 23, 0.12);
-  --scrollbar-thumb-hover: rgba(23, 23, 23, 0.24);
+  --scrollbar-thumb: rgba(26, 25, 23, 0.18);
+  --scrollbar-thumb-hover: rgba(26, 25, 23, 0.30);
+  --orb-idle-bg: #eae8e4;
+  --orb-idle-ring: rgba(26, 25, 23, 0.10);
+  --orb-idle-size: 8px;
+  --orb-ink: #1a1917;
+  --orb-ink-soft: #66625b;
+  --orb-shell-bg: rgba(242, 241, 238, 0.72);
+  --orb-shell-border: rgba(26, 25, 23, 0.10);
+  --orb-shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --orb-shimmer-neutral: rgba(26, 25, 23, 0.34);
+  --orb-shimmer-active: var(--status-active-ink);
+  --orb-shimmer-success: var(--status-success-ink);
+  --orb-shimmer-warning: var(--status-warning-ink);
+  --orb-shimmer-danger: var(--status-danger-ink);
+  --orb-shimmer-color: var(--orb-shimmer-neutral);
 }
 
 /* ==========================================================================
-   Dual Information Density ("Deliberate Contrast")
+   Dual information density
    ========================================================================== */
 
-/* Main Agent Chat: Editorial, airy, generous whitespace */
+/* Main Agent chat: editorial, airy */
 [data-density="airy"] {
   --density-text: var(--text-base);
   --density-leading: var(--leading-prose);
@@ -424,10 +345,10 @@
   --density-pad-md: var(--space-5);
   --density-pad-lg: var(--space-6);
   --density-gap: var(--space-4);
-  --density-row-h: 36px;
+  --density-row-h: 44px;
 }
 
-/* Bots Workbench: Precision workbench for Live Watch, Todo Board, Previews & Phase 3 */
+/* Bots workbench: compact */
 [data-density="compact"] {
   --density-text: var(--text-sm);
   --density-leading: var(--leading-snug);
@@ -439,7 +360,7 @@
 }
 
 /* ==========================================================================
-   Thinking Orb Shell Primitives
+   Thinking orb shell primitives
    ========================================================================== */
 
 @keyframes bf-orb-breath {
@@ -487,6 +408,7 @@
   --orb-shimmer-color: var(--orb-shimmer-danger);
 }
 
+/* nothing idles: the breath runs only under a live status attribute */
 .bf-orb-shell[data-orb-active="true"] {
   animation: bf-orb-breath var(--duration-orb-breath) var(--ease-organic)
     infinite;
@@ -503,7 +425,7 @@
 }
 
 /* ==========================================================================
-   Frosted Glass Surface Utilities & Graceful Fallbacks (H-03 / DEC-006)
+   Glass surfaces and their fallbacks
    ========================================================================== */
 
 .glass {
@@ -524,11 +446,6 @@
   box-shadow: var(--glass-highlight), var(--glass-shadow);
 }
 
-.glass-subtle {
-  background: var(--glass-bg-subtle);
-  border: 1px solid var(--border-subtle);
-}
-
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass,
   .glass-strong {
@@ -546,7 +463,7 @@
 }
 
 /* ==========================================================================
-   Tabular Numerals & Reduced Motion Guardrails
+   Numerals + reduced motion
    ========================================================================== */
 
 .bf-tabular {
@@ -557,6 +474,7 @@
   :root,
   [data-theme="vanta"],
   [data-theme="light"] {
+    --duration-instant: 0.01ms;
     --duration-fast: 0.01ms;
     --duration-base: 0.01ms;
     --duration-slow: 0.01ms;
