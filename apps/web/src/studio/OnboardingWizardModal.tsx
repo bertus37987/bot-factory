@@ -1,5 +1,5 @@
 import { CheckCircle2, Cpu, GitMerge, ShieldCheck, Sparkles, X } from "lucide-react";
-import { useEffect, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import type { MergeAuthorityMode } from "@bot-factory/shared";
 
 interface WizardProfilePayload {
@@ -57,20 +57,38 @@ export function OnboardingWizardModal({
   const [appliedConcurrency, setAppliedConcurrency] = useState(false);
   const [mergeMode, setMergeMode] = useState<MergeAuthorityMode>("review_team");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setStep(0);
+    setErrorMsg(null);
+    setAppliedConcurrency(false);
     let cancelled = false;
     fetch("/api/system/profile")
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (!r.ok) throw new Error(`Profile probe failed (HTTP ${r.status})`);
+        return r.json();
+      })
       .then((data: { profile?: WizardProfilePayload } | null) => {
         if (!cancelled && data?.profile) setProfile(data.profile);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) setErrorMsg(err instanceof Error ? err.message : "Failed to load machine profile");
+      });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !applying) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    cardRef.current?.focus();
     return () => {
       cancelled = true;
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -114,12 +132,18 @@ export function OnboardingWizardModal({
   return (
     <div
       className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Bot Factory First-Run Setup Wizard"
+      role="presentation"
       data-testid="onboarding-wizard-modal"
     >
-      <div className="modal-card" style={{ maxWidth: 620 }}>
+      <div
+        ref={cardRef}
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Bot Factory First-Run Setup Wizard"
+        tabIndex={-1}
+        style={{ maxWidth: 620 }}
+      >
         <div className="modal-header">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Sparkles size={16} strokeWidth={1.8} />

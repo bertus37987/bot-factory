@@ -7,4 +7,4 @@
 4. SQLite `StateDatabase` rotates `VACUUM INTO` backups, quarantines canonical corruption while letting FTS5-only corruption detach and rebuild without losing canonical writes.
 
 ## Verification Checks
-1. Run `bun test tests/p13_desktop_computer_use.test.ts tests/p16_boundary_tracer.test.ts tests/db_backup_integrity.test.ts tests/fts_corruption_recovery.test.ts tests/v25_runtime_depth_gaps.test.ts`.
+1. Run `bun test tests/p14_desktop_use_and_tauri_shell.test.ts tests/p13_codemode_tracing_teams.test.ts tests/db_backup_integrity.test.ts tests/fts_corruption_recovery.test.ts tests/v25_runtime_depth_gaps.test.ts`.

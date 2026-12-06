@@ -186,9 +186,9 @@ function parseMarkdown(source: string): MdBlock[] {
       continue;
     }
 
-    const fenceMatch = /^```([^\s`]*)\s*$/.exec(trimmed);
+    const fenceMatch = /^```([^\n]*)$/.exec(trimmed);
     if (fenceMatch) {
-      const lang = fenceMatch[1] ?? "";
+      const lang = (fenceMatch[1] ?? "").trim().split(/\s+/)[0] ?? "";
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !/^```\s*$/.test(lines[i]!.trim())) {
@@ -280,6 +280,11 @@ function parseMarkdown(source: string): MdBlock[] {
       paraLines.push(cur);
       i += 1;
     }
+    if (paraLines.length === 0 && i < lines.length) {
+      // Guaranteed progress invariant: never stall on an unrecognized leading token
+      paraLines.push(lines[i]!);
+      i += 1;
+    }
     if (paraLines.length > 0) {
       blocks.push({ kind: "paragraph", lines: paraLines });
     }
@@ -299,11 +304,14 @@ function CodeBlock({ lang, code }: { lang: string; code: string }): JSX.Element 
   }, []);
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1600);
-    });
+    void navigator.clipboard
+      ?.writeText(code)
+      .then(() => {
+        setCopied(true);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => {});
   };
 
   return (

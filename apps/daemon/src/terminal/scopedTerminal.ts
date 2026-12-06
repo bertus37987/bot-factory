@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { SecretScrubber } from "../config";
+import { buildSanitizedPtyEnv } from "./ptySessionManager";
 
 /* --------------------------------------------------------------------------
  * Phase P12 — Scoped Integrated Terminal Runner
@@ -35,14 +36,22 @@ const BLOCKED_COMMAND_PATTERNS: ReadonlyArray<RegExp> = [
 
 export function resolveScopedTerminalCwd(repoPath: string, cwdRel?: string): string {
   const realRoot = realpathSync(resolve(repoPath));
-  const candidate = cwdRel?.trim() ? resolve(realRoot, cwdRel.trim()) : realRoot;
+  const rawRel = cwdRel?.trim() ?? "";
+  if (rawRel.includes("\0") || /^[a-zA-Z]:/.test(rawRel)) {
+    throw new Error("terminal_cwd_outside_project");
+  }
+  const candidate = rawRel ? resolve(realRoot, rawRel) : realRoot;
   if (!existsSync(candidate)) {
     throw new Error("terminal_cwd_not_found");
   }
   const realCandidate = realpathSync(candidate);
   const rootPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
-  const isSame = realCandidate.toLowerCase() === realRoot.toLowerCase();
-  const isChild = realCandidate.toLowerCase().startsWith(rootPrefix.toLowerCase());
+  const foldCase = process.platform === "win32";
+  const cmpCand = foldCase ? realCandidate.toLowerCase() : realCandidate;
+  const cmpRoot = foldCase ? realRoot.toLowerCase() : realRoot;
+  const cmpPrefix = foldCase ? rootPrefix.toLowerCase() : rootPrefix;
+  const isSame = cmpCand === cmpRoot;
+  const isChild = cmpCand.startsWith(cmpPrefix);
   if (!isSame && !isChild) {
     throw new Error("terminal_cwd_outside_project");
   }
@@ -81,6 +90,52 @@ function killProcessTreeBestEffort(pid: number | undefined): void {
   }
 }
 
+async function readBoundedStream(
+  stream: ReadableStream<Uint8Array> | null | undefined,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!stream) return "";
+  const reader = stream.getReader();
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal.aborted) {
+    onAbort();
+    return "";
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  // Allow slight headroom for scrubbing before final truncation
+  const cap = maxBytes + 4096;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done || !value) break;
+      if (total < cap) {
+        const remaining = cap - total;
+        chunks.push(value.byteLength <= remaining ? value : value.subarray(0, remaining));
+        total += Math.min(value.byteLength, remaining);
+      }
+      if (total >= cap) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } catch {
+    // stream aborted on timeout
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export async function runScopedTerminalCommand(opts: {
   repoPath: string;
   command: string;
@@ -98,17 +153,20 @@ export async function runScopedTerminalCommand(opts: {
       ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cleanCmd]
       : ["/bin/sh", "-lc", cleanCmd];
 
+  // Sanitized env allowlist: NEVER inherit BOT_FACTORY_TOKEN or API secrets into operator shell commands
   const proc = Bun.spawn(shellArgs, {
     cwd,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: buildSanitizedPtyEnv(100, 28),
   });
 
   let timedOut = false;
+  const abortCtrl = new AbortController();
   const timer = setTimeout(() => {
     timedOut = true;
+    abortCtrl.abort();
     killProcessTreeBestEffort(proc.pid);
     try {
       proc.kill();
@@ -116,18 +174,21 @@ export async function runScopedTerminalCommand(opts: {
       // ignore
     }
   }, timeoutMs);
+  timer.unref?.();
 
   const [exitCode, rawOut, rawErr] = await Promise.all([
     proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
+    readBoundedStream(proc.stdout, MAX_OUTPUT_BYTES, abortCtrl.signal),
+    readBoundedStream(proc.stderr, MAX_OUTPUT_BYTES, abortCtrl.signal),
   ]);
   clearTimeout(timer);
 
-  const stdout = opts.scrubber.scrub(rawOut.slice(0, MAX_OUTPUT_BYTES));
-  const stderr = opts.scrubber.scrub(
-    timedOut ? `${rawErr.slice(0, MAX_OUTPUT_BYTES)}\n[terminal timed out after ${timeoutMs}ms]` : rawErr.slice(0, MAX_OUTPUT_BYTES),
-  );
+  // Scrub BEFORE truncating so secrets straddling the boundary cannot leak a raw prefix
+  const stdout = opts.scrubber.scrub(rawOut).slice(0, MAX_OUTPUT_BYTES);
+  const scrubbedErr = opts.scrubber.scrub(rawErr).slice(0, MAX_OUTPUT_BYTES);
+  const stderr = timedOut
+    ? `${scrubbedErr}\n[terminal timed out after ${timeoutMs}ms]`
+    : scrubbedErr;
 
   return {
     ok: !timedOut && exitCode === 0,

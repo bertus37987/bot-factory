@@ -178,13 +178,26 @@ describe("Bot Factory v2.5 — Six Runtime Depth Gaps Verification", () => {
     );
     expect(await v2Res.text()).toBe("REVISION_TWO_CONTENT_ABCDEFGHIJ");
 
-    // HTTP 206 Partial Content Range request (for VideoViewer seeking)
+    // HTTP 206 Partial Content Range request (including RFC 7233 clamping of oversized end >= total)
     const rangeRes = await fetch(`${app.url}/api/projects/${project.id}/artifact?path=plans/spec.md`, {
       headers: { "x-bf-token": token, range: "bytes=0-11" },
     });
     expect(rangeRes.status).toBe(206);
     expect(rangeRes.headers.get("content-range")).toBe("bytes 0-11/31");
     expect(await rangeRes.text()).toBe("REVISION_TWO");
+
+    const clampedRes = await fetch(`${app.url}/api/projects/${project.id}/artifact?path=plans/spec.md`, {
+      headers: { "x-bf-token": token, range: "bytes=20-99999" },
+    });
+    expect(clampedRes.status).toBe(206);
+    expect(clampedRes.headers.get("content-range")).toBe("bytes 20-30/31");
+    expect(await clampedRes.text()).toBe("_ABCDEFGHIJ");
+
+    // Syntactically invalid bytes=- is ignored per RFC 7233 -> 200 OK
+    const invalidRangeRes = await fetch(`${app.url}/api/projects/${project.id}/artifact?path=plans/spec.md`, {
+      headers: { "x-bf-token": token, range: "bytes=-" },
+    });
+    expect(invalidRangeRes.status).toBe(200);
   });
 
   test("3c: real pm merge gate requires explicit task.pm_approve_merge, self-review strips newlines, and probe scrubs url on all failure paths", async () => {
@@ -255,8 +268,28 @@ describe("Bot Factory v2.5 — Six Runtime Depth Gaps Verification", () => {
       findings: [],
       createdAt: Date.now(),
     };
-    expect(evaluateMergeAuthority(policy, passReport, { pmApproved: Boolean(createdTask.task.pmApprovedAt) }).authorized).toBe(false);
+    expect(
+      evaluateMergeAuthority(policy, passReport, {
+        pmApproved: Boolean(createdTask.task.pmApprovedAt),
+        pmApprovedAt: createdTask.task.pmApprovedAt ?? null,
+        expectedTaskId: createdTask.task.id,
+      }).authorized,
+    ).toBe(false);
 
+    // Pre-verification PM approval is rejected fail-closed
+    expect(() =>
+      app.engine.executeCommand({
+        commandId: newId("cmd"),
+        type: "task.pm_approve_merge",
+        projectId: project.id,
+        taskId: createdTask.task.id,
+        approvedBy: "ProjectManager",
+        note: "Too early",
+      }),
+    ).toThrow(/task_not_verified_for_pm_approval/);
+
+    // Mark task verified, then PM approval succeeds and authorizes merge for current report (rejects stale reports)
+    app.db.upsertTask({ ...createdTask.task, status: "verified", updatedAt: Date.now() });
     const approved = app.engine.executeCommand({
       commandId: newId("cmd"),
       type: "task.pm_approve_merge",
@@ -267,7 +300,26 @@ describe("Bot Factory v2.5 — Six Runtime Depth Gaps Verification", () => {
     }) as { task: TaskRecord };
     expect(approved.task.pmApprovedAt).toBeGreaterThan(0);
     expect(approved.task.pmApprovedBy).toBe("ProjectManager");
-    expect(evaluateMergeAuthority(policy, passReport, { pmApproved: Boolean(approved.task.pmApprovedAt) }).authorized).toBe(true);
+    expect(
+      evaluateMergeAuthority(policy, passReport, {
+        pmApproved: Boolean(approved.task.pmApprovedAt),
+        pmApprovedAt: approved.task.pmApprovedAt,
+        expectedTaskId: createdTask.task.id,
+      }).authorized,
+    ).toBe(true);
+    // Stale approval (created before newer report) is rejected
+    expect(
+      evaluateMergeAuthority(
+        policy,
+        { ...passReport, createdAt: (approved.task.pmApprovedAt ?? 0) + 5_000 },
+        { pmApproved: true, pmApprovedAt: approved.task.pmApprovedAt, expectedTaskId: createdTask.task.id },
+      ).authorized,
+    ).toBe(false);
+
+    // SecretScrubber redacts JSON-quoted keys and bfmcp_* tokens
+    const jsonScrubber = new SecretScrubber({});
+    expect(jsonScrubber.scrub('{"token":"bfmcp_1234567890abcdef123456"}')).not.toContain("bfmcp_1234567890");
+    expect(jsonScrubber.scrub('{"api_key":"sk-live-secret-abcdef1234567890"}')).not.toContain("sk-live-secret");
 
     // Probe url scrubbing on unavailable/error paths too
     const secretVal = "sk-ant-topsecret9988776655";

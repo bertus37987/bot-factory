@@ -38,8 +38,17 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+
+  const deleteSessionBestEffort = useCallback((targetProjectId: string, sid: string) => {
+    void fetch(`/api/projects/${encodeURIComponent(targetProjectId)}/terminal/sessions/${encodeURIComponent(sid)}`, {
+      method: "DELETE",
+    }).catch(() => {});
+  }, []);
 
   const closeActiveSession = useCallback(async () => {
+    genRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
     const sid = sessionIdRef.current;
@@ -53,6 +62,10 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
 
   const startSession = useCallback(async () => {
     await closeActiveSession();
+    if (!mountedRef.current) return;
+    const gen = ++genRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setConnecting(true);
     setErrorMsg(null);
     setChunks([]);
@@ -63,31 +76,37 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ cols: 100, rows: 28 }),
+        signal: controller.signal,
       });
       const data = (await res.json()) as { ok?: boolean; session?: PtySessionView; error?: string };
       if (!res.ok || !data.ok || !data.session) {
         throw new Error(data.error ?? `HTTP ${res.status}`);
       }
       const opened = data.session;
+      // StrictMode / unmount / project-switch race guard: immediately reap orphaned daemon PTY
+      if (!mountedRef.current || gen !== genRef.current || controller.signal.aborted) {
+        deleteSessionBestEffort(projectId, opened.id);
+        return;
+      }
       sessionIdRef.current = opened.id;
       setSession(opened);
 
       // Subscribe to live SSE output stream with sequence resume
-      const controller = new AbortController();
-      abortRef.current = controller;
       void (async () => {
+        let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
         try {
           const streamRes = await fetch(
             `/api/projects/${encodeURIComponent(projectId)}/terminal/sessions/${encodeURIComponent(opened.id)}/stream?afterSeq=${lastSeqRef.current}`,
             { signal: controller.signal },
           );
           if (!streamRes.ok || !streamRes.body) return;
-          const reader = streamRes.body.getReader();
+          reader = streamRes.body.getReader();
           const decoder = new TextDecoder();
           let buf = "";
-          while (true) {
+          while (!controller.signal.aborted && mountedRef.current && gen === genRef.current) {
             const { value, done } = await reader.read();
             if (done) break;
+            if (!mountedRef.current || gen !== genRef.current) break;
             buf += decoder.decode(value, { stream: true });
             const frames = buf.split("\n\n");
             buf = frames.pop() ?? "";
@@ -103,6 +122,7 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
                   chunk?: PtyChunk;
                   chunks?: PtyChunk[];
                 };
+                if (!mountedRef.current || gen !== genRef.current) break;
                 if (payload.session) setSession(payload.session);
                 if (payload.kind === "snapshot" && Array.isArray(payload.chunks)) {
                   const fresh = payload.chunks.filter((c) => c.seq > lastSeqRef.current);
@@ -123,18 +143,28 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
           }
         } catch {
           // aborted or stream closed
+        } finally {
+          if (reader) {
+            await reader.cancel().catch(() => {});
+          }
         }
       })();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current && gen === genRef.current && !controller.signal.aborted) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setConnecting(false);
+      if (mountedRef.current && gen === genRef.current) {
+        setConnecting(false);
+      }
     }
-  }, [closeActiveSession, projectId]);
+  }, [closeActiveSession, deleteSessionBestEffort, projectId]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void startSession();
     return () => {
+      mountedRef.current = false;
       void closeActiveSession();
     };
   }, [startSession, closeActiveSession]);
@@ -202,6 +232,7 @@ export function TerminalView({ projectId }: TerminalViewProps): JSX.Element {
           <button
             type="button"
             className="btn xs ghost"
+            disabled={connecting}
             onClick={() => void startSession()}
             title="Restart persistent shell session"
           >

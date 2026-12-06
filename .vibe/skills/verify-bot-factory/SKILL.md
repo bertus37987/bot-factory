@@ -34,9 +34,9 @@ If `doctor` exits non-zero, fix the reported check before continuing.
 Drive the built Studio in headless Chromium against the running daemon. Store evidence in an `--evidence` directory **outside** `rootDir` so screenshots and run logs survive teardown.
 
 Supported built-in scenarios:
-- `onboarding`: Opens `/?token=...&onboarding=1`, verifies the 3-step Guided First-Run Onboarding Wizard modal renders, steps through hardware detection -> merge authority -> API keys, closes cleanly, verifies theme toggle (`vanta` <-> `light`), and confirms zero `pageerror` / console errors.
-- `theme-and-browser`: Creates a project via the UI, switches between Main Chat and Bots, opens the In-App Mini-Browser, toggles theme, and captures screenshots.
-- `smoke`: Runs `onboarding` + `theme-and-browser` assertions in one pass.
+- `onboarding`: Authenticates via cookie redirect (`/?token=...` -> `/`), clicks `[data-testid="first-run-setup-btn"]`, verifies the 3-step Guided First-Run Onboarding Wizard modal (Hardware -> Provider Keys -> Merge Authority) completes and closes cleanly, toggles theme (`vanta` <-> `light`), opens the In-App Mini-Browser, and confirms zero `pageerror` / console errors.
+- `theme-and-browser`: Captures Studio before/after screenshots across theme toggle (`vanta` <-> `light`) and In-App Mini-Browser drawer visibility with zero runtime errors.
+- `smoke`: Runs the full `onboarding` + theme toggle + Mini-Browser visibility flow in one pass.
 
 ```powershell
 bun .vibe/skills/verify-bot-factory/scripts/verify_harness.ts drive --state "$env:TEMP\bf-verify-state.json" --feature onboarding --evidence "$env:TEMP\bf-verify-evidence"

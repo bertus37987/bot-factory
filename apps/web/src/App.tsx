@@ -201,7 +201,7 @@ export function App() {
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => {
-    if (!bf.hydrated || onboardingCheckedRef.current) return;
+    if (!bf.hydrated || !bf.connected || bf.authRequired || onboardingCheckedRef.current) return;
     onboardingCheckedRef.current = true;
     if (onboardingQueryRequestedRef.current) {
       setOnboardingOpen(true);
@@ -219,7 +219,7 @@ export function App() {
         if (data?.firstRun) setFirstRunAvailable(true);
       })
       .catch(() => {});
-  }, [bf.hydrated, bf.projects.length]);
+  }, [bf.hydrated, bf.connected, bf.authRequired, bf.projects.length]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -239,6 +239,8 @@ export function App() {
     }, 5000);
     toastTimersRef.current.set(id, timer);
   }, []);
+
+  const handleNotifyError = useCallback((msg: string) => pushToast(msg, "error"), [pushToast]);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -1730,7 +1732,7 @@ export function App() {
                 onOpenBrowserItem={openBrowserItem}
                 onSendCommand={bf.sendCommand}
                 onFetchCheckpoints={bf.fetchCheckpoints}
-                onNotifyError={(msg) => pushToast(msg, "error")}
+                onNotifyError={handleNotifyError}
               />
             </div>
           </main>
@@ -1902,6 +1904,11 @@ export function App() {
           pushToast("Applied hardware-recommended concurrency limits", "success");
         }}
         onSelectDefaultMergeMode={async (mode) => {
+          try {
+            window.localStorage.setItem("bf.default_merge_mode", mode);
+          } catch {
+            // ignore storage errors
+          }
           const targetProject = activeProject ?? bf.projects[0];
           if (targetProject) {
             await bf.sendCommand({
@@ -1912,8 +1919,10 @@ export function App() {
               requireCleanChecks: true,
               updatedBy: "setup",
             });
+            pushToast(`Merge authority set to '${mode}'`, "success");
+          } else {
+            pushToast(`Saved default merge preference '${mode}' for your first project`, "info");
           }
-          pushToast(`Merge authority set to '${mode}'`, "success");
         }}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -1946,11 +1955,12 @@ export function App() {
 
       {/* Ctrl+K Quick-Jump Command Palette */}
       {paletteOpen && (
-        <div className="modal-backdrop" onClick={() => setPaletteOpen(false)}>
+        <div className="modal-backdrop" role="presentation" onClick={() => setPaletteOpen(false)}>
           <div
             className="palette-card"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
+            aria-modal="true"
             aria-label="Quick Jump Palette"
           >
             <div className="palette-search-row">

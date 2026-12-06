@@ -2,7 +2,7 @@
 
 ## User-Visible Contract
 1. On a fresh daemon (`firstRun: true`), the header displays a non-blocking **Setup Wizard** button (`[data-testid="first-run-setup-btn"]`), and `/?onboarding=1` opens the 3-step `OnboardingWizardModal` directly.
-2. Stepping through Hardware Profile -> Merge Authority -> API Keys completes cleanly, persists `bf.onboarding.completed=1`, and never intercepts clicks on `.icon-rail` or `[data-testid="theme-toggle-btn"]` once closed.
+2. Stepping through Hardware -> Provider Keys -> Merge Authority completes cleanly, persists `bf.onboarding.completed=1`, and never intercepts clicks on `.icon-rail` or `[data-testid="theme-toggle-btn"]` once closed.
 3. Sending `/idea <prompt>` emits a persisted interactive `ChoiceCardRecord` (`spec_1`, `spec_2`, `spec_3`, `design_sprint`). Answering locks `DEC-001` in SQLite `DecisionLedger`, `.botfactory/decisions.json`, and `Plan.md`.
 
 ## Drive Command

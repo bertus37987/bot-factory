@@ -28,7 +28,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState, type JSX } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { ProviderSummary, RpcCommandInput } from "../client/useBotFactory";
 import { BotAvatar, mapAgentStatusToCelestialStatus, resolveBotRole } from "../components/BotAvatars";
 
@@ -181,6 +181,9 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     setControlTargetId(null);
   }, [activeProject?.id]);
 
+  const onNotifyErrorRef = useRef(onNotifyError);
+  onNotifyErrorRef.current = onNotifyError;
+
   // Gate checkpoints fetch strictly on visibility and active project
   useEffect(() => {
     if (!isVisible || !activeProject) return;
@@ -188,9 +191,9 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     void onFetchCheckpoints(activeProject.id).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       setUiError(msg);
-      onNotifyError(msg);
+      onNotifyErrorRef.current(msg);
     });
-  }, [isVisible, activeProject?.id, activeSubView, onFetchCheckpoints, onNotifyError]);
+  }, [isVisible, activeProject?.id, activeSubView, onFetchCheckpoints]);
 
   const runSafe = async (fn: () => Promise<void>) => {
     if (busyAction) return;

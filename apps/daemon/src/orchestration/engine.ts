@@ -201,10 +201,13 @@ export class OrchestrationEngine {
       },
       tryAutonomousMerge: (projectId, taskId, report) => {
         const freshTask = this.db.getTask(taskId);
-        if (!freshTask || freshTask.status === "merged") return;
+        if (!freshTask || freshTask.status !== "verified") return;
+        if (this.db.hasInFlightTaskMergeEffect(taskId)) return;
         const policy = this.getProjectMergePolicy(projectId);
         const decision = evaluateMergeAuthority(policy, report, {
           pmApproved: Boolean(freshTask.pmApprovedAt),
+          pmApprovedAt: freshTask.pmApprovedAt ?? null,
+          expectedTaskId: taskId,
         });
         if (!decision.authorized) return;
         try {
@@ -216,25 +219,23 @@ export class OrchestrationEngine {
             strategy: "squash",
             commitMessage: `auto-merge(${policy.mode}): verified task ${taskId}`,
           });
-          this.db.addInboxNotice(
-            "info",
-            `Queued autonomous merge for verified task ${taskId} under '${policy.mode}' authority (${decision.reason}).`,
-            { projectId },
-          );
-          this.core.emitDirectEvent(`project:${projectId}:board`, "task.auto_merged", {
-            projectId,
-            taskId,
-            mode: policy.mode,
-            reason: decision.reason,
+          this.db.runAtomicWrite(() => {
+            this.db.addInboxNotice(
+              "info",
+              `Queued autonomous merge for verified task ${taskId} under '${policy.mode}' authority (${decision.reason}).`,
+              { projectId },
+            );
           });
           this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
         } catch (err) {
           const msg = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
-          this.db.addInboxNotice(
-            "action",
-            `Autonomous merge (${policy.mode}) for task ${taskId} fell back to human review: ${msg.slice(0, 160)}`,
-            { projectId },
-          );
+          this.db.runAtomicWrite(() => {
+            this.db.addInboxNotice(
+              "action",
+              `Autonomous merge (${policy.mode}) for task ${taskId} fell back to human review: ${msg.slice(0, 160)}`,
+              { projectId },
+            );
+          });
           this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
         }
       },
@@ -242,15 +243,30 @@ export class OrchestrationEngine {
         if (!task.assignedAgentId) return;
         const agent = this.db.getAgent(task.assignedAgentId);
         if (!agent) return;
-        const summary = report.findings[0] ?? report.summary ?? "Independent verification failed";
-        this.selfReviewLoop.recordLesson({
-          projectId,
-          agentId: agent.id,
-          personaRole: agent.name,
-          category: "verification",
-          lesson: `Task '${task.title.slice(0, 60)}' failed verification: ${summary}`,
-          severity: "high",
-        });
+        const firstFinding = report.findings[0] ?? "Independent verification failed";
+        // Avoid persisting raw untrusted check stdout; keep bounded check label or concise finding
+        const sanitizedSummary = firstFinding.startsWith("check_failed:")
+          ? firstFinding.split(":").slice(0, 2).join(":")
+          : firstFinding.slice(0, 180);
+        try {
+          this.core.commitCommand(newId("cmd"), "bot.self_review.record", () => ({
+            result: { ok: true },
+            applyProjections: () => {
+              this.selfReviewLoop.recordLesson({
+                projectId,
+                agentId: agent.id,
+                personaRole: agent.name,
+                category: "verification",
+                lesson: `Task '${task.title.slice(0, 60)}' failed verification (${sanitizedSummary})`,
+                severity: "high",
+              });
+            },
+            events: [],
+            effects: [],
+          }));
+        } catch {
+          // Best-effort reflection must not break verification flow
+        }
       },
     });
     this.acpRuntime.setOnSessionExit?.((sessionId) => {
@@ -3958,7 +3974,16 @@ export class OrchestrationEngine {
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
       result: { taskId: task.id, projectId: project.id, strategy: cmd.strategy, branch, queued: true },
       applyProjections: () => {
-        this.db.addInboxNotice("info", `Merging '${task.title}' (${cmd.strategy}) into main`, {
+        const fresh = this.db.getTask(task.id);
+        if (!fresh) throw new Error(`Task not found: ${task.id}`);
+        if (fresh.status === "merged") throw new Error("task_already_merged");
+        if (fresh.status !== "verified" && !cmd.overrideReason?.trim()) {
+          throw new Error(`task_not_verified:${fresh.status}`);
+        }
+        if (this.db.hasInFlightTaskMergeEffect(task.id)) {
+          throw new Error("task_merge_already_queued");
+        }
+        this.db.addInboxNotice("info", `Merging '${fresh.title}' (${cmd.strategy}) into main`, {
           projectId: project.id,
           agentId: agent?.id,
         });
@@ -4059,17 +4084,31 @@ export class OrchestrationEngine {
         );
       });
 
+      // Always enforce authoritative SQLite ledger on disk post-merge so worker commits can never plant
+      // an unauthorized .botfactory/decisions.json into main (even when SQLite has 0 decisions).
       const existingDecisions = this.db.listDecisions(project.id);
-      if (existingDecisions.length > 0) {
-        try {
+      try {
+        if (existingDecisions.length > 0) {
           syncDecisionLedgerToRepo(project.repoPath, project, existingDecisions);
-        } catch {
-          // Best-effort ledger sync after merge
+        } else {
+          const plantedLedger = join(project.repoPath, ".botfactory", "decisions.json");
+          if (existsSync(plantedLedger)) {
+            rmSync(plantedLedger, { force: true });
+          }
         }
+      } catch {
+        // Best-effort ledger enforcement after merge
       }
 
       if (mergedTask) {
         this.core.emitDirectEvent(`project:${project.id}:board`, "task.updated", mergedTask);
+        if (params.commitMessage.startsWith("auto-merge(")) {
+          this.core.emitDirectEvent(`project:${project.id}:board`, "task.auto_merged", {
+            projectId: project.id,
+            taskId: params.taskId,
+            mergeCommitSha: res.mergeCommitSha ?? null,
+          });
+        }
       }
       this.core.emitDirectEvent(`project:${project.id}:board`, "board.updated", this.getProjectBoardSnapshot(project.id));
       this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
@@ -5592,6 +5631,9 @@ export class OrchestrationEngine {
     if (task.status === "merged") {
       return { task, alreadyMerged: true, autoMergeTriggered: false };
     }
+    if (task.status !== "verified") {
+      throw new Error(`task_not_verified_for_pm_approval:${task.status}`);
+    }
 
     const cleanApprover = this.scrubber.scrub(cmd.approvedBy.trim() || "pm").slice(0, 80);
     const cleanNote = cmd.note ? this.scrubber.scrub(cmd.note.trim()).slice(0, 400) : null;
@@ -5610,49 +5652,62 @@ export class OrchestrationEngine {
       eventType: "status.updated",
       payload: null as unknown,
     };
+    const effects: Array<{ effectType: string; payload: Record<string, unknown> }> = [];
 
-    this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-      result: resObj,
-      applyProjections: () => {
-        const updated = this.db.setTaskPmApproval(task.id, cleanApprover, now);
-        if (!updated) throw new Error(`task_not_found:${task.id}`);
-        resObj.task = updated;
-        this.db.addInboxNotice(
-          "info",
-          `PM '${cleanApprover}' approved merge for task '${task.title}'${cleanNote ? `: ${cleanNote}` : ""}`,
-          { projectId: project.id },
-        );
-        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
-        statusEvt.payload = this.getQuietStatusProjection();
-      },
-      events: [boardEvt, statusEvt],
-      effects: [],
-    }));
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => {
+      const latestReport = this.db.listVerifications({ targetKind: "task", targetId: task.id })[0] ?? null;
+      const policy = this.getProjectMergePolicy(project.id);
+      const agent = task.assignedAgentId ? this.db.getAgent(task.assignedAgentId) : null;
+      const branch = agent?.worktreeBranch || task.worktreeBranch;
+      const worktreePath = agent?.worktreePath ?? "";
+      const canAutoMerge =
+        latestReport !== null &&
+        Boolean(branch && branch !== "main") &&
+        !this.db.hasInFlightTaskMergeEffect(task.id) &&
+        evaluateMergeAuthority(policy, latestReport, {
+          pmApproved: true,
+          pmApprovedAt: now,
+          expectedTaskId: task.id,
+        }).authorized;
 
-    // If the task is already verified and project merge policy is 'pm' with auto-merge enabled, queue merge now.
-    const latestReport = this.db.listVerifications({ targetKind: "task", targetId: task.id })[0] ?? null;
-    const policy = this.getProjectMergePolicy(project.id);
-    if (resObj.task.status === "verified" && latestReport) {
-      const auth = evaluateMergeAuthority(policy, latestReport, {
-        pmApproved: Boolean(resObj.task.pmApprovedAt),
-      });
-      if (auth.authorized) {
-        try {
-          this.handleTaskMerge({
-            commandId: newId("cmd"),
-            type: "task.merge",
+      if (canAutoMerge && branch) {
+        resObj.autoMergeTriggered = true;
+        effects.push({
+          effectType: "task.merge.run",
+          payload: {
             projectId: project.id,
             taskId: task.id,
+            agentId: agent?.id ?? null,
+            worktreePath,
+            branch,
             strategy: "squash",
             commitMessage: `auto-merge(${policy.mode}): PM-approved verified task ${task.id}`,
-          });
-          resObj.autoMergeTriggered = true;
-        } catch {
-          // Leave task verified for manual merge if worktree cannot merge cleanly
-        }
+          },
+        });
       }
-    }
 
-    return resObj;
+      return {
+        result: resObj,
+        applyProjections: () => {
+          const fresh = this.db.getTask(task.id);
+          if (!fresh) throw new Error(`task_not_found:${task.id}`);
+          if (fresh.status !== "verified") {
+            throw new Error(`task_not_verified_for_pm_approval:${fresh.status}`);
+          }
+          const updated = this.db.setTaskPmApproval(task.id, cleanApprover, now);
+          if (!updated) throw new Error(`task_not_found:${task.id}`);
+          resObj.task = updated;
+          this.db.addInboxNotice(
+            "info",
+            `PM '${cleanApprover}' approved merge for task '${fresh.title}'${cleanNote ? `: ${cleanNote}` : ""}`,
+            { projectId: project.id },
+          );
+          boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [boardEvt, statusEvt],
+        effects,
+      };
+    });
   }
 }

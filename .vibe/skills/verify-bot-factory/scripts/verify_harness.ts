@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 interface HarnessState {
   pid: number;
@@ -14,19 +14,43 @@ interface HarnessState {
   startedAt: string;
 }
 
+const ALLOWED_FEATURES = new Set(["onboarding", "theme-and-browser", "smoke"]);
+
 function parseArgs(argv: string[]): { command: string; flags: Record<string, string> } {
   const command = argv[2] ?? "";
   const flags: Record<string, string> = {};
   for (let i = 3; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
-    if (arg.startsWith("--")) {
-      const key = arg.slice(2);
-      const val = argv[i + 1] && !argv[i + 1]!.startsWith("--") ? argv[i + 1]! : "true";
-      flags[key] = val;
-      if (val !== "true") i += 1;
+    if (!arg.startsWith("--")) continue;
+    const eq = arg.indexOf("=");
+    if (eq > 2) {
+      flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      continue;
     }
+    const key = arg.slice(2);
+    const val = argv[i + 1] && !argv[i + 1]!.startsWith("--") ? argv[i + 1]! : "true";
+    flags[key] = val;
+    if (val !== "true") i += 1;
   }
   return { command, flags };
+}
+
+function resolvePythonBin(): string {
+  const envPy = process.env.PYTHON?.trim();
+  if (envPy) return envPy;
+  const order = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  for (const name of order) {
+    const found = Bun.which(name);
+    if (found && !found.toLowerCase().includes("\\windowsapps\\")) {
+      return found;
+    }
+  }
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+function scrubToken(text: string, token: string): string {
+  if (!text || !token) return text;
+  return text.split(token).join("[REDACTED_TOKEN]");
 }
 
 function isPidAlive(pid: number): boolean {
@@ -45,28 +69,60 @@ function killProcessTree(pid: number): void {
     spawnSync("taskkill", ["/PID", String(pid), "/F", "/T"], { stdio: "ignore" });
     return;
   }
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    return;
-  }
+  // Detached POSIX child leads its own process group (-pid); fall back to direct pid
+  const signalGroup = (sig: NodeJS.Signals) => {
+    try {
+      process.kill(-pid, sig);
+    } catch {
+      try {
+        process.kill(pid, sig);
+      } catch {
+        // already dead
+      }
+    }
+  };
+  signalGroup("SIGTERM");
   const deadline = Date.now() + 3000;
   while (Date.now() < deadline && isPidAlive(pid)) {
     Bun.sleepSync(100);
   }
   if (isPidAlive(pid)) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // ignore
-    }
+    signalGroup("SIGKILL");
   }
+}
+
+function isInsideDir(candidate: string, root: string): boolean {
+  const normCand = process.platform === "win32" ? resolve(candidate).toLowerCase() : resolve(candidate);
+  const normRoot = process.platform === "win32" ? resolve(root).toLowerCase() : resolve(root);
+  const rel = relative(normRoot, normCand);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function safeRmDir(dir: string): boolean {
+  if (!dir || !existsSync(dir)) return true;
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 75 });
+  } catch {
+    // ignore transient lock
+  }
+  return !existsSync(dir);
 }
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..", "..");
 
 async function cmdLaunch(flags: Record<string, string>): Promise<void> {
   const statePath = resolve(flags.state ?? join(tmpdir(), "bf-verify-state.json"));
+  // Clean up any prior live harness daemon referenced by statePath before overwriting
+  if (existsSync(statePath)) {
+    try {
+      const prev = JSON.parse(readFileSync(statePath, "utf8")) as Partial<HarnessState>;
+      if (typeof prev.pid === "number" && prev.pid > 0) killProcessTree(prev.pid);
+      if (typeof prev.rootDir === "string") safeRmDir(prev.rootDir);
+    } catch {
+      // ignore corrupt prior state
+    }
+  }
+
   const rootDir = mkdtempSync(join(tmpdir(), "bf-verify-root-"));
   const logPath = join(rootDir, "daemon.log");
   mkdirSync(dirname(statePath), { recursive: true });
@@ -88,7 +144,7 @@ writeFileSync(readyFile, JSON.stringify({
   token,
   rootDir,
   startedAt: new Date().toISOString(),
-}, null, 2), "utf8");
+}, null, 2), { encoding: "utf8", mode: 0o600 });
 
 process.on("SIGTERM", () => { app.stop(); process.exit(0); });
 process.on("SIGINT", () => { app.stop(); process.exit(0); });
@@ -132,12 +188,14 @@ setInterval(() => {}, 60_000);
 
   if (!state) {
     if (child.pid) killProcessTree(child.pid);
-    const logs = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
-    console.error(JSON.stringify({ ok: false, error: "daemon_launch_timeout", logs }, null, 2));
+    const rawLogs = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+    const redactedLogs = rawLogs.replace(/token=[A-Za-z0-9._-]+/gi, "token=[REDACTED_TOKEN]");
+    safeRmDir(rootDir);
+    console.error(JSON.stringify({ ok: false, error: "daemon_launch_timeout", logs: redactedLogs }, null, 2));
     process.exit(1);
   }
 
-  writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+  writeFileSync(statePath, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
   console.log(
     JSON.stringify(
       {
@@ -164,14 +222,22 @@ async function cmdDoctor(flags: Record<string, string>): Promise<void> {
     detail: existsSync(webDist) ? webDist : "missing apps/web/dist/index.html (run bun run build:web)",
   });
 
-  const pyCheck = spawnSync("python", ["-c", "import playwright.sync_api; print('ok')"], {
-    encoding: "utf8",
-    timeout: 15_000,
-  });
+  const pyBin = resolvePythonBin();
+  const pyCheck = spawnSync(
+    pyBin,
+    [
+      "-c",
+      "import os; from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n  exe = p.chromium.executable_path\n  assert os.path.exists(exe), f'missing:{exe}'\n  print('ok:' + exe)",
+    ],
+    { encoding: "utf8", timeout: 20_000 },
+  );
   checks.push({
-    name: "playwright_python",
-    ok: pyCheck.status === 0 && (pyCheck.stdout ?? "").includes("ok"),
-    detail: pyCheck.status === 0 ? "playwright.sync_api available" : (pyCheck.stderr || "python playwright missing").trim(),
+    name: "playwright_chromium",
+    ok: pyCheck.status === 0 && (pyCheck.stdout ?? "").includes("ok:"),
+    detail:
+      pyCheck.status === 0
+        ? (pyCheck.stdout ?? "").trim()
+        : (pyCheck.stderr || "python playwright chromium unavailable").trim(),
   });
 
   if (!existsSync(statePath)) {
@@ -181,11 +247,7 @@ async function cmdDoctor(flags: Record<string, string>): Promise<void> {
   }
 
   const state = JSON.parse(readFileSync(statePath, "utf8")) as HarnessState;
-  checks.push({
-    name: "daemon_pid_alive",
-    ok: isPidAlive(state.pid),
-    detail: `pid=${state.pid}`,
-  });
+  checks.push({ name: "daemon_pid_alive", ok: isPidAlive(state.pid), detail: `pid=${state.pid}` });
 
   try {
     const h = await fetch(`${state.url}/api/health`);
@@ -229,6 +291,16 @@ async function cmdDoctor(flags: Record<string, string>): Promise<void> {
 async function cmdDrive(flags: Record<string, string>): Promise<void> {
   const statePath = resolve(flags.state ?? join(tmpdir(), "bf-verify-state.json"));
   const feature = flags.feature ?? "onboarding";
+  if (!ALLOWED_FEATURES.has(feature)) {
+    console.error(
+      JSON.stringify({
+        ok: false,
+        error: "unknown_feature",
+        allowed: [...ALLOWED_FEATURES],
+      }),
+    );
+    process.exit(2);
+  }
   const evidenceDir = resolve(flags.evidence ?? join(tmpdir(), "bf-verify-evidence"));
 
   if (!existsSync(statePath)) {
@@ -236,8 +308,7 @@ async function cmdDrive(flags: Record<string, string>): Promise<void> {
     process.exit(1);
   }
   const state = JSON.parse(readFileSync(statePath, "utf8")) as HarnessState;
-  const resolvedRoot = resolve(state.rootDir);
-  if (evidenceDir === resolvedRoot || evidenceDir.startsWith(`${resolvedRoot}${process.platform === "win32" ? "\\" : "/"}`)) {
+  if (isInsideDir(evidenceDir, state.rootDir)) {
     console.error(
       JSON.stringify({
         ok: false,
@@ -265,79 +336,89 @@ before_png = os.environ["BF_BEFORE_PNG"]
 after_png = os.environ["BF_AFTER_PNG"]
 report_path = os.environ["BF_REPORT_PATH"]
 
+def scrub(s):
+    return str(s).replace(token, "[REDACTED_TOKEN]") if token else str(s)
+
+t0 = time.time()
 console_errors = []
 page_errors = []
 assertions = []
+fatal_error = None
 
-with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
-    context = browser.new_context(viewport={"width": 1440, "height": 900})
-    page = context.new_page()
-    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-    page.on("pageerror", lambda err: page_errors.append(str(err)))
+try:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("console", lambda msg: console_errors.append(scrub(msg.text)) if msg.type == "error" else None)
+            page.on("pageerror", lambda err: page_errors.append(scrub(err)))
 
-    # Authenticate via cookie redirect /?token=... -> /
-    page.goto(f"{url}/?token={token}", wait_until="domcontentloaded", timeout=20000)
-    page.wait_for_url(f"{url}/", timeout=10000)
-    page.locator(".app-shell-v3").wait_for(state="visible", timeout=10000)
+            # Authenticate via HttpOnly cookie redirect (/?token=... -> /)
+            page.goto(f"{url}/?token={token}", wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_url(f"{url}/", timeout=10000)
+            page.locator(".app-shell-v3").wait_for(state="visible", timeout=10000)
 
-    if feature in ("onboarding", "smoke"):
-        setup_btn = page.locator('[data-testid="first-run-setup-btn"]')
-        setup_btn.wait_for(state="visible", timeout=10000)
-        assertions.append({"name": "first_run_setup_btn_visible", "passed": True})
-        setup_btn.click()
+            if feature in ("onboarding", "smoke"):
+                setup_btn = page.locator('[data-testid="first-run-setup-btn"]')
+                setup_btn.wait_for(state="visible", timeout=10000)
+                assertions.append({"name": "first_run_setup_btn_visible", "passed": True})
+                setup_btn.click()
 
-        modal = page.locator('[data-testid="onboarding-wizard-modal"]')
-        modal.wait_for(state="visible", timeout=10000)
-        assertions.append({"name": "onboarding_modal_visible", "passed": True})
-        page.screenshot(path=before_png, full_page=False)
+                modal = page.locator('[data-testid="onboarding-wizard-modal"]')
+                modal.wait_for(state="visible", timeout=10000)
+                assertions.append({"name": "onboarding_modal_visible", "passed": True})
+                page.screenshot(path=before_png, full_page=False)
 
-        # Advance through Step 1 -> Step 2 -> Step 3 -> Complete
-        page.locator('[data-testid="onboarding-wizard-modal"] button:has-text("Next")').click()
-        page.wait_for_timeout(250)
-        page.locator('[data-testid="onboarding-wizard-modal"] button:has-text("Next")').click()
-        page.wait_for_timeout(250)
-        page.locator('[data-testid="onboarding-wizard-modal"] button:has-text("Enter Bot Factory")').click()
-        modal.wait_for(state="hidden", timeout=5000)
-        assertions.append({"name": "onboarding_completed_and_closed", "passed": True})
+                # Step 1 (Hardware) -> Step 2 (Provider Keys) -> Step 3 (Merge Authority) -> Enter Bot Factory
+                page.locator('[data-testid="onboarding-wizard-modal"] button:has-text("Next")').click()
+                page.wait_for_timeout(200)
+                page.locator('[data-testid="onboarding-wizard-modal"] button:has-text("Next")').click()
+                page.wait_for_timeout(200)
+                page.locator('[data-testid="onboarding-wizard-modal"] button:has-text("Enter Bot Factory")').click()
+                modal.wait_for(state="hidden", timeout=5000)
+                assertions.append({"name": "onboarding_completed_and_closed", "passed": True})
+            else:
+                page.screenshot(path=before_png, full_page=False)
 
-    # Verify theme toggle works cleanly without backdrop interception
-    theme_btn = page.locator('[data-testid="theme-toggle-btn"]')
-    theme_btn.wait_for(state="visible", timeout=8000)
-    theme_before = page.evaluate("document.documentElement.dataset.theme")
-    theme_btn.click()
-    page.wait_for_timeout(200)
-    theme_after = page.evaluate("document.documentElement.dataset.theme")
-    assertions.append({
-        "name": "theme_toggled",
-        "passed": theme_before != theme_after,
-        "detail": f"{theme_before} -> {theme_after}",
-    })
+            theme_btn = page.locator('[data-testid="theme-toggle-btn"]')
+            theme_btn.wait_for(state="visible", timeout=8000)
+            theme_before = page.evaluate("document.documentElement.dataset.theme")
+            theme_btn.click()
+            page.wait_for_timeout(200)
+            theme_after = page.evaluate("document.documentElement.dataset.theme")
+            assertions.append({
+                "name": "theme_toggled",
+                "passed": theme_before != theme_after,
+                "detail": f"{theme_before} -> {theme_after}",
+            })
 
-    if feature == "theme-and-browser":
-        page.screenshot(path=before_png, full_page=False)
-
-    # Verify Mini-Browser drawer toggles cleanly
-    browser_btn = page.locator('button[title="Toggle In-App Browser"]')
-    browser_btn.click()
-    page.wait_for_timeout(300)
-    assertions.append({"name": "browser_sidebar_toggled", "passed": True})
-    page.screenshot(path=after_png, full_page=False)
-
-    browser.close()
+            browser_btn = page.locator('button[title="Toggle In-App Browser"]')
+            browser_btn.click()
+            page.locator(".browser-sidebar, .in-app-browser, [class*='browser-workspace']").first.wait_for(state="visible", timeout=5000)
+            assertions.append({"name": "browser_sidebar_visible", "passed": True})
+            page.screenshot(path=after_png, full_page=False)
+        finally:
+            browser.close()
+except Exception as exc:
+    fatal_error = scrub(exc)
 
 all_passed = (
-    len(page_errors) == 0
+    fatal_error is None
+    and len(page_errors) == 0
     and len(console_errors) == 0
+    and len(assertions) > 0
     and all(a["passed"] for a in assertions)
 )
 report = {
     "ok": all_passed,
     "feature": feature,
     "url": url,
+    "durationMs": int((time.time() - t0) * 1000),
     "assertions": assertions,
     "consoleErrors": console_errors,
     "pageErrors": page_errors,
+    "fatalError": fatal_error,
     "evidence": {"beforePng": before_png, "afterPng": after_png, "reportPath": report_path},
     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
 }
@@ -348,7 +429,7 @@ sys.exit(0 if all_passed else 1)
 `;
   writeFileSync(driverScript, pyCode, "utf8");
 
-  const run = spawnSync("python", [driverScript], {
+  const run = spawnSync(resolvePythonBin(), [driverScript], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -363,14 +444,15 @@ sys.exit(0 if all_passed else 1)
     timeout: 60_000,
   });
 
-  if (run.stdout) process.stdout.write(run.stdout);
-  if (run.stderr) process.stderr.write(run.stderr);
+  if (run.stdout) process.stdout.write(scrubToken(run.stdout, state.token));
+  if (run.stderr) process.stderr.write(scrubToken(run.stderr, state.token));
   process.exit(run.status ?? 1);
 }
 
 async function cmdCleanup(flags: Record<string, string>): Promise<void> {
   const statePath = resolve(flags.state ?? join(tmpdir(), "bf-verify-state.json"));
   const evidenceDir = flags.evidence ? resolve(flags.evidence) : null;
+  const evidenceExistedBefore = evidenceDir ? existsSync(evidenceDir) : false;
 
   let pid = 0;
   let rootDir = "";
@@ -383,22 +465,24 @@ async function cmdCleanup(flags: Record<string, string>): Promise<void> {
   }
 
   const stillAlive = pid > 0 ? isPidAlive(pid) : false;
-  if (rootDir && existsSync(rootDir)) {
-    rmSync(rootDir, { recursive: true, force: true });
-  }
+  const rootDirRemoved = rootDir ? safeRmDir(rootDir) : true;
   if (existsSync(statePath)) {
-    rmSync(statePath, { force: true });
+    try {
+      rmSync(statePath, { force: true });
+    } catch {
+      // ignore
+    }
   }
 
-  const evidenceIntact = evidenceDir ? existsSync(evidenceDir) : null;
-  const ok = !stillAlive && (!rootDir || !existsSync(rootDir)) && (evidenceIntact === null || evidenceIntact);
+  const evidenceIntact = evidenceDir && evidenceExistedBefore ? existsSync(evidenceDir) : null;
+  const ok = !stillAlive && rootDirRemoved && (evidenceIntact === null || evidenceIntact);
   console.log(
     JSON.stringify(
       {
         ok,
         killedPid: pid,
         pidStillAlive: stillAlive,
-        rootDirRemoved: rootDir ? !existsSync(rootDir) : true,
+        rootDirRemoved,
         evidenceIntact,
       },
       null,

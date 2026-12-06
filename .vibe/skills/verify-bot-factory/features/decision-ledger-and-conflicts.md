@@ -6,5 +6,5 @@
 3. Resolving a `DecisionConflictCard` with `accept_proposal` updates the locked decision in SQLite and syncs `.botfactory/decisions.json` with a monotonic revision.
 
 ## Verification Checks
-1. Run `bun test tests/p4_decision_ledger.test.ts tests/p5_decision_fidelity.test.ts tests/v25_runtime_depth_gaps.test.ts`.
+1. Run `bun test tests/p4_decision_ledger.test.ts tests/p5_decision_fidelity_conflicts.test.ts tests/v25_runtime_depth_gaps.test.ts`.
 2. In Studio Bots -> Decisions tab, confirm locked `DEC-NNN` cards display category, status badge, rationale, and source reference.

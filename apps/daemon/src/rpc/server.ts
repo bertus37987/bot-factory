@@ -86,7 +86,10 @@ const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 function writeArtifactAtomically(targetPath: string, data: Buffer): void {
   mkdirSync(dirname(targetPath), { recursive: true });
-  const tmp = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = join(
+    dirname(targetPath),
+    `.${basename(targetPath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+  );
   const sab = new Int32Array(new SharedArrayBuffer(4));
   try {
     writeFileSync(tmp, data);
@@ -162,20 +165,36 @@ export function verifySessionCookie(cookieValue: string, sessionToken: string): 
 }
 
 export function resolveSafeProjectFile(projectRoot: string, relPath: string): string {
-  if (!relPath || isAbsolute(relPath) || relPath.startsWith("\\\\") || relPath.startsWith("//") || relPath.includes("\0")) {
+  if (
+    !relPath ||
+    isAbsolute(relPath) ||
+    relPath.startsWith("\\\\") ||
+    relPath.startsWith("//") ||
+    /^[a-zA-Z]:/.test(relPath) ||
+    relPath.includes("\0")
+  ) {
     throw new Error("path_traversal_blocked");
   }
-  // isPathStrictlyWithinRoot enforces both lexical containment and realpathSync symlink/reparse-point containment
-  const check = isPathStrictlyWithinRoot(projectRoot, relPath);
-  if (!check.ok) {
+  const normalizedInput = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  // First enforce strict containment within projectRoot so traversal escapes throw path_traversal_blocked
+  const rootCheck = isPathStrictlyWithinRoot(projectRoot, normalizedInput);
+  if (!rootCheck.ok) {
     throw new Error("path_traversal_blocked");
   }
-  const normalizedRel = relative(resolve(projectRoot), check.absTarget).replace(/\\/g, "/");
-  const topDir = normalizedRel.split("/")[0] ?? "";
-  if (!ALLOWED_ARTIFACT_TOP_DIRS.has(topDir)) {
+  const normalizedRel = relative(resolve(projectRoot), rootCheck.absTarget).replace(/\\/g, "/");
+  const parts = normalizedRel.split("/").filter(Boolean);
+  const topDir = parts[0] ?? "";
+  if (!ALLOWED_ARTIFACT_TOP_DIRS.has(topDir) || parts.length < 2) {
     throw new Error("artifact_scope_restricted");
   }
-  return check.absTarget;
+  // Then strictly contain symlinks/NTFS junctions inside the specific allowed topDir (plans/artifacts/handoffs)
+  const topRoot = join(resolve(projectRoot), topDir);
+  const subRel = parts.slice(1).join("/");
+  const topCheck = isPathStrictlyWithinRoot(topRoot, subRel);
+  if (!topCheck.ok) {
+    throw new Error("path_traversal_blocked");
+  }
+  return topCheck.absTarget;
 }
 
 function isAllowedLocalOrigin(req: Request, boundPort: number): boolean {
@@ -202,7 +221,7 @@ export class DaemonServer {
   private unsubscribeCore: (() => void) | null = null;
   private readonly webDistDir: string;
   private readonly scrubber: SecretScrubber;
-  private readonly sessionPlane = new BrowserSessionPlane();
+  private readonly sessionPlane: BrowserSessionPlane;
   private readonly desktopAdapter: AgentDesktopAdapter;
   private readonly ptyManager: PtySessionManager;
   private readonly profileExistedOnBoot: boolean;
@@ -218,7 +237,11 @@ export class DaemonServer {
   ) {
     this.webDistDir = resolve(import.meta.dir, "../../../web/dist");
     this.scrubber = sharedScrubber ?? new SecretScrubber(runtimeCfg.secrets);
+    this.sessionPlane = new BrowserSessionPlane(this.scrubber);
     this.desktopAdapter = desktopAdapter ?? new AgentDesktopAdapter({ scrubber: this.scrubber });
+    if (!desktopAdapter) {
+      this.engine.setDesktopAdapter(this.desktopAdapter);
+    }
     this.ptyManager = new PtySessionManager(this.scrubber);
     this.profileExistedOnBoot = existsSync(join(runtimeCfg.rootDir, "system", "profile.json"));
   }
@@ -471,7 +494,10 @@ export class DaemonServer {
         }
         const survActionMatch = /^\/api\/browser\/sessions\/([^/]+)(?:\/(focus|probe))?$/.exec(url.pathname);
         if (survActionMatch) {
-          const sid = decodeURIComponent(survActionMatch[1] ?? "");
+          const sid = safeDecodeParam(survActionMatch[1] ?? "");
+          if (!sid) {
+            return Response.json({ ok: false, error: "invalid_session_id" }, { status: 400 });
+          }
           const action = survActionMatch[2];
           try {
             if (!action && req.method === "DELETE") {
@@ -637,39 +663,78 @@ export class DaemonServer {
               const encoder = new TextEncoder();
               let unsub: (() => void) | null = null;
               let hb: ReturnType<typeof setInterval> | null = null;
+              let cleaned = false;
+              let onAbort: (() => void) | null = null;
               const stream = new ReadableStream<Uint8Array>({
                 start: (controller) => {
-                  const sendFrame = (payload: unknown) => {
-                    try {
-                      controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-                    } catch {
-                      // stream closed
+                  const cleanup = () => {
+                    if (cleaned) return;
+                    cleaned = true;
+                    if (hb) {
+                      clearInterval(hb);
+                      hb = null;
                     }
-                  };
-                  sendFrame({ kind: "snapshot", session: initial.session, chunks: initial.chunks });
-                  unsub = this.ptyManager.subscribe(sid, (chunk, session) => {
-                    sendFrame({ kind: "chunk", chunk, session });
-                  });
-                  hb = setInterval(() => {
-                    try {
-                      controller.enqueue(encoder.encode(": ping\n\n"));
-                    } catch {
-                      // ignore
+                    if (onAbort) {
+                      req.signal.removeEventListener("abort", onAbort);
+                      onAbort = null;
                     }
-                  }, 20_000);
-                  req.signal.addEventListener("abort", () => {
-                    if (hb) clearInterval(hb);
                     unsub?.();
+                    unsub = null;
                     try {
                       controller.close();
                     } catch {
-                      // ignore
+                      // already closed
                     }
-                  });
+                  };
+                  const sendFrame = (payload: unknown) => {
+                    if (cleaned) return;
+                    try {
+                      controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+                    } catch {
+                      cleanup();
+                    }
+                  };
+                  if (req.signal.aborted) {
+                    cleanup();
+                    return;
+                  }
+                  sendFrame({ kind: "snapshot", session: initial.session, chunks: initial.chunks });
+                  try {
+                    unsub = this.ptyManager.subscribe(
+                      sid,
+                      (chunk, session) => {
+                        sendFrame({ kind: "chunk", chunk, session });
+                      },
+                      () => cleanup(),
+                    );
+                  } catch {
+                    cleanup();
+                    return;
+                  }
+                  hb = setInterval(() => {
+                    if (cleaned) return;
+                    try {
+                      controller.enqueue(encoder.encode(": ping\n\n"));
+                    } catch {
+                      cleanup();
+                    }
+                  }, 20_000);
+                  hb.unref?.();
+                  onAbort = () => cleanup();
+                  req.signal.addEventListener("abort", onAbort, { once: true });
                 },
                 cancel: () => {
-                  if (hb) clearInterval(hb);
+                  cleaned = true;
+                  if (hb) {
+                    clearInterval(hb);
+                    hb = null;
+                  }
+                  if (onAbort) {
+                    req.signal.removeEventListener("abort", onAbort);
+                    onAbort = null;
+                  }
                   unsub?.();
+                  unsub = null;
                 },
               });
               return new Response(stream, {
@@ -691,7 +756,10 @@ export class DaemonServer {
         // --- Phase P12: Scoped Integrated Terminal Execution ---
         const termExecMatch = /^\/api\/projects\/([^/]+)\/terminal\/exec$/.exec(url.pathname);
         if (termExecMatch && req.method === "POST") {
-          const projectId = decodeURIComponent(termExecMatch[1] ?? "");
+          const projectId = safeDecodeParam(termExecMatch[1] ?? "");
+          if (!projectId) {
+            return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+          }
           const project = this.db.getProject(projectId);
           if (!project) {
             return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
@@ -1150,38 +1218,60 @@ export class DaemonServer {
 
             const rangeHeader = req.headers.get("range");
             if (rangeHeader) {
-              const total = bytes ? bytes.byteLength : statSync(abs).size;
-              const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-              if (!match) {
-                return new Response("Range Not Satisfiable", {
-                  status: 416,
-                  headers: { "content-range": `bytes */${total}` },
+              const trimmedRange = rangeHeader.trim();
+              // RFC 7233 / RFC 9110: ignore unknown units, multi-range lists, or syntactically invalid specs (serve 200)
+              const rangeMatch = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/i.exec(trimmedRange);
+              if (rangeMatch && !trimmedRange.includes(",")) {
+                const fileHandle = bytes ? null : Bun.file(abs);
+                const total = bytes ? bytes.byteLength : fileHandle!.size;
+                let start = 0;
+                let end = total - 1;
+                let unsatisfiable = total === 0;
+
+                if (!unsatisfiable) {
+                  if (rangeMatch[3] !== undefined) {
+                    const suffixLen = Number(rangeMatch[3]);
+                    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) {
+                      unsatisfiable = true;
+                    } else {
+                      start = Math.max(0, total - suffixLen);
+                      end = total - 1;
+                    }
+                  } else {
+                    const parsedStart = Number(rangeMatch[1]);
+                    const parsedEnd = rangeMatch[2] ? Number(rangeMatch[2]) : total - 1;
+                    if (
+                      !Number.isSafeInteger(parsedStart) ||
+                      !Number.isSafeInteger(parsedEnd) ||
+                      parsedStart < 0 ||
+                      parsedStart >= total ||
+                      parsedStart > parsedEnd
+                    ) {
+                      unsatisfiable = true;
+                    } else {
+                      start = parsedStart;
+                      // Clamp last-byte-pos >= total to total - 1 per RFC 7233 §2.1
+                      end = Math.min(parsedEnd, total - 1);
+                    }
+                  }
+                }
+
+                if (unsatisfiable) {
+                  return new Response("Range Not Satisfiable", {
+                    status: 416,
+                    headers: { "content-range": `bytes */${total}` },
+                  });
+                }
+                const slice = bytes ? bytes.subarray(start, end + 1) : fileHandle!.slice(start, end + 1);
+                return new Response(slice, {
+                  status: 206,
+                  headers: {
+                    ...baseHeaders,
+                    "content-range": `bytes ${start}-${end}/${total}`,
+                    "content-length": String(end - start + 1),
+                  },
                 });
               }
-              let start = match[1] ? Number.parseInt(match[1], 10) : 0;
-              let end = match[2] ? Number.parseInt(match[2], 10) : total - 1;
-              if (!match[1] && match[2]) {
-                const suffixLen = Number.parseInt(match[2], 10);
-                start = Math.max(0, total - suffixLen);
-                end = total - 1;
-              }
-              if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end >= total || start > end) {
-                return new Response("Range Not Satisfiable", {
-                  status: 416,
-                  headers: { "content-range": `bytes */${total}` },
-                });
-              }
-              const slice = bytes
-                ? bytes.subarray(start, end + 1)
-                : Bun.file(abs).slice(start, end + 1);
-              return new Response(slice, {
-                status: 206,
-                headers: {
-                  ...baseHeaders,
-                  "content-range": `bytes ${start}-${end}/${total}`,
-                  "content-length": String(end - start + 1),
-                },
-              });
             }
 
             if (bytes) {

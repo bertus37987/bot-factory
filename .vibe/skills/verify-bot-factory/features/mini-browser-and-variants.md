@@ -6,5 +6,5 @@
 3. Interactive Terminal sessions (`POST /api/projects/:id/terminal/sessions`) preserve working directory state across commands, reject path escapes outside `repoPath`, stream output over SSE, and terminate cleanly on `DELETE` or daemon stop.
 
 ## Verification Checks
-1. Run `bun test tests/p11_mini_browser_viewers.test.ts tests/p12_variant_comparison.test.ts tests/v25_runtime_depth_gaps.test.ts`.
+1. Run `bun test tests/p16_media_viewers_inline_artifacts.test.ts tests/p12_variants_surveillance_terminal.test.ts tests/v25_runtime_depth_gaps.test.ts`.
 2. Drive `theme-and-browser` via `verify_harness.ts` and inspect `theme-and-browser-after.png`.

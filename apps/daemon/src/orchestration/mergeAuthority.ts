@@ -30,7 +30,7 @@ export function defaultProjectMergePolicy(projectId: string): ProjectMergePolicy
 export function evaluateMergeAuthority(
   policy: ProjectMergePolicy,
   report: VerificationReportRecord,
-  context?: { pmApproved?: boolean },
+  context?: { pmApproved?: boolean; pmApprovedAt?: number | null; expectedTaskId?: string },
 ): MergeAuthorityDecision {
   if (policy.mode === "manual") {
     return { authorized: false, reason: "merge_authority_manual_only" };
@@ -38,29 +38,46 @@ export function evaluateMergeAuthority(
   if (!policy.autoMergeOnPass) {
     return { authorized: false, reason: "auto_merge_disabled" };
   }
+  if (report.projectId !== policy.projectId) {
+    return { authorized: false, reason: "report_project_mismatch" };
+  }
+  if (context?.expectedTaskId && report.targetId !== context.expectedTaskId) {
+    return { authorized: false, reason: "report_task_mismatch" };
+  }
   if (report.verdict !== "pass") {
     return { authorized: false, reason: `verifier_verdict_${report.verdict}` };
   }
+  if (report.crossFamily !== true) {
+    return { authorized: false, reason: "verifier_not_cross_family" };
+  }
 
   const failedChecks = report.checks.filter((c) => !c.passed);
-  if (policy.requireCleanChecks && failedChecks.length > 0) {
-    return { authorized: false, reason: `failed_checks:${failedChecks.length}` };
-  }
-
-  if (policy.mode === "single_bot") {
-    return { authorized: true, reason: "authorized_by_single_bot_verifier" };
-  }
-
-  if (policy.mode === "pm") {
-    if (context?.pmApproved !== true) {
-      return { authorized: false, reason: "awaiting_pm_approval" };
+  if (policy.requireCleanChecks) {
+    if (report.checks.length === 0) {
+      return { authorized: false, reason: "no_verification_checks" };
     }
-    return { authorized: true, reason: "authorized_by_pm" };
+    if (failedChecks.length > 0) {
+      return { authorized: false, reason: `failed_checks:${failedChecks.length}` };
+    }
   }
 
-  // review_team: requires clean verification with zero blocking findings
-  if (report.findings.length > 0) {
-    return { authorized: false, reason: `review_team_findings_present:${report.findings.length}` };
+  switch (policy.mode) {
+    case "single_bot":
+      return { authorized: true, reason: "authorized_by_single_bot_verifier" };
+    case "pm":
+      if (context?.pmApproved !== true) {
+        return { authorized: false, reason: "awaiting_pm_approval" };
+      }
+      if (typeof context.pmApprovedAt === "number" && context.pmApprovedAt < report.createdAt) {
+        return { authorized: false, reason: "stale_pm_approval" };
+      }
+      return { authorized: true, reason: "authorized_by_pm" };
+    case "review_team":
+      if (report.findings.length > 0) {
+        return { authorized: false, reason: `review_team_findings_present:${report.findings.length}` };
+      }
+      return { authorized: true, reason: "authorized_by_review_team" };
+    default:
+      return { authorized: false, reason: "unknown_merge_authority_mode" };
   }
-  return { authorized: true, reason: "authorized_by_review_team" };
 }

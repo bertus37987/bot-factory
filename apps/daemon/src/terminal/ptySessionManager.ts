@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { newId } from "@bot-factory/shared";
 import type { SecretScrubber } from "../config";
 
@@ -14,6 +14,8 @@ import type { SecretScrubber } from "../config";
  * ------------------------------------------------------------------------ */
 
 export const MAX_PTY_SESSIONS = 12;
+export const MAX_RETAINED_EXITED_SESSIONS = 20;
+export const MAX_PTY_LISTENERS_PER_SESSION = 8;
 export const MAX_PTY_WRITE_BYTES = 65_536;
 export const MAX_PTY_HISTORY_CHUNKS = 240;
 export const MAX_PTY_HISTORY_CHARS = 128_000;
@@ -41,6 +43,7 @@ export interface PtySessionSnapshot {
 }
 
 type PtyListener = (chunk: PtyOutputChunk, snapshot: PtySessionSnapshot) => void;
+type PtyCloseListener = () => void;
 
 interface ManagedPtySession {
   snapshot: PtySessionSnapshot;
@@ -49,6 +52,7 @@ interface ManagedPtySession {
   history: PtyOutputChunk[];
   historyChars: number;
   listeners: Set<PtyListener>;
+  closeListeners: Set<PtyCloseListener>;
   killRequested: boolean;
 }
 
@@ -75,7 +79,7 @@ const SAFE_ENV_KEYS = new Set([
   "APPDATA",
 ]);
 
-function buildSanitizedPtyEnv(cols: number, rows: number): Record<string, string> {
+export function buildSanitizedPtyEnv(cols: number, rows: number): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (typeof v !== "string") continue;
@@ -95,17 +99,30 @@ export function resolveContainedPtyCwd(repoPath: string, cwdRel?: string): strin
   const realRoot = realpathSync(resolve(repoPath));
   const rawRel = (cwdRel ?? "").trim();
   if (!rawRel || rawRel === ".") return realRoot;
-  if (rawRel.startsWith("\\\\") || rawRel.startsWith("//") || isAbsolute(rawRel)) {
+  if (
+    rawRel.includes("\0") ||
+    rawRel.startsWith("\\\\") ||
+    rawRel.startsWith("//") ||
+    /^[a-zA-Z]:/.test(rawRel) ||
+    isAbsolute(rawRel)
+  ) {
     throw new Error("terminal_cwd_escape_blocked");
   }
   const candidate = resolve(realRoot, rawRel);
+  const lexicalRel = relative(realRoot, candidate);
+  if (lexicalRel === ".." || lexicalRel.startsWith(`..${sep}`) || isAbsolute(lexicalRel)) {
+    throw new Error("terminal_cwd_escape_blocked");
+  }
   if (!existsSync(candidate)) {
     throw new Error("terminal_cwd_not_found");
   }
   const realCandidate = realpathSync(candidate);
   const rel = relative(realRoot, realCandidate);
-  if (rel.startsWith("..") || isAbsolute(rel)) {
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error("terminal_cwd_escape_blocked");
+  }
+  if (!statSync(realCandidate).isDirectory()) {
+    throw new Error("terminal_cwd_not_directory");
   }
   return realCandidate;
 }
@@ -155,13 +172,17 @@ function killProcessTreeBestEffort(pid: number | null, proc: ReturnType<typeof B
       // already dead
     }
   }
-  setTimeout(() => {
-    try {
-      proc.kill("SIGKILL");
-    } catch {
-      // ignore
-    }
-  }, 1000);
+  if (process.platform !== "win32") {
+    const killTimer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }, 1000);
+    killTimer.unref?.();
+    void proc.exited.then(() => clearTimeout(killTimer)).catch(() => clearTimeout(killTimer));
+  }
 }
 
 export class PtySessionManager {
@@ -218,9 +239,11 @@ export class PtySessionManager {
       history: [],
       historyChars: 0,
       listeners: new Set(),
+      closeListeners: new Set(),
       killRequested: false,
     };
     this.sessions.set(id, managed);
+    this.evictExcessExitedSessions();
 
     // Pre-subscribe stdout/stderr pumps BEFORE writing UTF-8 init or exit latch
     const pump = async (
@@ -255,6 +278,7 @@ export class PtySessionManager {
         managed.snapshot.exitedAt = Date.now();
         this.appendChunk(managed, "system", `\n[session ${managed.snapshot.status} (code=${managed.snapshot.exitCode ?? "?"})]\n`);
       }
+      this.evictExcessExitedSessions();
     });
 
     // Initialize Windows PowerShell UTF-8 output cleanly so non-ASCII never mangles under OEM-437
@@ -270,9 +294,33 @@ export class PtySessionManager {
     return { ...managed.snapshot };
   }
 
+  private evictExcessExitedSessions(): void {
+    const exited = [...this.sessions.values()]
+      .filter((s) => s.snapshot.status !== "running")
+      .sort((a, b) => (a.snapshot.exitedAt ?? a.snapshot.createdAt) - (b.snapshot.exitedAt ?? b.snapshot.createdAt));
+    while (exited.length > MAX_RETAINED_EXITED_SESSIONS) {
+      const oldest = exited.shift();
+      if (oldest) {
+        for (const cb of oldest.closeListeners) {
+          try {
+            cb();
+          } catch {
+            // ignore
+          }
+        }
+        oldest.listeners.clear();
+        oldest.closeListeners.clear();
+        this.sessions.delete(oldest.snapshot.id);
+      }
+    }
+  }
+
   private appendChunk(managed: ManagedPtySession, stream: PtyOutputChunk["stream"], rawText: string): void {
-    const clean = this.scrubber.scrub(rawText);
+    let clean = this.scrubber.scrub(rawText);
     if (!clean) return;
+    if (clean.length > MAX_PTY_HISTORY_CHARS) {
+      clean = clean.slice(clean.length - MAX_PTY_HISTORY_CHARS);
+    }
     managed.snapshot.seq += 1;
     const chunk: PtyOutputChunk = {
       seq: managed.snapshot.seq,
@@ -328,7 +376,10 @@ export class PtySessionManager {
     if (!managed.stdinWriter) {
       throw new Error("pty_stdin_unavailable");
     }
-    managed.stdinWriter.write(data);
+    const writeRes = managed.stdinWriter.write(data);
+    if (writeRes && typeof (writeRes as Promise<number>).catch === "function") {
+      void (writeRes as Promise<number>).catch(() => {});
+    }
     managed.stdinWriter.flush?.();
     return { ...managed.snapshot };
   }
@@ -342,12 +393,17 @@ export class PtySessionManager {
     return { ...managed.snapshot };
   }
 
-  public subscribe(sessionId: string, listener: PtyListener): () => void {
+  public subscribe(sessionId: string, listener: PtyListener, onClose?: PtyCloseListener): () => void {
     const managed = this.sessions.get(sessionId);
     if (!managed) throw new Error(`pty_session_not_found:${sessionId}`);
+    if (managed.listeners.size >= MAX_PTY_LISTENERS_PER_SESSION) {
+      throw new Error(`pty_listener_limit_reached:${MAX_PTY_LISTENERS_PER_SESSION}`);
+    }
     managed.listeners.add(listener);
+    if (onClose) managed.closeListeners.add(onClose);
     return () => {
       managed.listeners.delete(listener);
+      if (onClose) managed.closeListeners.delete(onClose);
     };
   }
 
@@ -365,7 +421,15 @@ export class PtySessionManager {
       managed.snapshot.status = "closed";
       managed.snapshot.exitedAt = Date.now();
     }
+    for (const cb of [...managed.closeListeners]) {
+      try {
+        cb();
+      } catch {
+        // ignore
+      }
+    }
     managed.listeners.clear();
+    managed.closeListeners.clear();
     this.sessions.delete(sessionId);
     return true;
   }

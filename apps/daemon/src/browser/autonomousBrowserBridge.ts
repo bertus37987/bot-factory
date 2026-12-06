@@ -96,7 +96,15 @@ export function validateLoopbackProbeUrl(raw: string): string {
 
 const CDP_PROBE_PYTHON = `
 import json, os, sys
+from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+def is_loopback(u):
+    p = urlparse(u)
+    if p.scheme in ("data", "blob", "about"):
+        return True
+    return p.scheme in ("http", "https") and (p.hostname or "").lower() in LOOPBACK_HOSTS
 
 target_url = os.environ["BF_CDP_TARGET_URL"]
 timeout_ms = int(os.environ.get("BF_CDP_TIMEOUT_MS", "12000"))
@@ -108,11 +116,15 @@ title = ""
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page.route("**/*", lambda route: route.continue_() if is_loopback(route.request.url) else route.abort("blockedbyclient"))
     page.on("console", lambda m: console_errors.append(m.text[:400]) if m.type == "error" and len(console_errors) < 30 else None)
     page.on("pageerror", lambda e: page_errors.append(str(e)[:400]) if len(page_errors) < 30 else None)
     page.on("response", lambda r: failed_requests.append({"url": r.url[:300], "status": r.status}) if r.status >= 400 and len(failed_requests) < 30 else None)
     page.goto(target_url, wait_until="networkidle", timeout=timeout_ms)
-    title = page.title() or ""
+    if not is_loopback(page.url):
+        page_errors.append("redirect_blocked_non_loopback")
+    else:
+        title = page.title() or ""
     browser.close()
 
 ok = len(console_errors) == 0 and len(page_errors) == 0 and len(failed_requests) == 0
@@ -143,6 +155,7 @@ export function detectBrowserRuntime(opts?: {
               stdin: "ignore",
               stdout: "ignore",
               stderr: "ignore",
+              timeout: 3_000,
             });
             return res.exitCode === 0;
           } catch {
@@ -224,12 +237,24 @@ export async function runAutonomousBrowserProbe(opts: {
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
+    if (process.platform === "win32" && proc.pid) {
+      try {
+        Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(proc.pid)], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+      } catch {
+        // ignore
+      }
+    }
     try {
       proc.kill();
     } catch {
       // ignore
     }
   }, timeoutMs + 2_000);
+  timer.unref?.();
 
   try {
     const [stdout, stderr, exitCode] = await Promise.all([

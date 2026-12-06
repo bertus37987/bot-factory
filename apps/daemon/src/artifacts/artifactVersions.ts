@@ -38,16 +38,32 @@ function normalizeRelPath(relPath: string): string {
 }
 
 function artifactBucketDir(projectRoot: string, relPath: string): string {
-  const key = createHash("sha256").update(normalizeRelPath(relPath)).digest("hex").slice(0, 24);
+  const normalized = normalizeRelPath(relPath);
+  const hashInput =
+    process.platform === "win32" || process.platform === "darwin" ? normalized.toLowerCase() : normalized;
+  const key = createHash("sha256").update(hashInput).digest("hex").slice(0, 24);
   return join(resolve(projectRoot), ".botfactory", "artifact-versions", key);
 }
 
 function writeAtomic(targetPath: string, data: Uint8Array | string): void {
   mkdirSync(dirname(targetPath), { recursive: true });
   const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const sab = new Int32Array(new SharedArrayBuffer(4));
   try {
     writeFileSync(tmp, data);
-    renameSync(tmp, targetPath);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(tmp, targetPath);
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if ((code === "EPERM" || code === "EBUSY") && attempt < 4) {
+          Atomics.wait(sab, 0, 0, 50);
+          continue;
+        }
+        throw err;
+      }
+    }
   } catch (err) {
     try {
       rmSync(tmp, { force: true });
@@ -58,20 +74,31 @@ function writeAtomic(targetPath: string, data: Uint8Array | string): void {
   }
 }
 
-function loadManifest(dir: string, relPath: string): ArtifactVersionManifest {
+function loadManifest(dir: string, relPath: string, allowMissing = true): ArtifactVersionManifest {
   const manifestPath = join(dir, "manifest.json");
   if (!existsSync(manifestPath)) {
     return { relativePath: normalizeRelPath(relPath), nextSeq: 1, versions: [] };
   }
-  try {
-    const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as Partial<ArtifactVersionManifest>;
-    return {
-      relativePath: normalizeRelPath(parsed.relativePath ?? relPath),
-      nextSeq: typeof parsed.nextSeq === "number" && parsed.nextSeq >= 1 ? Math.trunc(parsed.nextSeq) : 1,
-      versions: Array.isArray(parsed.versions) ? (parsed.versions as ArtifactVersionEntry[]) : [],
-    };
-  } catch {
-    return { relativePath: normalizeRelPath(relPath), nextSeq: 1, versions: [] };
+  const sab = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as Partial<ArtifactVersionManifest>;
+      return {
+        relativePath: normalizeRelPath(parsed.relativePath ?? relPath),
+        nextSeq: typeof parsed.nextSeq === "number" && parsed.nextSeq >= 1 ? Math.trunc(parsed.nextSeq) : 1,
+        versions: Array.isArray(parsed.versions) ? (parsed.versions as ArtifactVersionEntry[]) : [],
+      };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" && allowMissing) {
+        return { relativePath: normalizeRelPath(relPath), nextSeq: 1, versions: [] };
+      }
+      if ((code === "EPERM" || code === "EBUSY") && attempt < 4) {
+        Atomics.wait(sab, 0, 0, 50);
+        continue;
+      }
+      throw err;
+    }
   }
 }
 
@@ -108,24 +135,33 @@ export function recordArtifactVersion(
   manifest.nextSeq = seq + 1;
   manifest.versions.push(entry);
 
+  const evictedIds: string[] = [];
   while (manifest.versions.length > MAX_VERSIONS_PER_ARTIFACT) {
     const evicted = manifest.versions.shift();
     if (evicted && VERSION_ID_RE.test(evicted.versionId)) {
-      try {
-        rmSync(join(dir, `${evicted.versionId}.bin`), { force: true });
-      } catch {
-        // ignore
-      }
+      evictedIds.push(evicted.versionId);
     }
   }
 
+  // Commit manifest BEFORE unlinking evicted revisions so manifest never references deleted files
   writeAtomic(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  for (const evictedId of evictedIds) {
+    try {
+      rmSync(join(dir, `${evictedId}.bin`), { force: true });
+    } catch {
+      // ignore best-effort eviction cleanup
+    }
+  }
   return entry;
 }
 
 export function listArtifactVersions(projectRoot: string, relPath: string): ArtifactVersionEntry[] {
   const dir = artifactBucketDir(projectRoot, relPath);
-  return loadManifest(dir, relPath).versions;
+  try {
+    return loadManifest(dir, relPath).versions;
+  } catch {
+    return [];
+  }
 }
 
 export function readArtifactVersionBytes(

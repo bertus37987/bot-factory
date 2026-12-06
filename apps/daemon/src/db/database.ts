@@ -121,10 +121,15 @@ const BACKUP_FILE_PATTERN = /^db-\d+-\d+\.sqlite$/;
 let backupSequenceCounter = 0;
 
 function isFtsOnlyIntegrityError(details: string[]): boolean {
-  return (
-    details.length > 0 &&
-    details.every((line) => /(?:messages|chunks|facts)_fts(?:_[a-z]+)?/i.test(line))
-  );
+  const lines = details
+    .flatMap((row) => row.split(/\r?\n/))
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^\*\*\* in database /i.test(l));
+  if (lines.length === 0) return false;
+  if (lines.some((l) => /\bfreelist\b|\bused twice\b|\bnever used\b/i.test(l))) {
+    return false;
+  }
+  return lines.every((line) => /(?:messages|chunks|facts)_fts(?:_[a-z]+)?/i.test(line));
 }
 
 function isCorruptionOpenError(reason: string, code: unknown): boolean {
@@ -171,9 +176,11 @@ export class StateDatabase {
     this.backupOnClose = options?.backupOnClose ?? Boolean(this.backupsDir);
     if (dbPath !== ":memory:") {
       mkdirSync(dirname(dbPath), { recursive: true });
+      this.lockPath = `${dbPath}.writer.lock`;
+      this.acquireWriterLock();
+    } else {
+      this.lockPath = "";
     }
-    this.lockPath = `${dbPath}.writer.lock`;
-    this.acquireWriterLock();
 
     let openedDb: Database | null = null;
     try {
@@ -226,14 +233,27 @@ export class StateDatabase {
     }
   }
 
-  private areAllCanonicalTablesHealthy(candidate: Database): boolean {
+  private areAllCanonicalTablesHealthy(candidate: Database, rawDetails: string[] = []): boolean {
     try {
+      const flatDetails = rawDetails
+        .flatMap((row) => row.split(/\r?\n/))
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (flatDetails.some((l) => /\bfreelist\b|\bused twice\b/i.test(l))) {
+        return false;
+      }
+      const schemaRows = candidate
+        .query('PRAGMA integrity_check("sqlite_schema")')
+        .all() as Array<{ integrity_check?: unknown }>;
+      if (schemaRows.length !== 1 || String(schemaRows[0]?.integrity_check ?? "").toLowerCase() !== "ok") {
+        return false;
+      }
       const tables = candidate
         .query(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%\\_fts%' ESCAPE '\\'",
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'sqlite_sequence' OR name NOT LIKE 'sqlite_%') AND name NOT LIKE '%\\_fts%' ESCAPE '\\'",
         )
         .all() as Array<{ name: string }>;
-      if (tables.length === 0) return false;
+      if (tables.length === 0 || !tables.some((t) => t.name === "runtime_meta")) return false;
       for (const { name } of tables) {
         const quoted = `"${name.replace(/"/g, '""')}"`;
         const rows = candidate
@@ -243,7 +263,27 @@ export class StateDatabase {
           return false;
         }
       }
-      return true;
+      // Confirm at least one FTS shadow/virtual table actually fails integrity_check before classifying as FTS-only
+      const ftsTables = candidate
+        .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%\\_fts%' ESCAPE '\\'")
+        .all() as Array<{ name: string }>;
+      let ftsDamaged = false;
+      for (const { name } of ftsTables) {
+        try {
+          const quoted = `"${name.replace(/"/g, '""')}"`;
+          const rows = candidate
+            .query(`PRAGMA integrity_check(${quoted})`)
+            .all() as Array<{ integrity_check?: unknown }>;
+          if (rows.length !== 1 || String(rows[0]?.integrity_check ?? "").toLowerCase() !== "ok") {
+            ftsDamaged = true;
+            break;
+          }
+        } catch {
+          ftsDamaged = true;
+          break;
+        }
+      }
+      return ftsDamaged;
     } catch {
       return false;
     }
@@ -269,13 +309,11 @@ export class StateDatabase {
         checkFailedReason = checkErr instanceof Error ? checkErr.message : String(checkErr);
       }
 
-      const healthy =
-        checkFailedReason === null &&
-        ((details.length === 1 && details[0]?.toLowerCase() === "ok") || isFtsOnlyIntegrityError(details));
-      if (!healthy) {
-        // Distinguish FTS5 derived-index shadow-page corruption (recoverable by
-        // checkAndRecoverFtsOnBoot without data loss) from canonical table corruption.
-        if (this.areAllCanonicalTablesHealthy(candidate)) {
+      const strictlyOk = checkFailedReason === null && details.length === 1 && details[0]?.toLowerCase() === "ok";
+      if (!strictlyOk) {
+        // Distinguish FTS5 derived-index shadow-page corruption (recoverable without data loss)
+        // from canonical table / sqlite_sequence / freelist corruption.
+        if (this.areAllCanonicalTablesHealthy(candidate, details)) {
           return { ok: true, db: candidate };
         }
         const reason = checkFailedReason ?? (details.join("; ") || "integrity_check_failed");
@@ -1346,16 +1384,25 @@ export class StateDatabase {
   // --- Receipts, Events, Outbox ---
 
   public getCommandReceipt(commandId: string): unknown | null {
-    const row = this.db.query("SELECT result_json FROM command_receipts WHERE command_id = ?").get(commandId) as {
-      result_json: string;
-    } | null;
-    return row ? JSON.parse(row.result_json) : null;
+    const rec = this.getCommandReceiptRecord(commandId);
+    return rec.found ? rec.result : null;
+  }
+
+  public getCommandReceiptRecord(
+    commandId: string,
+  ): { found: true; commandType: string; result: unknown } | { found: false } {
+    const row = this.db
+      .query("SELECT command_type, result_json FROM command_receipts WHERE command_id = ?")
+      .get(commandId) as { command_type: string; result_json: string } | null;
+    if (!row) return { found: false };
+    return { found: true, commandType: row.command_type, result: JSON.parse(row.result_json) };
   }
 
   public saveCommandReceipt(commandId: string, commandType: string, result: unknown): void {
+    const serialized = result === undefined ? "null" : JSON.stringify(result);
     this.db
-      .query("INSERT OR REPLACE INTO command_receipts (command_id, command_type, result_json, created_at) VALUES (?, ?, ?, ?)")
-      .run(commandId, commandType, JSON.stringify(result), Date.now());
+      .query("INSERT INTO command_receipts (command_id, command_type, result_json, created_at) VALUES (?, ?, ?, ?)")
+      .run(commandId, commandType, serialized, Date.now());
   }
 
   public appendEvent(topic: string, eventType: string, payload: unknown): { seq: number; id: string } {
@@ -2019,6 +2066,7 @@ export class StateDatabase {
   // --- Tasks ---
 
   public upsertTask(t: TaskRecord): void {
+    this.assertWritable();
     this.db
       .query(
         `INSERT INTO tasks (id, project_id, parent_task_id, title, spec_md, status, priority, assigned_agent_id, source_annotation_id, worktree_branch, handoff_path, retry_count, depends_on_json, auto_retry_count, created_at, updated_at)
@@ -2034,6 +2082,8 @@ export class StateDatabase {
            retry_count = excluded.retry_count,
            depends_on_json = CASE WHEN ? = 1 THEN excluded.depends_on_json ELSE tasks.depends_on_json END,
            auto_retry_count = CASE WHEN ? = 1 THEN excluded.auto_retry_count ELSE tasks.auto_retry_count END,
+           pm_approved_at = CASE WHEN excluded.status IN ('verified', 'merged') THEN tasks.pm_approved_at ELSE NULL END,
+           pm_approved_by = CASE WHEN excluded.status IN ('verified', 'merged') THEN tasks.pm_approved_by ELSE NULL END,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -2101,6 +2151,30 @@ export class StateDatabase {
       .query("UPDATE tasks SET pm_approved_at = ?, pm_approved_by = ?, updated_at = ? WHERE id = ?")
       .run(approvedAt, approvedBy, approvedAt, taskId);
     return this.getTask(taskId);
+  }
+
+  public clearTaskPmApproval(taskId: string): void {
+    this.assertWritable();
+    this.db
+      .query("UPDATE tasks SET pm_approved_at = NULL, pm_approved_by = NULL WHERE id = ? AND pm_approved_at IS NOT NULL")
+      .run(taskId);
+  }
+
+  public hasInFlightTaskMergeEffect(taskId: string): boolean {
+    const rows = this.db
+      .query(
+        "SELECT payload_json FROM outbox_effects WHERE effect_type = 'task.merge.run' AND status IN ('pending', 'running') AND epoch = ?",
+      )
+      .all(this.epoch) as Array<{ payload_json: string }>;
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.payload_json) as { taskId?: string };
+        if (parsed.taskId === taskId) return true;
+      } catch {
+        // ignore malformed row
+      }
+    }
+    return false;
   }
 
   // --- Annotations ---
@@ -2467,6 +2541,7 @@ export class StateDatabase {
   // --- Inbox Notices ---
 
   public addInboxNotice(level: "info" | "warn" | "action", message: string, opts?: { projectId?: string; agentId?: string }): string {
+    this.assertWritable();
     const id = newId("ntc");
     this.db
       .query("INSERT INTO inbox_notices (id, level, project_id, agent_id, message, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -3436,8 +3511,10 @@ export class StateDatabase {
     } finally {
       this.closed = true;
       try {
-        if (!this.quarantined) {
+        try {
           this.db.close(false);
+        } catch {
+          // Always release SQLite OS file handles even when quarantined (prevents Windows EBUSY on restart)
         }
       } finally {
         this.releaseWriterLock();

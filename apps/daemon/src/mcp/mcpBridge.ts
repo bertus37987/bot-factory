@@ -323,12 +323,12 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "bf_desktop_action",
     description:
-      "Execute a headless native desktop action (click, type, press, snapshot) via agent-desktop using an accessibility ref. Strictly fail-closed unless Desktop Computer Use consent is enabled.",
+      "Execute a headless native desktop action (snapshot, list_windows, click, type, press) via agent-desktop using an accessibility ref. Strictly fail-closed unless Desktop Computer Use consent is enabled.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["snapshot", "click", "type", "press"], description: "Action kind." },
-        ref: { type: "string", description: "Accessibility ref_id (e.g. @e1) for click/type." },
+        action: { type: "string", enum: ["snapshot", "list_windows", "click", "type", "press"], description: "Action kind." },
+        ref: { type: "string", description: "Accessibility ref_id matching @<scope>:e<N> (e.g. @demo:e1) for click/type." },
         text: { type: "string", description: "Text to type for action='type'." },
         key: { type: "string", description: "Key combo for action='press' (e.g. Enter, Ctrl+S)." },
         targetApp: { type: "string", description: "Target application name (required for action='press')." },

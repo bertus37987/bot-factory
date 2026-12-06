@@ -43,8 +43,10 @@ export function InlineArtifactCard({
   visibilityCbRef.current = onVisibilityChange;
   const [storedVersions, setStoredVersions] = useState<StoredArtifactVersion[]>([]);
   const primaryPath = versions[versions.length - 1]?.artifactPath ?? "";
+  const prevLenRef = useRef(versions.length);
 
   useEffect(() => {
+    setStoredVersions([]);
     if (!projectId || !primaryPath) return;
     let cancelled = false;
     fetch(
@@ -52,11 +54,13 @@ export function InlineArtifactCard({
     )
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { ok?: boolean; versions?: StoredArtifactVersion[] } | null) => {
-        if (!cancelled && data?.ok && Array.isArray(data.versions)) {
-          setStoredVersions(data.versions);
+        if (!cancelled) {
+          setStoredVersions(data?.ok && Array.isArray(data.versions) ? data.versions : []);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setStoredVersions([]);
+      });
     return () => {
       cancelled = true;
     };
@@ -80,7 +84,15 @@ export function InlineArtifactCard({
   const [versionIdx, setVersionIdx] = useState(() => Math.max(0, effectiveVersions.length - 1));
 
   useEffect(() => {
-    setVersionIdx((prev) => Math.max(0, Math.min(effectiveVersions.length - 1, prev)));
+    const prevLen = prevLenRef.current;
+    prevLenRef.current = effectiveVersions.length;
+    setVersionIdx((prev) => {
+      // Keep user pinned to the latest revision when async history hydrates or new versions arrive
+      if (effectiveVersions.length > prevLen && prev >= Math.max(0, prevLen - 1)) {
+        return effectiveVersions.length - 1;
+      }
+      return Math.max(0, Math.min(effectiveVersions.length - 1, prev));
+    });
   }, [effectiveVersions.length]);
 
   useEffect(() => {

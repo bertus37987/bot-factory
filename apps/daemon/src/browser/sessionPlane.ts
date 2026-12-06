@@ -1,4 +1,6 @@
 import { newId } from "@bot-factory/shared";
+import type { SecretScrubber } from "../config";
+import { validateLoopbackProbeUrl } from "./autonomousBrowserBridge";
 import { isLoopbackUrl } from "./variantRouter";
 
 /* --------------------------------------------------------------------------
@@ -80,6 +82,12 @@ function renderStatusFrameDataUrl(label: string, url: string, statusText: string
 export class BrowserSessionPlane {
   private readonly sessions = new Map<string, SurveillanceSessionRecord>();
 
+  constructor(private readonly scrubber?: SecretScrubber) {}
+
+  private scrubText(text: string): string {
+    return this.scrubber ? this.scrubber.scrub(text) : text;
+  }
+
   public listSessions(): SurveillanceSessionRecord[] {
     return [...this.sessions.values()].sort((a, b) => a.createdAt - b.createdAt);
   }
@@ -101,23 +109,29 @@ export class BrowserSessionPlane {
     if (!isLoopbackUrl(cleanUrl)) {
       throw new Error("surveillance_url_must_be_loopback");
     }
+    try {
+      validateLoopbackProbeUrl(cleanUrl);
+    } catch {
+      throw new Error("surveillance_url_must_be_loopback");
+    }
+    const displayUrl = this.scrubText(cleanUrl);
     const fps = Math.max(0.5, Math.min(2, Number.isFinite(opts.fps) ? Number(opts.fps) : 1));
     const now = Date.now();
     const id = newId("surv");
-    const label = opts.label.trim().slice(0, 80) || "Preview Tile";
+    const label = this.scrubText(opts.label.trim().slice(0, 80) || "Preview Tile");
 
     const rec: SurveillanceSessionRecord = {
       id,
       projectId: opts.projectId ?? null,
       label,
-      url: cleanUrl,
+      url: displayUrl,
       fps,
       status: "streaming",
       focused: false,
       frameSeq: 1,
       lastFrameAt: now,
-      lastFrameSvgDataUrl: renderStatusFrameDataUrl(label, cleanUrl, `Connected at ${fps} FPS`, 1),
-      consoleLogs: [{ ts: now, level: "info", text: `Surveillance tile attached to ${cleanUrl} (${fps} FPS)` }],
+      lastFrameSvgDataUrl: renderStatusFrameDataUrl(label, displayUrl, `Connected at ${fps} FPS`, 1),
+      consoleLogs: [{ ts: now, level: "info", text: `Surveillance tile attached to ${displayUrl} (${fps} FPS)` }],
       networkLogs: [],
       createdAt: now,
     };
@@ -133,10 +147,10 @@ export class BrowserSessionPlane {
     let status = 0;
     let statusText = "Awaiting local server";
     try {
-      const res = await fetch(rec.url, { method: "GET", signal: AbortSignal.timeout(1500) });
+      const res = await fetch(rec.url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(1500) });
       status = res.status;
       statusText = `HTTP ${res.status} (${Date.now() - start}ms)`;
-      rec.status = res.ok ? "streaming" : "error";
+      rec.status = res.ok || (res.status >= 300 && res.status < 400) ? "streaming" : "error";
     } catch {
       status = 0;
       statusText = "Local target offline (standby)";
@@ -162,7 +176,7 @@ export class BrowserSessionPlane {
   public recordConsole(id: string, level: SurveillanceConsoleEntry["level"], text: string): SurveillanceSessionRecord {
     const rec = this.sessions.get(id);
     if (!rec) throw new Error(`surveillance_session_not_found:${id}`);
-    rec.consoleLogs.push({ ts: Date.now(), level, text: text.slice(0, 600) });
+    rec.consoleLogs.push({ ts: Date.now(), level, text: this.scrubText(text).slice(0, 600) });
     if (rec.consoleLogs.length > MAX_LOGS_PER_SESSION) {
       rec.consoleLogs.splice(0, rec.consoleLogs.length - MAX_LOGS_PER_SESSION);
     }

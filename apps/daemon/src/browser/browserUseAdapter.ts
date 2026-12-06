@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { SecretScrubber } from "../config";
 import { validateLoopbackProbeUrl } from "./autonomousBrowserBridge";
 
@@ -77,16 +77,23 @@ export function detectBrowserUseRuntime(opts?: {
     return { installed: true, pythonPath: envPy, cliPath: null, repoDir: null, source: "env" };
   }
 
-  const cliPath = whichFn("browser-use");
-  if (cliPath) {
-    return { installed: true, pythonPath: null, cliPath, repoDir: null, source: "path" };
-  }
-
   const candidateRepo = join(home, "browser-use");
   const venvPy =
     process.platform === "win32"
       ? join(candidateRepo, ".venv", "Scripts", "python.exe")
       : join(candidateRepo, ".venv", "bin", "python");
+
+  const cliPath = whichFn("browser-use");
+  if (cliPath) {
+    const siblingPy = join(dirname(cliPath), process.platform === "win32" ? "python.exe" : "python");
+    const resolvedPy = existsFn(siblingPy)
+      ? siblingPy
+      : existsFn(venvPy)
+        ? venvPy
+        : whichFn("python") ?? whichFn("python3") ?? null;
+    return { installed: true, pythonPath: resolvedPy, cliPath, repoDir: null, source: "path" };
+  }
+
   if (existsFn(venvPy)) {
     return {
       installed: true,
@@ -102,6 +109,15 @@ export function detectBrowserUseRuntime(opts?: {
 
 const BROWSER_USE_INSPECT_PY = `
 import json, os, sys
+from urllib.parse import urlparse
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+def is_loopback(u):
+    p = urlparse(u)
+    if p.scheme in ("data", "blob", "about"):
+        return True
+    return p.scheme in ("http", "https") and (p.hostname or "").lower() in LOOPBACK_HOSTS
+
 url = os.environ["BF_BU_URL"]
 try:
     import browser_use
@@ -115,7 +131,12 @@ try:
     with sync_playwright() as p:
         b = p.chromium.launch(headless=True)
         page = b.new_page()
+        page.route("**/*", lambda route: route.continue_() if is_loopback(route.request.url) else route.abort("blockedbyclient"))
         page.goto(url, wait_until="domcontentloaded", timeout=int(os.environ.get("BF_BU_TIMEOUT_MS", "12000")))
+        if not is_loopback(page.url):
+            b.close()
+            print(json.dumps({"ok": False, "title": "", "interactiveCount": 0, "excerpt": "", "error": "redirect_blocked_non_loopback"}))
+            sys.exit(0)
         title = page.title() or ""
         interactive = page.locator("a,button,input,select,textarea,[role='button']").count()
         excerpt = (page.inner_text("body") or "")[:400]
@@ -149,7 +170,9 @@ export async function runBrowserUseLoopbackInspect(opts: {
     };
   }
 
-  const timeoutMs = Math.max(2_000, Math.min(25_000, Math.trunc(opts.timeoutMs ?? 12_000)));
+  const rawTimeout =
+    typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 12_000;
+  const timeoutMs = Math.max(2_000, Math.min(25_000, Math.trunc(rawTimeout)));
   const proc = Bun.spawn([det.pythonPath, "-c", BROWSER_USE_INSPECT_PY], {
     env: { ...buildMinimalEnv(), BF_BU_URL: safeUrl, BF_BU_TIMEOUT_MS: String(timeoutMs) },
     stdin: "ignore",
@@ -208,13 +231,32 @@ export async function runBrowserUseLoopbackInspect(opts: {
         error: opts.scrubber.scrub(stderr || `exit_${code}`).slice(0, 280),
       };
     }
-    const parsed = JSON.parse(stdout.trim()) as {
+    const lastJsonLine = stdout
+      .trim()
+      .split(/\r?\n/)
+      .reverse()
+      .find((line) => line.trim().startsWith("{"));
+    let parsed: {
       ok?: boolean;
       title?: string;
       interactiveCount?: number;
       excerpt?: string;
       error?: string;
     };
+    try {
+      parsed = JSON.parse(lastJsonLine ?? stdout.trim()) as typeof parsed;
+    } catch (parseErr) {
+      return {
+        ok: false,
+        url: scrubbedUrl,
+        title: "",
+        engine: "browser_use",
+        durationMs: Math.max(1, Date.now() - start),
+        interactiveCount: 0,
+        excerpt: "",
+        error: opts.scrubber.scrub(`browser_use_invalid_json:${parseErr instanceof Error ? parseErr.message : String(parseErr)}`).slice(0, 280),
+      };
+    }
     return {
       ok: Boolean(parsed.ok),
       url: scrubbedUrl,
