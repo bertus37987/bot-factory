@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "note": "Dogfooding the Decision Ledger the v2.5 spec requires. Locked entries are binding canon for every bot and every PR. Open entries block the phases named in docs/PROGRAM.md.",
+  "decisions": [
+    {
+      "id": "DEC-001",
+      "status": "locked",
+      "title": "Rewrite-grade rigor over incremental patching",
+      "decision": "Do not trust established code or architecture. Judge every module against the spec; rewrite what diverges, delete what the spec never asked for.",
+      "provenance": "operator instruction, 2026-12-05",
+      "implications": ["A missing feature is not a reason to preserve a nearby abstraction.", "Existing tests that encode divergent behaviour get rewritten with the behaviour."]
+    },
+    {
+      "id": "DEC-002",
+      "status": "locked",
+      "title": "Triple-check loop with falsification",
+      "decision": "Every change: CHECKED -> ISSUE FOUND -> ISSUE FIXED -> ISSUE FIX CHECKED, then a falsification run proving the new test fails against the pre-fix revision. Three independent observations minimum.",
+      "provenance": "operator instruction, 2026-12-05",
+      "implications": ["A test that has never failed is not evidence.", "PR review is an extra check and does not count toward the three."]
+    },
+    {
+      "id": "DEC-003",
+      "status": "locked",
+      "title": "Model diversity for double-checks",
+      "decision": "Primary implementation on deepseek-v4-1-flash-1017 at thinking=high. Independent second and third opinions on mistral-large-4-0 and zai-glm-5-3-flash. Where a provider exposes no reasoning level, run its default and record it.",
+      "provenance": "operator instruction, 2026-12-05",
+      "implications": ["Only deepseek-v4-1-flash-1017 exposes a thinking option in this provider instance.", "Do not claim a reasoning level a provider does not have."]
+    },
+    {
+      "id": "DEC-004",
+      "status": "locked",
+      "title": "Runtime verification is mandatory for UI and feature work",
+      "decision": "Exercise the real interface: agent-browser / browser-use for the web app, agent-desktop / agent-desktop-windows for native flows. Code checks alone do not close a UI change.",
+      "provenance": "operator instruction, 2026-12-05",
+      "implications": ["Record route, expected result and evidence location.", "A screenshot proves appearance, not interaction."]
+    },
+    {
+      "id": "DEC-005",
+      "status": "locked",
+      "title": "Pausability and one-concern PRs",
+      "decision": "The programme must be stoppable at any phase boundary. One concern per PR. docs/PROGRAM.md is the resume point. Working tree never carried dirty across turns.",
+      "provenance": "operator instruction, 2026-12-05",
+      "implications": ["No half-finished migration is merged.", "Each phase is independently restartable."]
+    },
+    {
+      "id": "DEC-006",
+      "status": "locked",
+      "title": "UI direction: dark glassmorphism",
+      "decision": "Soft charcoal canvas with ambient depth (not pure black). Apple-style frosted glass with real backdrop-filter. 1px low-opacity white hairlines. Generous 20-28px radii on containers and cards. Crisp light typography, muted metadata, minimal chrome.",
+      "provenance": "operator instruction + reference screenshot, 2026-12-05",
+      "implications": ["Borders must migrate with the canvas or every hairline disappears (measured 1.02:1 on charcoal).", "Glass is a no-op on pure black; canvas and glass ship together."]
+    },
+    {
+      "id": "DEC-Q1",
+      "status": "open",
+      "title": "Does the cost-approval gate bind the Main Agent?",
+      "question": "Spec §2 grants the Main Agent full lifecycle authority including model swaps, while §7 requires explicit user approval for firing bots and swapping tiers. Today the Main Agent acts entirely ungated.",
+      "blocks": ["P6"],
+      "options": [
+        "Gate binds everyone including the Main Agent (safest, most friction)",
+        "Main Agent may act freely; approval only for autonomous/bot-initiated actions",
+        "Approval only above a cost threshold"
+      ]
+    },
+    {
+      "id": "DEC-Q2",
+      "status": "open",
+      "title": "Ledger authority: repo file or database?",
+      "question": "Spec §6 wants Plan.md and .botfactory/decisions.json persisted in the target repo, while §3 makes SQLite authoritative. A committed ledger file makes the base repo dirty and currently breaks every merge guard.",
+      "blocks": ["P4", "P5"],
+      "options": [
+        "SQLite authoritative; decisions.json + Plan.md are generated exports, gitignored or auto-exempted from dirtiness",
+        "Repo files authoritative; DB is a cache; exempt the .botfactory path from merge guards",
+        "Both, with the repo file as the reviewable artifact and a reconciliation step"
+      ]
+    },
+    {
+      "id": "DEC-Q3",
+      "status": "open",
+      "title": "Is autonomous merge a goal for V1?",
+      "question": "Autonomous merge is currently not wired at all: task.merge has no agent tool and the autonomy loop stops at a human Ready to Review card. Enabling it as written lets bots write main with no click.",
+      "blocks": ["P13"],
+      "options": [
+        "Keep the human merge card for V1; rewrite spec §2 to match",
+        "Autonomous merge behind a default-off flag, only after verifier hardening",
+        "Autonomous by default as written"
+      ]
+    },
+    {
+      "id": "DEC-Q4",
+      "status": "open",
+      "title": "Is 3D literal for avatars?",
+      "question": "No avatar instance renders above 64px, where rotation and parallax are barely perceptible. Full 3D everywhere costs 13-18 days and risks sidebar performance; a rotatable hero plus 2.5D sidebar avatars costs 8-11.",
+      "blocks": ["P9"],
+      "options": [
+        "Rotatable hero + state-driven 2.5D sidebar avatars (recommended)",
+        "Full 3D everywhere",
+        "2.5D only, no rotating hero"
+      ]
+    },
+    {
+      "id": "DEC-Q5",
+      "status": "open",
+      "title": "Widget sandbox breadth for choice cards",
+      "question": "Spec §5 wants live React/HTML/CSS widgets in sandboxed iframes with snapshot freeze. Snapshotting a cross-origin sandboxed iframe is not possible from the host, so the freeze mechanism decides the architecture.",
+      "blocks": ["P10"],
+      "options": [
+        "postMessage-based self-snapshot protocol inside the widget runtime",
+        "Server-side/CDP screenshot of the widget",
+        "Static HTML serialisation with a restricted widget API"
+      ]
+    },
+    {
+      "id": "DEC-Q6",
+      "status": "open",
+      "title": "Browser architecture for variants, console access and the grid",
+      "question": "The preview iframe omits allow-same-origin, which makes DOM refs, console access, variant comparison and screenshots impossible by construction. Tauri multi-webview is not viable yet.",
+      "blocks": ["P11", "P12"],
+      "options": [
+        "Keep the iframe for hands-on localhost preview, add an external Chromium CDP plane for agent browsing, capture and the grid (recommended)",
+        "Relax the iframe sandbox to allow same-origin (fast, weakens isolation)",
+        "Wait for Tauri multi-webview to stabilise"
+      ]
+    },
+    {
+      "id": "DEC-Q7",
+      "status": "open",
+      "title": "Desktop computer-use isolation",
+      "question": "agent-desktop provides no isolation on Windows and no local VM provider exists there, so an agent driving the desktop has the user's own session.",
+      "blocks": ["P14"],
+      "options": [
+        "Defer native desktop control until a VM or container boundary exists",
+        "Restrict to a sandboxed Windows user profile",
+        "Ship with an explicit one-time consent warning and full-access session"
+      ]
+    }
+  ]
+}
