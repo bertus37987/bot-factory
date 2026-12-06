@@ -1,11 +1,13 @@
 import type { ProjectRecord } from "@bot-factory/shared";
-import { Cpu, ShieldCheck, Users, X } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent, type JSX } from "react";
+import { Box, Cpu, ShieldCheck, Users, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent, type JSX } from "react";
 import type { ProviderSummary } from "../client/useBotFactory";
 import { BotAvatar, resolveBotRole } from "../components/BotAvatars";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import type { AutonomyLevel } from "../components/PrecisionComposer";
 import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
+
+const LazyCelestialHeroStage = lazy(() => import("../components/CelestialHeroStage"));
 
 export interface BotSpawnModalProps {
   open: boolean;
@@ -81,6 +83,7 @@ export function BotSpawnModal({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("high");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [show3DPreview, setShow3DPreview] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -92,6 +95,7 @@ export function BotSpawnModal({
     setReasoningEffort("high");
     setErrorMsg(null);
     setBusy(false);
+    setShow3DPreview(false);
   }, [open, project?.id]);
 
   useEffect(() => {
@@ -189,7 +193,7 @@ export function BotSpawnModal({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-            <BotAvatar role={previewMeta.role} size={26} />
+            <BotAvatar role={previewMeta.role} size={28} />
             <div>
               <h2
                 id="bot-spawn-modal-title"
@@ -198,20 +202,54 @@ export function BotSpawnModal({
                 Spawn Project Bot
               </h2>
               <div style={{ fontSize: "var(--text-2xs)", color: "var(--ink-muted)" }}>
-                {project ? `${project.name} · ${previewMeta.jobTitle}` : "No active project"}
+                {project
+                  ? `${project.name} · ${previewMeta.celestialLabel} · ${previewMeta.jobTitle}`
+                  : "No active project"}
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn xs ghost"
-            onClick={onClose}
-            disabled={busy}
-            aria-label="Close modal"
-          >
-            <X size={14} strokeWidth={1.6} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className={`btn xs ${show3DPreview ? "primary" : "ghost"}`}
+              onClick={() => setShow3DPreview((prev) => !prev)}
+              disabled={busy}
+              aria-pressed={show3DPreview}
+              title="Toggle on-demand 3D Celestial Bot Avatar preview"
+            >
+              <Box size={12} strokeWidth={1.6} />
+              <span>3D Preview</span>
+            </button>
+            <button
+              type="button"
+              className="btn xs ghost"
+              onClick={onClose}
+              disabled={busy}
+              aria-label="Close modal"
+            >
+              <X size={14} strokeWidth={1.6} />
+            </button>
+          </div>
         </div>
+
+        {show3DPreview && (
+          <div style={{ padding: "10px 16px 0" }}>
+            <Suspense
+              fallback={
+                <div className="celestial-hero-loading">
+                  Loading 3D {previewMeta.celestialLabel} avatar...
+                </div>
+              }
+            >
+              <LazyCelestialHeroStage
+                role={previewMeta.role}
+                status="working"
+                botName={name.trim() || previewMeta.displayName}
+                height={164}
+              />
+            </Suspense>
+          </div>
+        )}
 
         {!project ? (
           <div style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>

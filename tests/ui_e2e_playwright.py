@@ -12,13 +12,14 @@ def require_env(name: str) -> str:
 
 def assert_all_images_loaded(page, *, require_bear_avatar: bool = True) -> None:
     if require_bear_avatar:
-        bear_imgs = page.locator(".bear-avatar-wrap img.bear-avatar-img")
-        if bear_imgs.count() == 0:
-            raise AssertionError("Expected at least one .bear-avatar-wrap img.bear-avatar-img element")
-        eye_rigs = page.locator(".bear-avatar-wrap svg.bear-eye-rig")
-        if eye_rigs.count() == 0:
-            raise AssertionError("Expected at least one .bear-avatar-wrap svg.bear-eye-rig SVG element")
-        expect(eye_rigs.first).to_be_visible()
+        celestial_svgs = page.locator(".celestial-avatar-wrap svg.celestial-avatar-svg")
+        if celestial_svgs.count() == 0:
+            raise AssertionError("Expected at least one .celestial-avatar-wrap svg.celestial-avatar-svg element")
+        expect(celestial_svgs.first).to_be_visible()
+        visor_rigs = page.locator(".celestial-avatar-wrap .celestial-visor-rig")
+        if visor_rigs.count() == 0:
+            raise AssertionError("Expected at least one .celestial-avatar-wrap .celestial-visor-rig element")
+        expect(visor_rigs.first).to_be_visible()
 
     broken = page.evaluate(
         """() => {
@@ -134,7 +135,7 @@ def main() -> int:
         assistant_turn = assistant_row.locator(".chat-prose-assistant.role-orchestrator")
         expect(assistant_turn).to_be_visible()
         expect(assistant_turn).not_to_be_empty()
-        expect(assistant_row.locator(".bear-eye-rig")).to_be_visible()
+        expect(assistant_row.locator(".celestial-visor-rig")).to_be_visible()
         assert_all_images_loaded(page, require_bear_avatar=True)
 
         # 4. Open Docs, Image, 3D Model, and Diff in 2-row In-App Browser (V2 Inline Edit + Comment->Chat)
