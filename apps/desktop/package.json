@@ -1,0 +1,11 @@
+{
+  "name": "@bot-factory/desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Rust/Tauri v2 desktop shell supervising the local Bot Factory JSON-RPC/WebSocket daemon",
+  "scripts": {
+    "tauri:dev": "cargo tauri dev",
+    "tauri:build": "cargo tauri build",
+    "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml"
+  }
+}
