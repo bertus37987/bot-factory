@@ -76,6 +76,8 @@ export function ConflictCard({ conflict, projectName, onResolve }: ConflictCardP
           <textarea
             className="input"
             rows={2}
+            maxLength={4000}
+            aria-label={`Adjusted decision summary replacing ${conflict.decisionId}`}
             value={adjustedSummary}
             onChange={(e) => setAdjustedSummary(e.target.value)}
             placeholder={`Adjusted decision replacing ${conflict.decisionId}…`}
@@ -85,13 +87,23 @@ export function ConflictCard({ conflict, projectName, onResolve }: ConflictCardP
           <input
             type="text"
             className="input"
+            maxLength={2000}
+            aria-label="Optional resolution note for the Decision Ledger"
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Optional note for the Decision Ledger"
             disabled={busy}
           />
           <div className="conflict-card-actions">
-            <button type="button" className="btn xs" disabled={busy} onClick={() => setAdjustOpen(false)}>
+            <button
+              type="button"
+              className="btn xs"
+              disabled={busy}
+              onClick={() => {
+                setAdjustOpen(false);
+                setNote("");
+              }}
+            >
               Cancel
             </button>
             <button

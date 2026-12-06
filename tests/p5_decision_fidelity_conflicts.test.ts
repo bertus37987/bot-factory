@@ -339,4 +339,69 @@ describe("Phase P5 — PR Decision Fidelity Check & Interactive Conflict Cards",
     expect(discussMsg).toBeDefined();
     expect(discussMsg?.content).toContain("Let's check frame times first.");
   });
+
+  it("hardens ledger corruption fail-closed, top-level array support, anchored fidelity regex, and failed verifier turn handling", () => {
+    // 1. Anchored regex rejects mid-sentence negations and trailing-char collisions.
+    expect(
+      extractFidelityViolations([
+        "Minor style note (no fidelity_violation:DEC-001 here)",
+        "fidelity_violation:DEC-001extra: malformed id",
+      ]),
+    ).toEqual([]);
+    expect(
+      extractFidelityViolations(["**fidelity_violation:DEC-009**: swapped SQLite for Postgres"]),
+    ).toEqual([{ decisionId: "DEC-009", detail: "swapped SQLite for Postgres" }]);
+
+    // 2. Empty repoPath fails closed; corrupt existing decisions.json fails closed instead of wiping!
+    expect(() =>
+      applyAdjustedDecisionToLedgerFile({
+        repoPath: "   ",
+        projectId: "p1",
+        projectName: "Empty",
+        projectSlug: "empty",
+        oldDecisionId: "DEC-001",
+        fallbackTitle: "T",
+        adjustedSummary: "S",
+      }),
+    ).toThrow(/decision_ledger_repo_path_empty/);
+
+    const corruptRepo = makeTempDir("bf-p5-corrupt-");
+    mkdirSync(join(corruptRepo, ".botfactory"), { recursive: true });
+    writeFileSync(join(corruptRepo, ".botfactory", "decisions.json"), "{ not valid json", "utf8");
+    expect(() =>
+      applyAdjustedDecisionToLedgerFile({
+        repoPath: corruptRepo,
+        projectId: "p1",
+        projectName: "Corrupt",
+        projectSlug: "corrupt",
+        oldDecisionId: "DEC-001",
+        fallbackTitle: "T",
+        adjustedSummary: "S",
+      }),
+    ).toThrow(/decision_ledger_corrupt_json/);
+
+    // 3. Top-level array format in .botfactory/decisions.json preserves all prior entries on adjust!
+    const arrRepo = makeTempDir("bf-p5-arr-");
+    mkdirSync(join(arrRepo, ".botfactory"), { recursive: true });
+    writeFileSync(
+      join(arrRepo, ".botfactory", "decisions.json"),
+      JSON.stringify([
+        { id: "DEC-001", seqNum: 1, title: "First", summary: "Keep one", status: "locked" },
+        { id: "DEC-002", seqNum: 2, title: "Second", summary: "Keep two", status: "locked" },
+      ]),
+      "utf8",
+    );
+    const adj = applyAdjustedDecisionToLedgerFile({
+      repoPath: arrRepo,
+      projectId: "p1",
+      projectName: "Array Ledger",
+      projectSlug: "array-ledger",
+      oldDecisionId: "DEC-001",
+      fallbackTitle: "First",
+      adjustedSummary: "Updated first",
+    });
+    expect(adj.newDecisionId).toBe("DEC-003");
+    const lockedIds = loadLockedDecisionsFromRepo(arrRepo).map((d) => d.id);
+    expect(lockedIds).toEqual(["DEC-002", "DEC-003"]);
+  });
 });

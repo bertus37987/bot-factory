@@ -19,15 +19,31 @@ export interface FidelityViolation {
   detail: string;
 }
 
-const FIDELITY_FINDING_RE = /fidelity_violation:(DEC-\d{3,})\s*:?\s*(.*)/i;
+// Anchored to start of a finding line (allowing optional markdown emphasis/backticks) with explicit boundary after DEC-NNN.
+const FIDELITY_FINDING_RE =
+  /^(?:\*\*|__|\*|_|`)*fidelity_violation:(DEC-\d{3,})(?:\*\*|__|\*|_|`)*(?:\s*:\s*|\s+|$)(.*)/i;
 
-/**
- * Load active locked decisions from `<repoPath>/.botfactory/decisions.json`.
- * Returns an empty array when the ledger file is absent or malformed so verification
- * degrades safely without crashing when a project has not locked decisions yet.
- */
+function renameSyncWithRetry(tmpPath: string, targetPath: string): void {
+  const retryCodes = new Set(["EPERM", "EBUSY", "EACCES"]);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      renameSync(tmpPath, targetPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (!code || !retryCodes.has(code) || attempt === 5) {
+        throw err;
+      }
+      const until = Date.now() + 25 * (attempt + 1);
+      while (Date.now() < until) {
+        // short backoff for transient Windows file locks
+      }
+    }
+  }
+}
+
 export function loadLockedDecisionsFromRepo(repoPath: string): LedgerDecisionEntry[] {
-  if (!repoPath) return [];
+  if (!repoPath?.trim()) return [];
   const ledgerPath = join(resolve(repoPath), ".botfactory", "decisions.json");
   if (!existsSync(ledgerPath)) return [];
   try {
@@ -72,19 +88,22 @@ export function buildDecisionFidelityPromptSection(decisions: LedgerDecisionEntr
     "",
   ];
   let total = lines.join("\n").length;
+  let included = 0;
   for (const d of decisions) {
-    const cleanTitle = d.title.replace(/\r?\n/g, " ").trim();
-    const cleanSummary = d.summary.replace(/\r?\n/g, " ").trim().slice(0, 360);
+    const cleanCategory = (d.category ?? "general").replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 48);
+    const cleanTitle = d.title.replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
+    const cleanSummary = d.summary.replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 360);
     const snippet = d.artifactSnippet
-      ? ` | Artifact: ${d.artifactSnippet.replace(/\r?\n/g, " ").trim().slice(0, 180)}`
+      ? ` | Artifact: ${d.artifactSnippet.replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 180)}`
       : "";
-    const line = `- **${d.id}** (${d.category ?? "general"}): ${cleanTitle} — ${cleanSummary}${snippet}`;
+    const line = `- **${d.id}** (${cleanCategory}): ${cleanTitle} — ${cleanSummary}${snippet}`;
     if (total + line.length + 2 > maxChars) {
-      lines.push(`- _(${decisions.length} total locked decisions; truncated at prompt budget)_`);
+      lines.push(`- _(${decisions.length - included} additional locked decision(s) truncated at prompt budget)_`);
       break;
     }
     lines.push(line);
     total += line.length + 1;
+    included += 1;
   }
   return lines.join("\n");
 }
@@ -92,7 +111,7 @@ export function buildDecisionFidelityPromptSection(decisions: LedgerDecisionEntr
 export function extractFidelityViolations(findings: string[]): FidelityViolation[] {
   const violations: FidelityViolation[] = [];
   for (const f of findings) {
-    const m = FIDELITY_FINDING_RE.exec(f);
+    const m = FIDELITY_FINDING_RE.exec(f.trim());
     if (m?.[1]) {
       violations.push({
         decisionId: m[1].toUpperCase(),
@@ -106,7 +125,8 @@ export function extractFidelityViolations(findings: string[]): FidelityViolation
 /**
  * When a user resolves a Conflict Card with `adjust_decision`, atomically supersede
  * the target `DEC-NNN` in `<repoPath>/.botfactory/decisions.json` with a new `DEC-MMM`
- * entry so both the repo ledger and future verifier runs immediately reflect the change.
+ * entry. Fails closed on empty repoPath or unreadable/corrupt existing JSON so prior
+ * locked decisions can never be silently wiped.
  */
 export function applyAdjustedDecisionToLedgerFile(params: {
   repoPath: string;
@@ -117,22 +137,34 @@ export function applyAdjustedDecisionToLedgerFile(params: {
   fallbackTitle: string;
   adjustedSummary: string;
   note?: string | null;
-}): { newDecisionId: string; ledgerPath: string } {
+}): { newDecisionId: string; ledgerPath: string; previousContent: string | null } {
+  if (!params.repoPath?.trim()) {
+    throw new Error("decision_ledger_repo_path_empty");
+  }
   const absRepo = resolve(params.repoPath);
   const ledgerPath = join(absRepo, ".botfactory", "decisions.json");
   let existingList: Array<Record<string, unknown>> = [];
   let schemaVersion = 1;
+  let previousContent: string | null = null;
 
   if (existsSync(ledgerPath)) {
+    previousContent = readFileSync(ledgerPath, "utf8");
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(readFileSync(ledgerPath, "utf8")) as {
-        schemaVersion?: number;
-        decisions?: Array<Record<string, unknown>>;
-      };
-      if (typeof parsed.schemaVersion === "number") schemaVersion = parsed.schemaVersion;
-      if (Array.isArray(parsed.decisions)) existingList = parsed.decisions;
+      parsed = JSON.parse(previousContent);
     } catch {
-      existingList = [];
+      throw new Error(`decision_ledger_corrupt_json:${ledgerPath}`);
+    }
+    if (Array.isArray(parsed)) {
+      existingList = parsed.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"));
+    } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { decisions?: unknown }).decisions)) {
+      const obj = parsed as { schemaVersion?: number; decisions: unknown[] };
+      if (typeof obj.schemaVersion === "number") schemaVersion = obj.schemaVersion;
+      existingList = obj.decisions.filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === "object"),
+      );
+    } else {
+      throw new Error(`decision_ledger_invalid_shape:${ledgerPath}`);
     }
   }
 
@@ -166,6 +198,7 @@ export function applyAdjustedDecisionToLedgerFile(params: {
     return item;
   });
 
+  const cleanNote = params.note?.trim() || null;
   updatedList.push({
     id: newDecisionId,
     projectId: params.projectId,
@@ -181,7 +214,7 @@ export function applyAdjustedDecisionToLedgerFile(params: {
     sourceWidgetId: null,
     sourceAnnotationId: null,
     artifactSnippet: null,
-    userComments: params.note ?? `Adjusted from ${params.oldDecisionId} via Conflict Card resolution.`,
+    userComments: cleanNote ?? `Adjusted from ${params.oldDecisionId} via Conflict Card resolution.`,
     createdBy: "user",
     createdAt: now,
     updatedAt: now,
@@ -200,7 +233,7 @@ export function applyAdjustedDecisionToLedgerFile(params: {
   const tmpPath = `${ledgerPath}.tmp-${process.pid}-${now}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    renameSync(tmpPath, ledgerPath);
+    renameSyncWithRetry(tmpPath, ledgerPath);
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });
@@ -210,5 +243,19 @@ export function applyAdjustedDecisionToLedgerFile(params: {
     throw err;
   }
 
-  return { newDecisionId, ledgerPath };
+  return { newDecisionId, ledgerPath, previousContent };
+}
+
+export function restoreLedgerFileBestEffort(ledgerPath: string, previousContent: string | null): void {
+  try {
+    if (previousContent === null) {
+      rmSync(ledgerPath, { force: true });
+    } else {
+      const tmpPath = `${ledgerPath}.rollback-${process.pid}-${Date.now()}`;
+      writeFileSync(tmpPath, previousContent, "utf8");
+      renameSyncWithRetry(tmpPath, ledgerPath);
+    }
+  } catch {
+    // Best-effort rollback only
+  }
 }

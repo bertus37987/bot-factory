@@ -45,7 +45,11 @@ import {
 } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
-import { applyAdjustedDecisionToLedgerFile, loadLockedDecisionsFromRepo } from "../phase3/decisionFidelity";
+import {
+  applyAdjustedDecisionToLedgerFile,
+  loadLockedDecisionsFromRepo,
+  restoreLedgerFileBestEffort,
+} from "../phase3/decisionFidelity";
 import { IndependentVerifier } from "../phase3/verifier";
 import { resolveSafeProjectFile } from "../rpc/server";
 import type { AcpSubprocessRuntime, PendingAcpPermissionRecord } from "../runtimes/acpSubprocessRuntime";
@@ -2522,9 +2526,9 @@ export class OrchestrationEngine {
           type: "decision.conflict.open",
           projectId: project.id,
           decisionId: typeof args.decisionId === "string" ? args.decisionId.trim() : "",
-          decisionTitle: typeof args.decisionTitle === "string" ? args.decisionTitle.trim() : undefined,
+          decisionTitle: typeof args.decisionTitle === "string" ? args.decisionTitle.trim() || undefined : undefined,
           agentId: agent.id,
-          taskId: typeof args.taskId === "string" ? args.taskId.trim() : undefined,
+          taskId: typeof args.taskId === "string" ? args.taskId.trim() || undefined : undefined,
           reason: typeof args.reason === "string" ? args.reason.trim() : "",
           proposedAlternative: typeof args.proposedAlternative === "string" ? args.proposedAlternative.trim() : "",
           tradeOffSummary: typeof args.tradeOffSummary === "string" ? args.tradeOffSummary.trim() : "",
@@ -3812,7 +3816,7 @@ export class OrchestrationEngine {
       applyProjections: () => {
         this.db.upsertDecisionConflict(conflict);
         this.db.addInboxNotice(
-          "action",
+          "info",
           `Decision Conflict on ${conflict.decisionId} (${conflict.decisionTitle}): ${reason.slice(0, 110)}`,
           { projectId: project.id, agentId: conflict.agentId ?? undefined },
         );
@@ -3856,6 +3860,7 @@ export class OrchestrationEngine {
     }
 
     let supersededByDecisionId: string | null = null;
+    let appliedLedgerBackup: { ledgerPath: string; previousContent: string | null } | null = null;
     if (cmd.resolution === "adjust_decision" && cleanAdjusted) {
       const applied = applyAdjustedDecisionToLedgerFile({
         repoPath: project.repoPath,
@@ -3868,6 +3873,7 @@ export class OrchestrationEngine {
         note: cleanNote,
       });
       supersededByDecisionId = applied.newDecisionId;
+      appliedLedgerBackup = { ledgerPath: applied.ledgerPath, previousContent: applied.previousContent };
     }
 
     const now = Date.now();
@@ -3918,34 +3924,45 @@ export class OrchestrationEngine {
       payload: null as unknown,
     };
 
-    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-      result: { conflict: resolved, supersededByDecisionId },
-      applyProjections: () => {
-        this.db.upsertDecisionConflict(resolved);
-        if (discussMsg) {
-          this.db.appendMessage(discussMsg);
-        }
-        const summaryLabel =
-          cmd.resolution === "keep_exact"
-            ? `Kept exact ${existing.decisionId}`
-            : cmd.resolution === "adjust_decision"
-              ? `Adjusted ${existing.decisionId} -> ${supersededByDecisionId}`
-              : `Opened discussion for ${existing.decisionId}`;
-        this.db.addInboxNotice("info", `Conflict resolved: ${summaryLabel}`, {
-          projectId: project.id,
-          agentId: existing.agentId ?? undefined,
-        });
-        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
-        statusEvt.payload = this.getQuietStatusProjection();
-      },
-      events: [
-        { topic: `project:${project.id}:board`, eventType: "conflict.resolved", payload: resolved },
-        ...(discussMsg ? [{ topic: "chat:meta" as SubscriptionTopic, eventType: "chat.message", payload: discussMsg }] : []),
-        boardEvt,
-        statusEvt,
-      ],
-      effects: [],
-    }));
+    try {
+      return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: { conflict: resolved, supersededByDecisionId },
+        applyProjections: () => {
+          const fresh = this.db.getDecisionConflict(cmd.conflictId);
+          if (!fresh || fresh.status !== "open") {
+            throw new Error(`conflict_already_resolved:${cmd.conflictId}`);
+          }
+          this.db.upsertDecisionConflict(resolved);
+          if (discussMsg) {
+            this.db.appendMessage(discussMsg);
+          }
+          const summaryLabel =
+            cmd.resolution === "keep_exact"
+              ? `Kept exact ${existing.decisionId}`
+              : cmd.resolution === "adjust_decision"
+                ? `Adjusted ${existing.decisionId} -> ${supersededByDecisionId}`
+                : `Opened discussion for ${existing.decisionId}`;
+          this.db.addInboxNotice("info", `Conflict resolved: ${summaryLabel}`, {
+            projectId: project.id,
+            agentId: existing.agentId ?? undefined,
+          });
+          boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [
+          { topic: `project:${project.id}:board`, eventType: "conflict.resolved", payload: resolved },
+          ...(discussMsg ? [{ topic: "chat:meta" as SubscriptionTopic, eventType: "chat.message", payload: discussMsg }] : []),
+          boardEvt,
+          statusEvt,
+        ],
+        effects: [],
+      }));
+    } catch (err) {
+      if (appliedLedgerBackup) {
+        restoreLedgerFileBestEffort(appliedLedgerBackup.ledgerPath, appliedLedgerBackup.previousContent);
+      }
+      throw err;
+    }
   }
 
   public getQuietStatusProjection(): QuietStatusProjection {

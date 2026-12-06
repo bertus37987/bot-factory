@@ -527,11 +527,13 @@ export class IndependentVerifier {
     const parsed = parseVerifierVerdict(turn.finalText, objectiveChecksPassed);
     const fidelityViolations = extractFidelityViolations(parsed.findings);
     if (lockedDecisions.length > 0 || fidelityViolations.length > 0) {
+      const fidelityPassed = turn.ok && fidelityViolations.length === 0;
       checks.push({
         name: "decision_fidelity_check",
-        passed: fidelityViolations.length === 0,
-        detail:
-          fidelityViolations.length === 0
+        passed: fidelityPassed,
+        detail: !turn.ok
+          ? "verifier turn failed; locked decisions not verified"
+          : fidelityViolations.length === 0
             ? `verified against ${lockedDecisions.length} locked decision(s)`
             : `fidelity violation on ${[...new Set(fidelityViolations.map((v) => v.decisionId))].join(", ")}`,
       });
