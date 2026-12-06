@@ -9,6 +9,8 @@ import {
   type AnnotationAnchor,
   type AnnotationRecord,
   type AnnotationStatus,
+  type BoundaryTraceKind,
+  type BoundaryTraceRecord,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
@@ -23,6 +25,8 @@ import {
   type SelfModStatus,
   type TaskRecord,
   type TaskStatus,
+  type TeamTemplateMember,
+  type TeamTemplateRecord,
   type TimelineItem,
   type VerificationCheckResult,
   type VerificationReportRecord,
@@ -476,6 +480,31 @@ export class StateDatabase {
         dismissed INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS traces (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        agent_id TEXT,
+        boundary TEXT NOT NULL,
+        action TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('ok','error')),
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_traces_created ON traces(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_traces_project ON traces(project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS team_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        source_project_id TEXT,
+        members_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_templates_updated ON team_templates(updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS debates (
         id TEXT PRIMARY KEY,
@@ -2182,6 +2211,108 @@ export class StateDatabase {
       status: String(r.status) as SelfModStatus,
       verificationId: r.verification_id ? String(r.verification_id) : null,
       verificationSummary: r.verification_summary ? String(r.verification_summary) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public insertBoundaryTrace(trace: BoundaryTraceRecord): void {
+    this.db
+      .query(
+        `INSERT INTO traces (id, project_id, agent_id, boundary, action, status, duration_ms, detail_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        trace.id,
+        trace.projectId,
+        trace.agentId,
+        trace.boundary,
+        trace.action,
+        trace.status,
+        trace.durationMs,
+        trace.detailJson,
+        trace.createdAt,
+      );
+  }
+
+  public listBoundaryTraces(opts?: {
+    projectId?: string;
+    boundary?: string;
+    limit?: number;
+  }): BoundaryTraceRecord[] {
+    const limit = Math.max(1, Math.min(200, opts?.limit ?? 60));
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.projectId) {
+      where.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (opts?.boundary) {
+      where.push("boundary = ?");
+      params.push(opts.boundary);
+    }
+    params.push(limit);
+    const sql = `SELECT * FROM traces ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, rowid DESC LIMIT ?`;
+    const rows = this.db.query(sql).all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      boundary: String(r.boundary) as BoundaryTraceKind,
+      action: String(r.action),
+      status: String(r.status) as "ok" | "error",
+      durationMs: Number(r.duration_ms ?? 0),
+      detailJson: String(r.detail_json ?? "{}"),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  public upsertTeamTemplate(tpl: TeamTemplateRecord): void {
+    this.db
+      .query(
+        `INSERT INTO team_templates (id, name, description, source_project_id, members_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           members_json = excluded.members_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        tpl.id,
+        tpl.name,
+        tpl.description,
+        tpl.sourceProjectId,
+        JSON.stringify(tpl.members),
+        tpl.createdAt,
+        tpl.updatedAt,
+      );
+  }
+
+  public getTeamTemplate(id: string): TeamTemplateRecord | null {
+    const row = this.db.query("SELECT * FROM team_templates WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? this.mapTeamTemplate(row) : null;
+  }
+
+  public listTeamTemplates(limit = 50): TeamTemplateRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM team_templates ORDER BY updated_at DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTeamTemplate(r));
+  }
+
+  public deleteTeamTemplate(id: string): boolean {
+    const res = this.db.query("DELETE FROM team_templates WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  private mapTeamTemplate(r: Record<string, unknown>): TeamTemplateRecord {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description ?? ""),
+      sourceProjectId: r.source_project_id ? String(r.source_project_id) : null,
+      members: JSON.parse(String(r.members_json ?? "[]")) as TeamTemplateMember[],
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };

@@ -36,7 +36,28 @@ export interface SettingsViewProps {
   onSendCommand: <T = unknown>(cmd: RpcCommandInput) => Promise<T>;
 }
 
-type SettingsTab = "providers" | "secrets" | "routing" | "guardrails";
+type SettingsTab = "providers" | "secrets" | "routing" | "guardrails" | "teams_traces";
+
+interface BoundaryTraceEntry {
+  id: string;
+  projectId: string | null;
+  agentId: string | null;
+  boundary: string;
+  action: string;
+  status: "ok" | "error";
+  durationMs: number;
+  detailJson: string;
+  createdAt: number;
+}
+
+interface TeamTemplateEntry {
+  id: string;
+  name: string;
+  description: string;
+  sourceProjectId: string | null;
+  members: Array<{ name: string; scope: "peer" | "verifier"; model?: string }>;
+  createdAt: number;
+}
 
 const STANDARD_INTENTS = [
   "meta_orchestrator",
@@ -104,6 +125,25 @@ export function SettingsView({
   const [maxAnnotationRetries, setMaxAnnotationRetries] = useState(2);
   const [crossFamilyVerification, setCrossFamilyVerification] = useState(true);
 
+  // Boundary Traces & Reusable Teams
+  const [traces, setTraces] = useState<BoundaryTraceEntry[]>([]);
+  const [teamTemplates, setTeamTemplates] = useState<TeamTemplateEntry[]>([]);
+  const [newTemplateName, setNewTemplateName] = useState("Core PR Review Squad");
+  const [traceFilter, setTraceFilter] = useState<string>("");
+
+  const fetchTracesAndTeams = async (boundary?: string) => {
+    const qs = boundary ? `?boundary=${encodeURIComponent(boundary)}` : "";
+    const [trRes, tmRes] = await Promise.all([fetch(`/api/traces${qs}`), fetch("/api/team-templates")]);
+    if (trRes.ok) {
+      const data = (await trRes.json()) as { traces?: BoundaryTraceEntry[] };
+      if (Array.isArray(data.traces)) setTraces(data.traces);
+    }
+    if (tmRes.ok) {
+      const data = (await tmRes.json()) as { templates?: TeamTemplateEntry[] };
+      if (Array.isArray(data.templates)) setTeamTemplates(data.templates);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
@@ -111,6 +151,7 @@ export function SettingsView({
     void onRefresh().catch((err) => {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     });
+    void fetchTracesAndTeams().catch(() => {});
   }, [open, onRefresh]);
 
   useEffect(() => {
@@ -411,6 +452,17 @@ export function SettingsView({
             >
               <Shield size={12} strokeWidth={1.6} />
               <span>Guardrails</span>
+            </button>
+            <button
+              type="button"
+              className={`subview-tab ${tab === "teams_traces" ? "active" : ""}`}
+              onClick={() => {
+                setTab("teams_traces");
+                void fetchTracesAndTeams(traceFilter || undefined).catch(() => {});
+              }}
+            >
+              <Cpu size={12} strokeWidth={1.6} />
+              <span>Traces &amp; Teams</span>
             </button>
           </div>
 
@@ -1177,6 +1229,173 @@ export function SettingsView({
                     Save Guardrails
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "teams_traces" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="settings-teams-traces-tab">
+              <div className="settings-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                  <strong>Reusable Persistent Bot Teams ({teamTemplates.length})</strong>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input
+                      type="text"
+                      className="input sm"
+                      value={newTemplateName}
+                      onChange={(e) => setNewTemplateName(e.target.value)}
+                      placeholder="Template name"
+                      aria-label="Reusable team template name"
+                    />
+                    <button
+                      type="button"
+                      className="btn xs primary"
+                      disabled={busy || !newTemplateName.trim()}
+                      onClick={() =>
+                        void runSafe(async () => {
+                          await onSendCommand({
+                            type: "team_template.save",
+                            name: newTemplateName.trim(),
+                            sourceProjectId: activeProject?.id,
+                            members: activeProject
+                              ? undefined
+                              : [
+                                  { name: "Ares-Builder", scope: "peer" },
+                                  { name: "Meteor-Verifier", scope: "verifier" },
+                                ],
+                          });
+                          await fetchTracesAndTeams(traceFilter || undefined);
+                        }, "Reusable bot team saved.")
+                      }
+                    >
+                      Save Team Template
+                    </button>
+                  </div>
+                </div>
+                {teamTemplates.length === 0 ? (
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                    No saved team templates yet. Save a reusable multi-bot roster above to instantiate across projects.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {teamTemplates.map((tpl) => (
+                      <div
+                        key={tpl.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          border: "1px solid var(--border-hairline)",
+                          background: "var(--bg-canvas)",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: "var(--text-xs)" }}>{tpl.name}</div>
+                          <div className="mono-tag" style={{ marginTop: 3 }}>
+                            {tpl.members.map((m) => `${m.name} (${m.scope})`).join(" · ")}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          {activeProject && (
+                            <button
+                              type="button"
+                              className="btn xs"
+                              disabled={busy}
+                              onClick={() =>
+                                void runSafe(async () => {
+                                  await onSendCommand({
+                                    type: "team_template.instantiate",
+                                    templateId: tpl.id,
+                                    projectId: activeProject.id,
+                                  });
+                                  await fetchTracesAndTeams(traceFilter || undefined);
+                                }, `Instantiated "${tpl.name}" into ${activeProject.name}.`)
+                              }
+                            >
+                              Instantiate
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn xs ghost"
+                            disabled={busy}
+                            onClick={() =>
+                              void runSafe(async () => {
+                                await onSendCommand({ type: "team_template.delete", templateId: tpl.id });
+                                await fetchTracesAndTeams(traceFilter || undefined);
+                              }, "Team template deleted.")
+                            }
+                          >
+                            <Trash2 size={11} strokeWidth={1.6} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="settings-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                  <strong>Bot &amp; Harness Boundary Traces ({traces.length})</strong>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <select
+                      className="input sm"
+                      value={traceFilter}
+                      aria-label="Filter trace boundary"
+                      onChange={(e) => {
+                        setTraceFilter(e.target.value);
+                        void fetchTracesAndTeams(e.target.value || undefined);
+                      }}
+                    >
+                      <option value="">All Boundaries</option>
+                      <option value="mcp">MCP</option>
+                      <option value="codemode">CodeMode</option>
+                      <option value="team">Team</option>
+                      <option value="acp">ACP</option>
+                      <option value="git">Git</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="btn xs"
+                      onClick={() => void fetchTracesAndTeams(traceFilter || undefined)}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+                {traces.length === 0 ? (
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                    No boundary spans recorded yet. MCP, CodeMode, and Team actions appear here automatically.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" }}>
+                    {traces.slice(0, 30).map((tr) => (
+                      <div
+                        key={tr.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          padding: "5px 8px",
+                          borderRadius: 6,
+                          background: "var(--bg-canvas)",
+                          fontSize: "11px",
+                          fontFamily: "var(--font-mono)",
+                        }}
+                      >
+                        <span>
+                          [{tr.boundary}] {tr.action}
+                        </span>
+                        <span className="mono-tag">
+                          {tr.status} · {tr.durationMs}ms
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

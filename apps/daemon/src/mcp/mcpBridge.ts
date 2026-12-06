@@ -269,6 +269,25 @@ export const MCP_TOOLS: McpToolDef[] = [
       required: ["subagentId"],
     },
   },
+  {
+    name: "bf_codemode_eval",
+    description:
+      "Execute a sandboxed JS orchestration script in an isolated child process (empty env, no fs/net/process access, 3-8s timeout) with a typed `await tools.call(name, args)` proxy to compose multiple MCP tool calls cleanly.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: {
+          type: "string",
+          description: "Async JS body returning a JSON-serializable result. Call MCP tools via `await tools.call('bf_task_list', {})`.",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Optional execution timeout in milliseconds (250-8000, default 3000).",
+        },
+      },
+      required: ["code"],
+    },
+  },
 ];
 
 const TOOL_NAMES = new Set(MCP_TOOLS.map((t) => t.name));
