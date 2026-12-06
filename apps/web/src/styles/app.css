@@ -77,15 +77,19 @@ kbd {
   height: 100vh;
   width: 100vw;
   overflow: hidden;
-  background: var(--bg-canvas);
+  background: var(--canvas-ambient);
 }
 
 /* Far-Left 44px Custom Icon Rail */
 .icon-rail {
   width: 44px;
   flex-shrink: 0;
-  background: var(--bg-surface);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  contain: paint;
   border-right: var(--hairline);
+  box-shadow: var(--glass-highlight);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -184,8 +188,11 @@ kbd {
 .side-drawer {
   width: 256px;
   flex-shrink: 0;
-  background: var(--bg-surface);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
   border-right: var(--hairline);
+  box-shadow: var(--glass-highlight);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1498,10 +1505,12 @@ kbd {
   position: relative;
   max-width: 704px;
   margin: 0 auto;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-control);
   border-radius: 12px;
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
   transition: border-color var(--duration-fast) var(--ease-out-quiet), box-shadow var(--duration-fast) var(--ease-out-quiet);
 }
 
@@ -2236,7 +2245,21 @@ kbd {
   color: var(--ink-muted);
 }
 
+.chat-thought-disclosure {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.chat-thought-disclosure > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--ink-muted);
+  font-size: var(--text-2xs);
+  padding: 2px 0;
+}
+
 .chat-thought-pill {
+  margin-top: 4px;
   font-size: var(--text-xs);
   color: var(--ink-muted);
   background: var(--bg-surface);
@@ -3515,7 +3538,6 @@ kbd {
   justify-content: center;
   padding: 64px 16px 24px;
   z-index: var(--z-modal);
-  backdrop-filter: blur(2px);
   overflow-y: auto;
 }
 
@@ -3525,11 +3547,33 @@ kbd {
   max-height: calc(100vh - 96px);
   display: flex;
   flex-direction: column;
-  background: var(--bg-canvas);
-  border: var(--hairline-strong);
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: var(--glass-blur-strong);
+  backdrop-filter: var(--glass-blur-strong);
+  border: 1px solid var(--glass-hairline);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
   overflow: hidden;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .icon-rail,
+  .side-drawer,
+  .pc-card,
+  .modal-card {
+    background: var(--bg-elevated);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .icon-rail,
+  .side-drawer,
+  .pc-card,
+  .modal-card {
+    background: var(--bg-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .modal-card.wide {

@@ -78,12 +78,18 @@ def main() -> int:
         expect(page.locator(".auth-gate-backdrop")).to_have_count(0)
         expect(page.locator(".ws-banner")).to_have_count(0)
 
-        # 1b. Vanta Black default theme + Light Mode toggle round-trip
+        # 1b. Dark Glassmorphism charcoal default theme + Light Mode toggle round-trip (DEC-006 / P7)
         html_el = page.locator("html")
         expect(html_el).to_have_attribute("data-theme", "vanta")
         vanta_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if vanta_bg != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected Vanta Black canvas rgb(0, 0, 0), got {vanta_bg}")
+        if vanta_bg != "rgb(11, 11, 16)":
+            raise AssertionError(f"Expected Dark Glass charcoal canvas rgb(11, 11, 16), got {vanta_bg}")
+        vanta_bg_img = shell.evaluate("el => getComputedStyle(el).backgroundImage")
+        if "radial-gradient" not in vanta_bg_img:
+            raise AssertionError(f"Expected ambient radial-gradient on .app-shell-v3, got {vanta_bg_img}")
+        rail_backdrop = page.locator(".icon-rail").evaluate("el => getComputedStyle(el).backdropFilter")
+        if "blur(" not in rail_backdrop:
+            raise AssertionError(f"Expected frosted backdrop-filter blur on .icon-rail, got {rail_backdrop}")
 
         theme_toggle_btn = page.locator('[data-testid="theme-toggle-btn"]')
         expect(theme_toggle_btn).to_be_visible()
@@ -96,8 +102,8 @@ def main() -> int:
         theme_toggle_btn.click()
         expect(html_el).to_have_attribute("data-theme", "vanta")
         restored_bg = shell.evaluate("el => getComputedStyle(el).backgroundColor")
-        if restored_bg != "rgb(0, 0, 0)":
-            raise AssertionError(f"Expected restored Vanta Black canvas rgb(0, 0, 0), got {restored_bg}")
+        if restored_bg != "rgb(11, 11, 16)":
+            raise AssertionError(f"Expected restored Dark Glass charcoal canvas rgb(11, 11, 16), got {restored_bg}")
 
         # 1c. Bear avatars + SVG eye rigs + zero broken images
         assert_all_images_loaded(page, require_bear_avatar=True)
