@@ -408,7 +408,7 @@ export function ChatTab({
                     <BotThinkingOrb activity="composing" size={20} shell={false} />
                     <span className="chat-turn-time">Streaming…</span>
                   </div>
-                  {streamingThought && (
+                  {streamingThought.trim().length > 0 && (
                     <details className="chat-thought-disclosure">
                       <summary>Reasoning…</summary>
                       <div className="chat-thought-pill">{streamingThought}</div>

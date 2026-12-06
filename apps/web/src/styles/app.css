@@ -3556,6 +3556,15 @@ kbd {
   overflow: hidden;
 }
 
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .icon-rail,
+  .side-drawer,
+  .pc-card,
+  .modal-card {
+    background: var(--bg-elevated);
+  }
+}
+
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .icon-rail,
   .side-drawer,

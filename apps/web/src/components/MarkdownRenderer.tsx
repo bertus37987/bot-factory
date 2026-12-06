@@ -15,12 +15,29 @@ type MdBlock =
   | { kind: "hr" }
   | { kind: "paragraph"; lines: string[] };
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function isSafeLink(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
-  // Reject protocol-relative URLs (//evil.com, /\evil.com) that resolve cross-origin.
-  if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return false;
-  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
+  // Reject ASCII C0/DEL control chars (including TAB/LF/CR) that WHATWG URL parsing strips before resolution.
+  if (hasAsciiControlChar(trimmed)) return false;
+  if (trimmed.startsWith("#")) return true;
+  // Reject protocol-relative or parser-normalized cross-origin paths (//evil.com, /\evil.com, etc.).
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return false;
+    try {
+      return new URL(trimmed, "https://example.invalid").origin === "https://example.invalid";
+    } catch {
+      return false;
+    }
+  }
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:";
