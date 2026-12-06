@@ -301,7 +301,8 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "bf_bot_update_model",
-    description: "Switch an existing bot (or the Meta-Orchestrator) to a configured provider and model.",
+    description:
+      "Switch an existing bot (or the Meta-Orchestrator) to a configured provider and model. Subject to cost-safety user approval when guardrails.requireApprovalForModelSwap is enabled.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -309,8 +310,23 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
         projectId: { type: "string", description: "Optional project ID or slug when identifying a bot by name." },
         provider: { type: "string", description: "Configured provider ID." },
         model: { type: "string", description: "Configured model key or ID." },
+        reason: { type: "string", description: "Justification for swapping the model/tier." },
       },
       required: ["agentId", "provider", "model"],
+    },
+  },
+  {
+    name: "bf_bot_fire",
+    description:
+      "Request firing/stopping an existing bot. Subject to cost-safety user approval when guardrails.requireApprovalForBotFire is enabled.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        agentId: { type: "string", description: "Target agent ID or name." },
+        projectId: { type: "string", description: "Optional project ID or slug when identifying a bot by name." },
+        reason: { type: "string", description: "Justification for retiring/stopping this bot." },
+      },
+      required: ["agentId"],
     },
   },
   {
@@ -929,6 +945,13 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           if (!args.patch || typeof args.patch !== "object" || Array.isArray(args.patch)) {
             throw new Error("invalid_config_patch_object");
           }
+          const rawGuardrails = (args.patch as Record<string, unknown>).guardrails;
+          if (rawGuardrails && typeof rawGuardrails === "object" && !Array.isArray(rawGuardrails)) {
+            const gr = rawGuardrails as Record<string, unknown>;
+            if ("requireApprovalForModelSwap" in gr || "requireApprovalForBotFire" in gr) {
+              throw new Error("cost_safety_guardrail_operator_only");
+            }
+          }
           configUpdate = ctx.executeCommand({
             commandId: newId("cmd"),
             type: "config.update",
@@ -1007,6 +1030,24 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           agentId: agent.id,
           provider,
           model,
+          initiatedBy: "agent",
+          requestedByAgentId: ctx.metaAgentId,
+          reason: typeof args.reason === "string" ? args.reason : undefined,
+        });
+      }
+      case "bf_bot_fire": {
+        const projectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? resolveProjectOrThrow(ctx.db, args.projectId).id
+            : undefined;
+        const agent = resolveAgentRef(ctx.db, args.agentId, projectId);
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "bot.stop",
+          agentId: agent.id,
+          initiatedBy: "agent",
+          requestedByAgentId: ctx.metaAgentId,
+          reason: typeof args.reason === "string" ? args.reason : "Manager requested firing/stopping this bot.",
         });
       }
       case "bf_bot_message": {

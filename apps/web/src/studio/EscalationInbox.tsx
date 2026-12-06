@@ -16,6 +16,7 @@ import type {
   ProjectRecord,
   QuietStatusProjection,
 } from "@bot-factory/shared";
+import { CostApprovalCard } from "../components/CostApprovalCard";
 
 export interface EscalationInboxProps {
   open: boolean;
@@ -25,6 +26,7 @@ export interface EscalationInboxProps {
   agents: AgentRecord[];
   projects: ProjectRecord[];
   onPermissionRespond: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onRespondApproval?: (approvalId: string, decision: "approve" | "deny", note?: string) => Promise<void>;
   onResolveUnknown: (admissionId: string, expectedGeneration: number) => Promise<void>;
   onDismissNotice: (noticeId: string) => Promise<void>;
   onJumpToProjectMerge: (projectId: string) => void;
@@ -38,6 +40,7 @@ export function EscalationInbox({
   agents,
   projects,
   onPermissionRespond,
+  onRespondApproval,
   onResolveUnknown,
   onDismissNotice,
   onJumpToProjectMerge,
@@ -80,9 +83,13 @@ export function EscalationInbox({
   if (!open) return null;
 
   const unknownAdmissions = quietStatus.unknownAdmissions ?? [];
+  const pendingApprovals = quietStatus.pendingApprovals ?? [];
   const notices = quietStatus.inboxNotices ?? [];
   const hasAny =
-    pendingPermissions.length > 0 || unknownAdmissions.length > 0 || notices.length > 0;
+    pendingPermissions.length > 0 ||
+    pendingApprovals.length > 0 ||
+    unknownAdmissions.length > 0 ||
+    notices.length > 0;
 
   const runAction = async (id: string, fn: () => Promise<void>) => {
     if (busyId) return;
@@ -108,8 +115,8 @@ export function EscalationInbox({
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Bell size={14} strokeWidth={1.7} />
           <span style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>Escalation Inbox</span>
-          {pendingPermissions.length > 0 && (
-            <span className="pill accent">{pendingPermissions.length} action</span>
+          {pendingPermissions.length + pendingApprovals.length > 0 && (
+            <span className="pill accent">{pendingPermissions.length + pendingApprovals.length} action</span>
           )}
         </div>
         <button
@@ -135,6 +142,26 @@ export function EscalationInbox({
         {!hasAny && (
           <div style={{ padding: "20px 8px", textAlign: "center", color: "var(--ink-muted)", fontSize: "var(--text-xs)" }}>
             All clear — no pending ACP permission prompts, crash recoveries, or notices.
+          </div>
+        )}
+
+        {onRespondApproval && pendingApprovals.length > 0 && (
+          <div className="escalation-section" data-testid="inbox-approvals-section">
+            <div className="section-eyebrow">
+              <span>Cost-Safety Approvals</span>
+              <span className="mono-tag">{pendingApprovals.length}</span>
+            </div>
+            {pendingApprovals.map((approval) => {
+              const proj = projects.find((p) => p.id === approval.projectId);
+              return (
+                <CostApprovalCard
+                  key={approval.id}
+                  approval={approval}
+                  projectName={proj?.name}
+                  onRespond={onRespondApproval}
+                />
+              );
+            })}
           </div>
         )}
 

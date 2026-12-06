@@ -796,6 +796,8 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     cfg.routing.defaultsByIntent.coding_parallel = { provider: "bot-http", model: "bot-1" };
     cfg.routing.defaultsByIntent.verifier_default = { provider: "bot-http", model: "bot-1" };
     cfg.memory.dreaming.debounceSeconds = 120;
+    // P6 cost-safety gate defaults to true; this V2 tool smoke test explicitly opts out to verify immediate tool mutation.
+    cfg.guardrails.requireApprovalForModelSwap = false;
     saveHubConfig(join(rootDir, "system", "config.json"), cfg);
     writeFileSync(join(rootDir, "system", "secrets.env"), `META_TEST_SECRET=${leakedSecret}\n`, "utf8");
 

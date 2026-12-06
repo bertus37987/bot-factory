@@ -9,6 +9,9 @@ import {
   type AnnotationAnchor,
   type AnnotationRecord,
   type AnnotationStatus,
+  type CostApprovalKind,
+  type CostApprovalRecord,
+  type CostApprovalStatus,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
@@ -543,6 +546,25 @@ export class StateDatabase {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_selfmod_status ON self_mod_proposals(status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS cost_approvals (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN ('model_swap','bot_fire')),
+        project_id TEXT,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        requested_by_agent_id TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        current_provider TEXT NOT NULL,
+        current_model TEXT NOT NULL,
+        target_provider TEXT,
+        target_model TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending','approved','denied')) DEFAULT 'pending',
+        resolution_note TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cost_approvals_status ON cost_approvals(status, updated_at);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -2182,6 +2204,78 @@ export class StateDatabase {
       status: String(r.status) as SelfModStatus,
       verificationId: r.verification_id ? String(r.verification_id) : null,
       verificationSummary: r.verification_summary ? String(r.verification_summary) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertCostApproval(a: CostApprovalRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO cost_approvals (
+          id, kind, project_id, agent_id, agent_name, requested_by_agent_id, reason,
+          current_provider, current_model, target_provider, target_model,
+          status, resolution_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          resolution_note = excluded.resolution_note,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        a.id,
+        a.kind,
+        a.projectId,
+        a.agentId,
+        a.agentName,
+        a.requestedByAgentId,
+        a.reason,
+        a.currentProvider,
+        a.currentModel,
+        a.targetProvider,
+        a.targetModel,
+        a.status,
+        a.resolutionNote,
+        a.createdAt,
+        a.updatedAt,
+      );
+  }
+
+  public getCostApproval(id: string): CostApprovalRecord | null {
+    const r = this.db.query("SELECT * FROM cost_approvals WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return r ? this.mapCostApproval(r) : null;
+  }
+
+  public listCostApprovals(opts?: { status?: CostApprovalStatus | "all"; limit?: number }): CostApprovalRecord[] {
+    const status = opts?.status ?? "all";
+    const limit = opts?.limit ?? 50;
+    const rows =
+      status === "all"
+        ? (this.db.query("SELECT * FROM cost_approvals ORDER BY created_at DESC LIMIT ?").all(limit) as Array<
+            Record<string, unknown>
+          >)
+        : (this.db
+            .query("SELECT * FROM cost_approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?")
+            .all(status, limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapCostApproval(r));
+  }
+
+  private mapCostApproval(r: Record<string, unknown>): CostApprovalRecord {
+    return {
+      id: String(r.id),
+      kind: String(r.kind) as CostApprovalKind,
+      projectId: r.project_id ? String(r.project_id) : null,
+      agentId: String(r.agent_id),
+      agentName: String(r.agent_name),
+      requestedByAgentId: String(r.requested_by_agent_id),
+      reason: String(r.reason ?? ""),
+      currentProvider: String(r.current_provider),
+      currentModel: String(r.current_model),
+      targetProvider: r.target_provider ? String(r.target_provider) : null,
+      targetModel: r.target_model ? String(r.target_model) : null,
+      status: String(r.status) as CostApprovalStatus,
+      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };

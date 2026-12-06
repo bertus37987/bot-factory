@@ -103,6 +103,8 @@ export function SettingsView({
   const [maxDebateRounds, setMaxDebateRounds] = useState(3);
   const [maxAnnotationRetries, setMaxAnnotationRetries] = useState(2);
   const [crossFamilyVerification, setCrossFamilyVerification] = useState(true);
+  const [requireApprovalForModelSwap, setRequireApprovalForModelSwap] = useState(true);
+  const [requireApprovalForBotFire, setRequireApprovalForBotFire] = useState(true);
 
   useEffect(() => {
     if (!open) return;
@@ -133,6 +135,8 @@ export function SettingsView({
     setMaxDebateRounds(config.guardrails.maxDebateRounds);
     setMaxAnnotationRetries(config.guardrails.maxAnnotationFixRetries);
     setCrossFamilyVerification(config.routing.crossFamilyVerification);
+    setRequireApprovalForModelSwap(config.guardrails.requireApprovalForModelSwap ?? true);
+    setRequireApprovalForBotFire(config.guardrails.requireApprovalForBotFire ?? true);
   }, [config]);
 
   useEffect(() => {
@@ -294,6 +298,8 @@ export function SettingsView({
             maxSubagentsPerBot: Math.max(1, Math.min(6, Math.trunc(maxSubagentsPerBot))),
             maxDebateRounds: Math.max(1, Math.min(10, Math.trunc(maxDebateRounds))),
             maxAnnotationFixRetries: Math.max(1, Math.min(5, Math.trunc(maxAnnotationRetries))),
+            requireApprovalForModelSwap,
+            requireApprovalForBotFire,
           },
         }),
       });
@@ -1147,6 +1153,56 @@ export function SettingsView({
                   />
                   <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
                     Enforce cross-family independent verification (exclude task author provider)
+                  </span>
+                </label>
+
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--bg-surface)",
+                    border: "var(--hairline)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="guardrail-model-swap-checkbox"
+                    checked={requireApprovalForModelSwap}
+                    disabled={busy}
+                    onChange={(e) => setRequireApprovalForModelSwap(e.target.checked)}
+                    style={{ accentColor: "var(--accent-orange)" }}
+                  />
+                  <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                    Require explicit user approval before agents swap bot models/tiers (cost safety)
+                  </span>
+                </label>
+
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--bg-surface)",
+                    border: "var(--hairline)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="guardrail-bot-fire-checkbox"
+                    checked={requireApprovalForBotFire}
+                    disabled={busy}
+                    onChange={(e) => setRequireApprovalForBotFire(e.target.checked)}
+                    style={{ accentColor: "var(--accent-orange)" }}
+                  />
+                  <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                    Require explicit user approval before agents fire/stop bots
                   </span>
                 </label>
 
