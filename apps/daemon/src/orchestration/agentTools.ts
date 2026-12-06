@@ -456,6 +456,23 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
 
 export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
   {
+    name: "bf_decision_conflict",
+    description:
+      "Raise a structured Conflict Card to the user when a task cannot cleanly satisfy a locked user decision (DEC-NNN) without an explicit trade-off or adjustment.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        decisionId: { type: "string", description: "Locked decision ID (e.g. DEC-001)." },
+        decisionTitle: { type: "string" },
+        taskId: { type: "string" },
+        reason: { type: "string" },
+        proposedAlternative: { type: "string" },
+        tradeOffSummary: { type: "string" },
+      },
+      required: ["decisionId", "reason", "proposedAlternative", "tradeOffSummary"],
+    },
+  },
+  {
     name: "bf_repo_tree",
     description: "List the project repository file tree (strictly read-only, sensitive files redacted/excluded).",
     parametersJsonSchema: {
@@ -1144,6 +1161,27 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
 
   return async ({ name, args }) => {
     switch (name) {
+      case "bf_decision_conflict": {
+        const decisionId = typeof args.decisionId === "string" ? args.decisionId.trim() : "";
+        const reason = typeof args.reason === "string" ? args.reason.trim() : "";
+        const proposedAlternative = typeof args.proposedAlternative === "string" ? args.proposedAlternative.trim() : "";
+        const tradeOffSummary = typeof args.tradeOffSummary === "string" ? args.tradeOffSummary.trim() : "";
+        if (!decisionId || !reason || !proposedAlternative || !tradeOffSummary) {
+          throw new Error("invalid_decision_conflict_args");
+        }
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.conflict.open",
+          projectId: project.id,
+          decisionId,
+          decisionTitle: typeof args.decisionTitle === "string" ? args.decisionTitle.trim() : undefined,
+          agentId: pmAgent.id,
+          taskId: typeof args.taskId === "string" ? args.taskId.trim() : undefined,
+          reason,
+          proposedAlternative,
+          tradeOffSummary,
+        });
+      }
       case "bf_repo_tree": {
         const rawDepth = typeof args.maxDepth === "number" ? args.maxDepth : 4;
         const tree = listRepoTreeSafe(repoRoot, rawDepth, 400);

@@ -3822,3 +3822,93 @@ kbd {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   Phase P5 — Decision Conflict Cards (Main Chat + Escalation Inbox)
+   ========================================================================== */
+
+.chat-conflict-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 18px 0;
+  max-width: 740px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.conflict-card {
+  border: 1px solid var(--accent-orange-border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conflict-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.conflict-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.conflict-dec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-orange-ink);
+  background: var(--accent-orange-soft);
+  border: 1px solid var(--accent-orange-border);
+}
+
+.conflict-card-title {
+  color: var(--ink-primary);
+  font-size: 13px;
+}
+
+.conflict-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conflict-row {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.conflict-row strong {
+  color: var(--ink-primary);
+}
+
+.conflict-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.conflict-adjust-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: var(--hairline);
+}

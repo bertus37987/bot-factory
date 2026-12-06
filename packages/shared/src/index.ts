@@ -492,6 +492,32 @@ export interface TeamGoalRecord {
   updatedAt: number;
 }
 
+export const ConflictResolutionChoiceSchema = z.enum(["keep_exact", "adjust_decision", "discuss"]);
+export type ConflictResolutionChoice = z.infer<typeof ConflictResolutionChoiceSchema>;
+
+export const ConflictStatusSchema = z.enum(["open", "resolved"]);
+export type ConflictStatus = z.infer<typeof ConflictStatusSchema>;
+
+export const DecisionConflictRecordSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  decisionId: z.string().regex(/^DEC-\d{3,}$/),
+  decisionTitle: z.string().min(1).max(200),
+  agentId: z.string().nullable().default(null),
+  taskId: z.string().nullable().default(null),
+  reason: z.string().min(1).max(2000),
+  proposedAlternative: z.string().min(1).max(2000),
+  tradeOffSummary: z.string().min(1).max(2000),
+  status: ConflictStatusSchema.default("open"),
+  resolution: ConflictResolutionChoiceSchema.nullable().default(null),
+  resolutionNote: z.string().max(2000).nullable().default(null),
+  supersededByDecisionId: z.string().nullable().default(null),
+  resolvedAt: z.number().int().nullable().default(null),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type DecisionConflictRecord = z.infer<typeof DecisionConflictRecordSchema>;
+
 export interface QuietStatusProjection {
   activeProjects: number;
   runningBots: number;
@@ -508,6 +534,8 @@ export interface QuietStatusProjection {
   }>;
   pendingPermissionsCount?: number;
   pendingPermissions?: PermissionRequestRecord[];
+  openConflictsCount?: number;
+  openConflicts?: DecisionConflictRecord[];
   activeGoals?: TeamGoalRecord[];
   inboxNotices: Array<{
     id: string;
@@ -759,6 +787,27 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     commandId: z.string(),
     type: z.literal("inbox.dismiss"),
     noticeId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.conflict.open"),
+    projectId: z.string().min(1),
+    decisionId: z.string().regex(/^DEC-\d{3,}$/),
+    decisionTitle: z.string().min(1).max(200).optional(),
+    agentId: z.string().optional(),
+    taskId: z.string().optional(),
+    reason: z.string().min(1).max(2000),
+    proposedAlternative: z.string().min(1).max(2000),
+    tradeOffSummary: z.string().min(1).max(2000),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("decision.conflict.resolve"),
+    projectId: z.string().min(1),
+    conflictId: z.string().min(1),
+    resolution: ConflictResolutionChoiceSchema,
+    note: z.string().max(2000).optional(),
+    adjustedSummary: z.string().max(4000).optional(),
   }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;

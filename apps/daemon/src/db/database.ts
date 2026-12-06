@@ -9,9 +9,12 @@ import {
   type AnnotationAnchor,
   type AnnotationRecord,
   type AnnotationStatus,
+  type ConflictResolutionChoice,
+  type ConflictStatus,
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
+  type DecisionConflictRecord,
   type MemoryFactRecord,
   type MemoryKind,
   type MemoryRelation,
@@ -543,6 +546,26 @@ export class StateDatabase {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_selfmod_status ON self_mod_proposals(status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS decision_conflicts (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL,
+        decision_title TEXT NOT NULL,
+        agent_id TEXT,
+        task_id TEXT,
+        reason TEXT NOT NULL,
+        proposed_alternative TEXT NOT NULL,
+        trade_off_summary TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('open','resolved')) DEFAULT 'open',
+        resolution TEXT CHECK(resolution IS NULL OR resolution IN ('keep_exact','adjust_decision','discuss')),
+        resolution_note TEXT,
+        superseded_by_decision_id TEXT,
+        resolved_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_conflicts_project_status ON decision_conflicts(project_id, status, updated_at);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -2182,6 +2205,97 @@ export class StateDatabase {
       status: String(r.status) as SelfModStatus,
       verificationId: r.verification_id ? String(r.verification_id) : null,
       verificationSummary: r.verification_summary ? String(r.verification_summary) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public upsertDecisionConflict(c: DecisionConflictRecord): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO decision_conflicts (
+          id, project_id, decision_id, decision_title, agent_id, task_id,
+          reason, proposed_alternative, trade_off_summary, status,
+          resolution, resolution_note, superseded_by_decision_id, resolved_at,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          resolution = excluded.resolution,
+          resolution_note = excluded.resolution_note,
+          superseded_by_decision_id = excluded.superseded_by_decision_id,
+          resolved_at = excluded.resolved_at,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        c.id,
+        c.projectId,
+        c.decisionId,
+        c.decisionTitle,
+        c.agentId,
+        c.taskId,
+        c.reason,
+        c.proposedAlternative,
+        c.tradeOffSummary,
+        c.status,
+        c.resolution,
+        c.resolutionNote,
+        c.supersededByDecisionId,
+        c.resolvedAt,
+        c.createdAt,
+        c.updatedAt,
+      );
+  }
+
+  public getDecisionConflict(id: string): DecisionConflictRecord | null {
+    const r = this.db
+      .query("SELECT * FROM decision_conflicts WHERE id = ?")
+      .get(id) as Record<string, unknown> | null;
+    return r ? this.mapDecisionConflict(r) : null;
+  }
+
+  public listDecisionConflicts(opts?: {
+    projectId?: string;
+    status?: ConflictStatus | "all";
+    limit?: number;
+  }): DecisionConflictRecord[] {
+    const status = opts?.status ?? "all";
+    const limit = opts?.limit ?? 100;
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.projectId) {
+      clauses.push("project_id = ?");
+      params.push(opts.projectId);
+    }
+    if (status !== "all") {
+      clauses.push("status = ?");
+      params.push(status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.db
+      .query(`SELECT * FROM decision_conflicts ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapDecisionConflict(r));
+  }
+
+  private mapDecisionConflict(r: Record<string, unknown>): DecisionConflictRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      decisionId: String(r.decision_id),
+      decisionTitle: String(r.decision_title),
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      taskId: r.task_id ? String(r.task_id) : null,
+      reason: String(r.reason),
+      proposedAlternative: String(r.proposed_alternative),
+      tradeOffSummary: String(r.trade_off_summary),
+      status: String(r.status) as ConflictStatus,
+      resolution: r.resolution ? (String(r.resolution) as ConflictResolutionChoice) : null,
+      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      supersededByDecisionId: r.superseded_by_decision_id ? String(r.superseded_by_decision_id) : null,
+      resolvedAt: r.resolved_at !== null && r.resolved_at !== undefined ? Number(r.resolved_at) : null,
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };

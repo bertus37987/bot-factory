@@ -21,6 +21,11 @@ import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import type { NativeHttpRuntime } from "../runtimes/nativeHttpRuntime";
 import type { ModelRouter } from "../runtimes/router";
 import type { AgentRuntime, ResolvedRoute, RuntimeSessionHandle, RuntimeSessionSpec } from "../runtimes/types";
+import {
+  buildDecisionFidelityPromptSection,
+  extractFidelityViolations,
+  loadLockedDecisionsFromRepo,
+} from "./decisionFidelity";
 
 /**
  * Independent Verifier (Phase 3).
@@ -493,9 +498,13 @@ export class IndependentVerifier {
       `Runtime Model: ${route.provider}/${route.model}`,
     ].join("\n\n");
 
+    const lockedDecisions = loadLockedDecisionsFromRepo(project.repoPath);
+    const fidelityPromptSection = buildDecisionFidelityPromptSection(lockedDecisions);
+
     const userText =
       `Independently verify the following completed task against its spec.\n\n` +
       `## Task Spec\n${truncate(task.specMd ?? "", SPEC_EXCERPT_MAX_CHARS) || "(empty spec)"}\n\n` +
+      (fidelityPromptSection ? `${this.scrubber.scrub(fidelityPromptSection)}\n\n` : "") +
       `## Handoff Excerpt\n${this.scrubber.scrub(truncate(handoff.content, HANDOFF_EXCERPT_MAX_CHARS)) || "(handoff missing or empty)"}\n\n` +
       `## Worktree Change Evidence\n${this.scrubber.scrub(worktree.diffStat || "(git status unavailable)")}\n\n` +
       `## Worktree Git Diff\n${this.scrubber.scrub(worktree.diffExcerpt || "(no worktree diff)")}\n\n` +
@@ -503,7 +512,7 @@ export class IndependentVerifier {
         .map((c) => `- ${c.name}: ${c.passed ? "PASS" : "FAIL"} — ${truncateTail(c.detail, CHECK_DETAIL_MAX_CHARS)}`)
         .join("\n")}\n\n` +
       (objectiveChecksPassed
-        ? "All objective checks passed. Assess whether the work actually satisfies the spec, then end with your VERDICT line."
+        ? "All objective checks passed. Assess whether the work actually satisfies the spec and all locked user decisions, then end with your VERDICT line."
         : "One or more objective checks already failed; the final verdict is therefore fixed to FAIL. Still list each issue as a \"- FINDING:\" bullet.");
 
     const turn = await this.runIsolatedTurn({
@@ -516,14 +525,28 @@ export class IndependentVerifier {
     });
 
     const parsed = parseVerifierVerdict(turn.finalText, objectiveChecksPassed);
+    const fidelityViolations = extractFidelityViolations(parsed.findings);
+    if (lockedDecisions.length > 0 || fidelityViolations.length > 0) {
+      checks.push({
+        name: "decision_fidelity_check",
+        passed: fidelityViolations.length === 0,
+        detail:
+          fidelityViolations.length === 0
+            ? `verified against ${lockedDecisions.length} locked decision(s)`
+            : `fidelity violation on ${[...new Set(fidelityViolations.map((v) => v.decisionId))].join(", ")}`,
+      });
+    }
+
     const failedCheckFindings = checks
       .filter((c) => !c.passed)
       .map((c) => `check_failed:${c.name}: ${truncateTail(c.detail, CHECK_DETAIL_MAX_CHARS)}`);
-    const verdict: VerificationVerdict = !objectiveChecksPassed
-      ? "fail"
-      : turn.ok
-        ? parsed.verdict
-        : "needs_human";
+    // Fail-closed: any decision fidelity violation forces verdict to FAIL even if model wrote VERDICT: PASS.
+    const verdict: VerificationVerdict =
+      !objectiveChecksPassed || fidelityViolations.length > 0
+        ? "fail"
+        : turn.ok
+          ? parsed.verdict
+          : "needs_human";
 
     return {
       id: newId("vr"),

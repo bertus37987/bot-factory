@@ -13,6 +13,7 @@ import {
   type CheckpointRecord,
   type DebateMessageRecord,
   type DebateRecord,
+  type DecisionConflictRecord,
   type HubConfig,
   type PermissionRequestRecord,
   type ProjectRecord,
@@ -44,6 +45,7 @@ import {
 } from "../git/worktrees";
 import type { LocalSuperHermesMemory } from "../memory/memoryEngine";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
+import { applyAdjustedDecisionToLedgerFile, loadLockedDecisionsFromRepo } from "../phase3/decisionFidelity";
 import { IndependentVerifier } from "../phase3/verifier";
 import { resolveSafeProjectFile } from "../rpc/server";
 import type { AcpSubprocessRuntime, PendingAcpPermissionRecord } from "../runtimes/acpSubprocessRuntime";
@@ -930,6 +932,10 @@ export class OrchestrationEngine {
         return this.handleCheckpointRollback(cmd);
       case "inbox.dismiss":
         return this.handleInboxDismiss(cmd);
+      case "decision.conflict.open":
+        return this.handleDecisionConflictOpen(cmd);
+      case "decision.conflict.resolve":
+        return this.handleDecisionConflictResolve(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -2510,6 +2516,28 @@ export class OrchestrationEngine {
           return { error: err instanceof Error ? err.message : String(err) };
         }
       }
+      case "bf_decision_conflict": {
+        const parsed = RpcCommandSchema.safeParse({
+          commandId: newId("cmd"),
+          type: "decision.conflict.open",
+          projectId: project.id,
+          decisionId: typeof args.decisionId === "string" ? args.decisionId.trim() : "",
+          decisionTitle: typeof args.decisionTitle === "string" ? args.decisionTitle.trim() : undefined,
+          agentId: agent.id,
+          taskId: typeof args.taskId === "string" ? args.taskId.trim() : undefined,
+          reason: typeof args.reason === "string" ? args.reason.trim() : "",
+          proposedAlternative: typeof args.proposedAlternative === "string" ? args.proposedAlternative.trim() : "",
+          tradeOffSummary: typeof args.tradeOffSummary === "string" ? args.tradeOffSummary.trim() : "",
+        });
+        if (!parsed.success || parsed.data.type !== "decision.conflict.open") {
+          return { error: "invalid_decision_conflict_args" };
+        }
+        try {
+          return this.handleDecisionConflictOpen(parsed.data);
+        } catch (err) {
+          return { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) };
+        }
+      }
       case "bf_subagent_spawn": {
         const name = typeof args.name === "string" ? args.name.trim() : "";
         const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
@@ -3737,10 +3765,194 @@ export class OrchestrationEngine {
     return JSON.parse(this.scrubber.scrub(JSON.stringify(rawSnapshot))) as typeof rawSnapshot;
   }
 
+  private handleDecisionConflictOpen(cmd: Extract<RpcCommand, { type: "decision.conflict.open" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+
+    const repoDecisions = loadLockedDecisionsFromRepo(project.repoPath);
+    const matched = repoDecisions.find((d) => d.id.toUpperCase() === cmd.decisionId.toUpperCase());
+    const decisionTitle = this.scrubber.scrub(cmd.decisionTitle?.trim() || matched?.title || cmd.decisionId);
+    const reason = this.scrubber.scrub(cmd.reason.trim());
+    const proposedAlternative = this.scrubber.scrub(cmd.proposedAlternative.trim());
+    const tradeOffSummary = this.scrubber.scrub(cmd.tradeOffSummary.trim());
+
+    const now = Date.now();
+    const conflict: DecisionConflictRecord = {
+      id: newId("conf"),
+      projectId: project.id,
+      decisionId: cmd.decisionId.toUpperCase(),
+      decisionTitle,
+      agentId: cmd.agentId ?? null,
+      taskId: cmd.taskId ?? null,
+      reason,
+      proposedAlternative,
+      tradeOffSummary,
+      status: "open",
+      resolution: null,
+      resolutionNote: null,
+      supersededByDecisionId: null,
+      resolvedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { conflict },
+      applyProjections: () => {
+        this.db.upsertDecisionConflict(conflict);
+        this.db.addInboxNotice(
+          "action",
+          `Decision Conflict on ${conflict.decisionId} (${conflict.decisionTitle}): ${reason.slice(0, 110)}`,
+          { projectId: project.id, agentId: conflict.agentId ?? undefined },
+        );
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [
+        { topic: `project:${project.id}:board`, eventType: "conflict.opened", payload: conflict },
+        {
+          topic: "chat:meta",
+          eventType: "chat.artifact_card",
+          payload: {
+            id: newId("card"),
+            projectId: project.id,
+            kind: "blocked",
+            title: `Conflict Card: ${conflict.decisionId} — ${conflict.decisionTitle}`,
+            subtitle: reason.slice(0, 160),
+            status: "open",
+            createdAt: now,
+          },
+        },
+        boardEvt,
+        statusEvt,
+      ],
+      effects: [],
+    }));
+  }
+
+  private handleDecisionConflictResolve(cmd: Extract<RpcCommand, { type: "decision.conflict.resolve" }>) {
+    const project = this.db.getProject(cmd.projectId);
+    if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
+    const existing = this.db.getDecisionConflict(cmd.conflictId);
+    if (!existing) throw new Error(`conflict_not_found:${cmd.conflictId}`);
+    if (existing.projectId !== project.id) throw new Error("conflict_project_mismatch");
+    if (existing.status === "resolved") throw new Error(`conflict_already_resolved:${cmd.conflictId}`);
+
+    const cleanNote = cmd.note ? this.scrubber.scrub(cmd.note.trim()) : null;
+    const cleanAdjusted = cmd.adjustedSummary ? this.scrubber.scrub(cmd.adjustedSummary.trim()) : null;
+    if (cmd.resolution === "adjust_decision" && !cleanAdjusted) {
+      throw new Error("adjusted_summary_required_for_adjust_decision");
+    }
+
+    let supersededByDecisionId: string | null = null;
+    if (cmd.resolution === "adjust_decision" && cleanAdjusted) {
+      const applied = applyAdjustedDecisionToLedgerFile({
+        repoPath: project.repoPath,
+        projectId: project.id,
+        projectName: project.name,
+        projectSlug: project.slug,
+        oldDecisionId: existing.decisionId,
+        fallbackTitle: existing.decisionTitle,
+        adjustedSummary: cleanAdjusted,
+        note: cleanNote,
+      });
+      supersededByDecisionId = applied.newDecisionId;
+    }
+
+    const now = Date.now();
+    const resolved: DecisionConflictRecord = {
+      ...existing,
+      status: "resolved",
+      resolution: cmd.resolution,
+      resolutionNote: cleanNote,
+      supersededByDecisionId,
+      resolvedAt: now,
+      updatedAt: now,
+    };
+
+    const meta = this.ensureMetaOrchestrator();
+    const discussMsg: TimelineItem | null =
+      cmd.resolution === "discuss" && meta.activeSessionId
+        ? {
+            id: newId("msg"),
+            agentId: meta.id,
+            sessionId: meta.activeSessionId,
+            seq: 0,
+            kind: "message",
+            role: "assistant",
+            senderAgentId: meta.id,
+            senderRole: "orchestrator",
+            title: `Discussing Conflict on ${existing.decisionId}`,
+            content: [
+              `Let's talk through the trade-off on **${existing.decisionId}** (${existing.decisionTitle}):`,
+              `- **Conflict:** ${existing.reason}`,
+              `- **Trade-off if kept exact:** ${existing.tradeOffSummary}`,
+              `- **Proposed alternative:** ${existing.proposedAlternative}`,
+              ...(cleanNote ? [`- **Your note:** ${cleanNote}`] : []),
+              "",
+              "Reply with how you want to proceed, and I will keep or supersede the locked decision.",
+            ].join("\n"),
+            createdAt: now,
+          }
+        : null;
+
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+    const boardEvt = {
+      topic: `project:${project.id}:board` as SubscriptionTopic,
+      eventType: "board.updated",
+      payload: null as unknown,
+    };
+
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { conflict: resolved, supersededByDecisionId },
+      applyProjections: () => {
+        this.db.upsertDecisionConflict(resolved);
+        if (discussMsg) {
+          this.db.appendMessage(discussMsg);
+        }
+        const summaryLabel =
+          cmd.resolution === "keep_exact"
+            ? `Kept exact ${existing.decisionId}`
+            : cmd.resolution === "adjust_decision"
+              ? `Adjusted ${existing.decisionId} -> ${supersededByDecisionId}`
+              : `Opened discussion for ${existing.decisionId}`;
+        this.db.addInboxNotice("info", `Conflict resolved: ${summaryLabel}`, {
+          projectId: project.id,
+          agentId: existing.agentId ?? undefined,
+        });
+        boardEvt.payload = this.getProjectBoardSnapshot(project.id);
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [
+        { topic: `project:${project.id}:board`, eventType: "conflict.resolved", payload: resolved },
+        ...(discussMsg ? [{ topic: "chat:meta" as SubscriptionTopic, eventType: "chat.message", payload: discussMsg }] : []),
+        boardEvt,
+        statusEvt,
+      ],
+      effects: [],
+    }));
+  }
+
   public getQuietStatusProjection(): QuietStatusProjection {
     const counts = this.db.getQuietStatusCounts();
     const rawPending = this.acpRuntime.listPendingPermissions?.() ?? [];
     const pendingPermissions = rawPending.map((p) => this.toPermissionRequestRecord(p));
+    const openConflicts = this.db.listDecisionConflicts({ status: "open", limit: 30 });
     const activeGoals = this.autonomyLoop.listGoals().filter((g) => g.status === "active");
     return {
       ...counts,
@@ -3748,6 +3960,8 @@ export class OrchestrationEngine {
       unknownAdmissions: this.db.listUnknownAdmissions(),
       pendingPermissionsCount: pendingPermissions.length,
       pendingPermissions,
+      openConflictsCount: openConflicts.length,
+      openConflicts,
       ...(activeGoals.length > 0 ? { activeGoals } : {}),
     };
   }
@@ -3779,12 +3993,14 @@ export class OrchestrationEngine {
     agents: AgentRecord[];
     tasks: TaskRecord[];
     goals: TeamGoalRecord[];
+    conflicts: DecisionConflictRecord[];
   } {
     return {
       project: this.db.getProject(projectId),
       agents: this.db.listAgents(projectId),
       tasks: this.db.listTasks(projectId),
       goals: this.autonomyLoop.listGoals(projectId),
+      conflicts: this.db.listDecisionConflicts({ projectId }),
     };
   }
 

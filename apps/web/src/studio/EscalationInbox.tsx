@@ -11,11 +11,13 @@ import {
 import { useEffect, useRef, useState, type JSX } from "react";
 import type {
   AgentRecord,
+  ConflictResolutionChoice,
   PermissionDecision,
   PermissionRequestRecord,
   ProjectRecord,
   QuietStatusProjection,
 } from "@bot-factory/shared";
+import { ConflictCard } from "../components/ConflictCard";
 
 export interface EscalationInboxProps {
   open: boolean;
@@ -25,6 +27,13 @@ export interface EscalationInboxProps {
   agents: AgentRecord[];
   projects: ProjectRecord[];
   onPermissionRespond: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onResolveConflict?: (params: {
+    projectId: string;
+    conflictId: string;
+    resolution: ConflictResolutionChoice;
+    note?: string;
+    adjustedSummary?: string;
+  }) => Promise<void>;
   onResolveUnknown: (admissionId: string, expectedGeneration: number) => Promise<void>;
   onDismissNotice: (noticeId: string) => Promise<void>;
   onJumpToProjectMerge: (projectId: string) => void;
@@ -38,6 +47,7 @@ export function EscalationInbox({
   agents,
   projects,
   onPermissionRespond,
+  onResolveConflict,
   onResolveUnknown,
   onDismissNotice,
   onJumpToProjectMerge,
@@ -80,9 +90,13 @@ export function EscalationInbox({
   if (!open) return null;
 
   const unknownAdmissions = quietStatus.unknownAdmissions ?? [];
+  const openConflicts = quietStatus.openConflicts ?? [];
   const notices = quietStatus.inboxNotices ?? [];
   const hasAny =
-    pendingPermissions.length > 0 || unknownAdmissions.length > 0 || notices.length > 0;
+    pendingPermissions.length > 0 ||
+    openConflicts.length > 0 ||
+    unknownAdmissions.length > 0 ||
+    notices.length > 0;
 
   const runAction = async (id: string, fn: () => Promise<void>) => {
     if (busyId) return;
@@ -108,8 +122,8 @@ export function EscalationInbox({
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Bell size={14} strokeWidth={1.7} />
           <span style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>Escalation Inbox</span>
-          {pendingPermissions.length > 0 && (
-            <span className="pill accent">{pendingPermissions.length} action</span>
+          {pendingPermissions.length + openConflicts.length > 0 && (
+            <span className="pill accent">{pendingPermissions.length + openConflicts.length} action</span>
           )}
         </div>
         <button
@@ -135,6 +149,26 @@ export function EscalationInbox({
         {!hasAny && (
           <div style={{ padding: "20px 8px", textAlign: "center", color: "var(--ink-muted)", fontSize: "var(--text-xs)" }}>
             All clear — no pending ACP permission prompts, crash recoveries, or notices.
+          </div>
+        )}
+
+        {onResolveConflict && openConflicts.length > 0 && (
+          <div className="escalation-section" data-testid="inbox-conflicts-section">
+            <div className="section-eyebrow">
+              <span>Decision Conflict Cards</span>
+              <span className="mono-tag">{openConflicts.length}</span>
+            </div>
+            {openConflicts.map((conflict) => {
+              const proj = projects.find((p) => p.id === conflict.projectId);
+              return (
+                <ConflictCard
+                  key={conflict.id}
+                  conflict={conflict}
+                  projectName={proj?.name}
+                  onResolve={onResolveConflict}
+                />
+              );
+            })}
           </div>
         )}
 
