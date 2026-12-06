@@ -409,7 +409,10 @@ export function ChatTab({
                     <span className="chat-turn-time">Streaming…</span>
                   </div>
                   {streamingThought && (
-                    <div className="chat-thought-pill">{streamingThought}</div>
+                    <details className="chat-thought-disclosure">
+                      <summary>Reasoning…</summary>
+                      <div className="chat-thought-pill">{streamingThought}</div>
+                    </details>
                   )}
                   {streamingText && (
                     <div className="chat-prose-assistant role-orchestrator">

@@ -22,7 +22,7 @@ export function WebViewer({ url }: WebViewerProps): JSX.Element {
           gap: 10,
           padding: 32,
           textAlign: "center",
-          background: "#FAFAFA",
+          background: "var(--bg-surface-subtle)",
         }}
       >
         <ShieldAlert size={22} strokeWidth={1.4} color="var(--status-warning-ink)" />

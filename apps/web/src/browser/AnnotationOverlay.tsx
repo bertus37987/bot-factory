@@ -94,8 +94,8 @@ export function AnnotationOverlay({
           bottom: 12,
           width: 316,
           maxWidth: "calc(100% - 24px)",
-          background: "#FFFFFF",
-          border: "1px solid var(--border-hairline)",
+          background: "var(--bg-elevated)",
+          border: "1px solid var(--border-strong)",
           borderRadius: "var(--radius-lg)",
           boxShadow: "var(--shadow-modal)",
           zIndex: 40,
@@ -169,11 +169,11 @@ export function AnnotationOverlay({
             fontFamily: "var(--font-sans)",
             fontSize: "var(--text-sm)",
             lineHeight: "var(--leading-normal)",
-            border: "1px solid var(--border-hairline)",
+            border: "1px solid var(--border-control)",
             borderRadius: "var(--radius-sm)",
             padding: "6px 8px",
             color: "var(--ink-primary)",
-            background: "#FFFFFF",
+            background: "var(--bg-surface-subtle)",
           }}
         />
 
@@ -242,8 +242,8 @@ export function AnnotationOverlay({
           maxWidth: "calc(100% - 24px)",
           maxHeight: "calc(100% - 92px)",
           overflowY: "auto",
-          background: "#FFFFFF",
-          border: "1px solid var(--border-hairline)",
+          background: "var(--bg-elevated)",
+          border: "1px solid var(--border-strong)",
           borderRadius: "var(--radius-lg)",
           boxShadow: "var(--shadow-modal)",
           zIndex: 40,
@@ -298,7 +298,7 @@ export function AnnotationOverlay({
               display: "flex",
               flexDirection: "column",
               gap: 6,
-              background: "#FAFAFA",
+              background: "var(--bg-surface-subtle)",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
@@ -334,7 +334,7 @@ export function AnnotationOverlay({
                   borderRadius: "var(--radius-sm)",
                   border: "1px solid var(--border-hairline)",
                   display: "block",
-                  background: "#F5F5F5",
+                  background: "var(--bg-surface)",
                 }}
               />
             )}

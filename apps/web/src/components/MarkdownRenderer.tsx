@@ -15,9 +15,11 @@ type MdBlock =
   | { kind: "hr" }
   | { kind: "paragraph"; lines: string[] };
 
-function isSafeLink(rawUrl: string): boolean {
+export function isSafeLink(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
+  // Reject protocol-relative URLs (//evil.com, /\evil.com) that resolve cross-origin.
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return false;
   if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
   try {
     const parsed = new URL(trimmed);
