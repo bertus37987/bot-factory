@@ -1,5 +1,8 @@
 import type {
+  BotSelfReviewRecord,
   HubConfig,
+  MergeAuthorityMode,
+  ProjectMergePolicy,
   ProjectRecord,
   ProviderConfig,
   RouteTarget,
@@ -104,6 +107,11 @@ export function SettingsView({
   const [maxAnnotationRetries, setMaxAnnotationRetries] = useState(2);
   const [crossFamilyVerification, setCrossFamilyVerification] = useState(true);
 
+  // Merge authority & persona self-review loop
+  const [mergeMode, setMergeMode] = useState<MergeAuthorityMode>("review_team");
+  const [autoMergeOnPass, setAutoMergeOnPass] = useState(false);
+  const [selfReviews, setSelfReviews] = useState<BotSelfReviewRecord[]>([]);
+
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
@@ -148,6 +156,35 @@ export function SettingsView({
   useEffect(() => {
     setDraftOverrides({});
   }, [targetProject?.id]);
+
+  useEffect(() => {
+    if (!open || tab !== "guardrails" || !targetProject?.id) return;
+    let cancelled = false;
+    const loadGovernance = async () => {
+      const [polRes, revRes] = await Promise.all([
+        fetch(`/api/projects/${encodeURIComponent(targetProject.id)}/merge-authority`).catch(() => null),
+        fetch(`/api/projects/${encodeURIComponent(targetProject.id)}/self-reviews`).catch(() => null),
+      ]);
+      if (cancelled) return;
+      if (polRes?.ok) {
+        const data = (await polRes.json()) as { policy?: ProjectMergePolicy };
+        if (data.policy) {
+          setMergeMode(data.policy.mode);
+          setAutoMergeOnPass(data.policy.autoMergeOnPass);
+        }
+      }
+      if (revRes?.ok) {
+        const data = (await revRes.json()) as { reviews?: BotSelfReviewRecord[] };
+        if (Array.isArray(data.reviews)) {
+          setSelfReviews(data.reviews);
+        }
+      }
+    };
+    void loadGovernance();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, targetProject?.id]);
 
   const providerList = useMemo<Array<{ name: string; cfg: ProviderConfig | null; models: string[]; runtime: string }>>(
     () => {
@@ -1177,6 +1214,145 @@ export function SettingsView({
                     Save Guardrails
                   </button>
                 </div>
+
+                {targetProject && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      paddingTop: 12,
+                      borderTop: "var(--hairline)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)" }}>
+                      Autonomous PR Merge Authority ({targetProject.name})
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}>
+                          Review &amp; Merge Authority Mode
+                        </span>
+                        <select
+                          className="field-input"
+                          value={mergeMode}
+                          disabled={busy}
+                          onChange={(e) => setMergeMode(e.target.value as MergeAuthorityMode)}
+                        >
+                          <option value="review_team">Review Team (clean checks + 0 findings)</option>
+                          <option value="single_bot">Single Cross-Family Verifier Bot</option>
+                          <option value="pm">Project Manager (PM Oversight)</option>
+                          <option value="manual">Manual Operator Approval Only</option>
+                        </select>
+                      </label>
+
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          padding: "8px 10px",
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--bg-surface)",
+                          border: "var(--hairline)",
+                          alignSelf: "end",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={mergeMode !== "manual" && autoMergeOnPass}
+                          disabled={busy || mergeMode === "manual"}
+                          onChange={(e) => setAutoMergeOnPass(e.target.checked)}
+                          style={{ accentColor: "var(--accent-orange)" }}
+                        />
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                          Auto-merge verified worktrees on PASS
+                        </span>
+                      </label>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void runSafe(async () => {
+                            await onSendCommand({
+                              type: "project.set_merge_authority",
+                              projectId: targetProject.id,
+                              mode: mergeMode,
+                              autoMergeOnPass: mergeMode === "manual" ? false : autoMergeOnPass,
+                              requireCleanChecks: true,
+                              updatedBy: "operator",
+                            });
+                          }, `Saved merge authority (${mergeMode}).`)
+                        }
+                      >
+                        Save Merge Authority
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--ink-primary)", marginTop: 4 }}>
+                      Persona Self-Review Reflections ({selfReviews.filter((r) => r.status === "active").length} active)
+                    </div>
+                    {selfReviews.length === 0 ? (
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-muted)" }}>
+                        No persona self-review lessons recorded yet for this project.
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 180, overflowY: "auto" }}>
+                        {selfReviews.slice(0, 12).map((rev) => (
+                          <div
+                            key={rev.id}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              padding: "6px 8px",
+                              borderRadius: "var(--radius-sm)",
+                              border: "var(--hairline)",
+                              background: "var(--bg-surface)",
+                            }}
+                          >
+                            <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-primary)" }}>
+                              <span className="mono-tag" style={{ marginRight: 6 }}>
+                                {rev.personaRole} · {rev.severity} · {rev.status}
+                              </span>
+                              <span>{rev.lesson}</span>
+                            </div>
+                            {rev.status === "active" && (
+                              <button
+                                type="button"
+                                className="btn xs ghost"
+                                disabled={busy}
+                                onClick={() =>
+                                  void runSafe(async () => {
+                                    await onSendCommand({
+                                      type: "bot.self_review.prune",
+                                      reviewId: rev.id,
+                                      prunedBy: "operator",
+                                      reason: "Pruned from Studio Settings",
+                                    });
+                                    setSelfReviews((prev) =>
+                                      prev.map((item) =>
+                                        item.id === rev.id ? { ...item, status: "pruned", prunedBy: "operator" } : item,
+                                      ),
+                                    );
+                                  }, "Self-review reflection pruned.")
+                                }
+                              >
+                                Prune
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
