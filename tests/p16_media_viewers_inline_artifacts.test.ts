@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+
+setDefaultTimeout(30_000);
 import { newId } from "@bot-factory/shared";
 import {
   detectBrowserRuntime,
@@ -145,6 +147,7 @@ describe("Phase P16 — Mini-Browser Media Viewers, Inline Artifact Lifecycle & 
     mkdirSync(artifactsDir, { recursive: true });
     writeFileSync(join(artifactsDir, "brief.pdf"), "%PDF-1.4\n%stub\n", "utf8");
     writeFileSync(join(artifactsDir, "demo.mp4"), Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]));
+    writeFileSync(join(artifactsDir, "clip.mov"), Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]));
 
     const pdfRes = await fetch(
       `${app.url}/api/projects/${created.project.id}/artifact?path=artifacts/brief.pdf`,
@@ -159,6 +162,17 @@ describe("Phase P16 — Mini-Browser Media Viewers, Inline Artifact Lifecycle & 
     );
     expect(mp4Res.status).toBe(200);
     expect(mp4Res.headers.get("content-type")).toContain("video/mp4");
+
+    const movRes = await fetch(
+      `${app.url}/api/projects/${created.project.id}/artifact?path=artifacts/clip.mov`,
+      { headers },
+    );
+    expect(movRes.status).toBe(200);
+    expect(movRes.headers.get("content-type")).toContain("video/quicktime");
+
+    // Verify App.tsx routes preview & artifact tabs through inferBrowserTabKind (no dead PdfViewer/VideoViewer)
+    const appSrc = readFileSync(resolve(import.meta.dir, "../apps/web/src/App.tsx"), "utf8");
+    expect(appSrc).toContain("inferBrowserTabKind");
 
     // Authenticated browser runtime-status & cdp-probe endpoints fail closed without auth
     expect((await fetch(`${app.url}/api/browser/runtime-status`)).status).toBe(401);

@@ -139,6 +139,7 @@ export function detectBrowserRuntime(opts?: {
           if (!python) return false;
           try {
             const res = Bun.spawnSync([python, "-c", "import playwright"], {
+              env: buildMinimalBrowserEnv(),
               stdin: "ignore",
               stdout: "ignore",
               stderr: "ignore",
@@ -182,7 +183,7 @@ export async function runAutonomousBrowserProbe(opts: {
     const passed = out.ok && consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0;
     return {
       ok: passed,
-      url: safeUrl,
+      url: opts.scrubber.scrub(safeUrl),
       title: opts.scrubber.scrub(out.title).slice(0, 200),
       durationMs: Math.max(1, Date.now() - start),
       consoleErrors,
@@ -280,7 +281,7 @@ export async function runAutonomousBrowserProbe(opts: {
     const passed = Boolean(parsed.ok) && consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0;
     return {
       ok: passed,
-      url: safeUrl,
+      url: opts.scrubber.scrub(safeUrl),
       title: opts.scrubber.scrub(String(parsed.title ?? "")).slice(0, 200),
       durationMs: Math.max(1, Date.now() - start),
       consoleErrors,

@@ -145,14 +145,41 @@ export function ChatTab({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length, cards.length, streamingText, streamingThought, busy]);
 
+  // Group artifact cards sharing the same (projectId, artifactPath) into multi-version histories
+  // so Prev/Next version comparison steppers render automatically for revised artifacts.
+  const artifactVersionsByKey = useMemo(() => {
+    const map = new Map<string, ArtifactCardEvent[]>();
+    for (const c of cards) {
+      if (!c.artifactPath || (c.kind && c.kind !== "artifact")) continue;
+      const key = `${c.projectId}::${c.artifactPath}`;
+      const list = map.get(key) ?? [];
+      list.push(c);
+      map.set(key, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.createdAt - b.createdAt);
+    }
+    return map;
+  }, [cards]);
+
   const timeline = useMemo<StreamEntry[]>(() => {
+    const dedupedCards: ArtifactCardEvent[] = [];
+    for (const c of cards) {
+      if (c.artifactPath && (!c.kind || c.kind === "artifact")) {
+        const key = `${c.projectId}::${c.artifactPath}`;
+        const versions = artifactVersionsByKey.get(key);
+        const latest = versions?.[versions.length - 1];
+        if (latest && latest.id !== c.id) continue;
+      }
+      dedupedCards.push(c);
+    }
     const combined: StreamEntry[] = [
       ...messages.map((msg) => ({ kind: "message" as const, ts: msg.createdAt, msg })),
-      ...cards.map((card) => ({ kind: "card" as const, ts: card.createdAt, card })),
+      ...dedupedCards.map((card) => ({ kind: "card" as const, ts: card.createdAt, card })),
     ];
     combined.sort((a, b) => a.ts - b.ts);
     return combined;
-  }, [messages, cards]);
+  }, [messages, cards, artifactVersionsByKey]);
 
   const handleSend = async (text: string) => {
     if (busy) return;
@@ -394,19 +421,19 @@ export function ChatTab({
             }
 
             if (c.artifactPath) {
+              const versionKey = `${c.projectId}::${c.artifactPath}`;
+              const grouped = artifactVersionsByKey.get(versionKey) ?? [c];
               return (
                 <InlineArtifactCard
                   key={c.id}
                   projectId={c.projectId}
-                  versions={[
-                    {
-                      id: c.id,
-                      title: c.title,
-                      subtitle: c.subtitle,
-                      artifactPath: c.artifactPath,
-                      createdAt: c.createdAt,
-                    },
-                  ]}
+                  versions={grouped.map((v) => ({
+                    id: v.id,
+                    title: v.title,
+                    subtitle: v.subtitle,
+                    artifactPath: v.artifactPath ?? c.artifactPath ?? "",
+                    createdAt: v.createdAt,
+                  }))}
                   lifecycleState={inlineViewportStates[c.id] ?? "frozen_snapshot"}
                   onVisibilityChange={(visible) =>
                     setInlineVisibleById((prev) => (prev[c.id] === visible ? prev : { ...prev, [c.id]: visible }))

@@ -29,6 +29,8 @@ export function InlineArtifactCard({
   onDockToBrowser,
 }: InlineArtifactCardProps): JSX.Element | null {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const visibilityCbRef = useRef(onVisibilityChange);
+  visibilityCbRef.current = onVisibilityChange;
   const [versionIdx, setVersionIdx] = useState(() => Math.max(0, versions.length - 1));
 
   useEffect(() => {
@@ -37,17 +39,17 @@ export function InlineArtifactCard({
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || !onVisibilityChange || typeof IntersectionObserver === "undefined") return;
+    if (!el || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
-        if (entry) onVisibilityChange(entry.isIntersecting);
+        if (entry) visibilityCbRef.current?.(entry.isIntersecting);
       },
       { threshold: 0.15 },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [onVisibilityChange]);
+  }, []);
 
   const step = stepArtifactVersion(versions, versionIdx, 0);
   const active = step.current;

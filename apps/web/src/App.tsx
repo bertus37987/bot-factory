@@ -26,7 +26,7 @@ import type { AgentRecord, ArtifactEntry, RepoFileEntry } from "@bot-factory/sha
 import { BotsTab, type BotsSubView } from "./bots/BotsTab";
 import { BrowserWorkspaceShell } from "./browser/BrowserWorkspaceShell";
 import { InAppBrowser, type BrowserTab, type BrowserTabKind } from "./browser/InAppBrowser";
-import type { BrowserDockMode, ComposerAttachment } from "./browser/types";
+import { inferBrowserTabKind, type BrowserDockMode, type ComposerAttachment } from "./browser/types";
 import { ChatTab } from "./chat/ChatTab";
 import { useBotFactory } from "./client/useBotFactory";
 import { BotAvatar, GroupAvatarCluster, JobTitlePill, resolveBotRole } from "./components/BotAvatars";
@@ -115,7 +115,13 @@ type PaletteEntry =
   | { kind: "artifact"; id: string; title: string; subtitle: string; projectId: string; artifact: ArtifactEntry }
   | { kind: "file"; id: string; title: string; subtitle: string; projectId: string; file: RepoFileEntry };
 
-function artifactKindToTabKind(kind: ArtifactEntry["kind"]): BrowserTabKind {
+function artifactKindToTabKind(kind: ArtifactEntry["kind"], relativePath?: string): BrowserTabKind {
+  if (relativePath) {
+    const inferred = inferBrowserTabKind(relativePath);
+    if (inferred === "pdf" || inferred === "video" || inferred === "image" || inferred === "model_3d") {
+      return inferred;
+    }
+  }
   if (kind === "image") return "image";
   if (kind === "model_3d") return "model_3d";
   return "doc";
@@ -414,7 +420,7 @@ export function App() {
   const openBrowserItem = useCallback(
     (
       projectId: string,
-      kind: "doc" | "image" | "model_3d" | "code" | "diff",
+      kind: BrowserTabKind,
       target: string,
       label?: string,
     ) => {
@@ -435,7 +441,7 @@ export function App() {
     (artifact: ArtifactEntry) => {
       openBrowserTab({
         projectId: artifact.projectId,
-        kind: artifactKindToTabKind(artifact.kind),
+        kind: artifactKindToTabKind(artifact.kind, artifact.relativePath),
         target: artifact.relativePath,
         label: artifact.name,
       });
@@ -1599,12 +1605,8 @@ export function App() {
                 onOpenProjectPreview={(projectId, artifactPath) => {
                   setSelectedProjectId(projectId);
                   const path = artifactPath ?? "plans/roadmap.md";
-                  const kind: BrowserTabKind =
-                    path.endsWith(".glb") || path.endsWith(".gltf")
-                      ? "model_3d"
-                      : /\.(png|jpg|jpeg|svg|webp)$/i.test(path)
-                        ? "image"
-                        : "doc";
+                  const inferred = inferBrowserTabKind(path);
+                  const kind: BrowserTabKind = inferred === "code" ? "doc" : inferred;
                   openBrowserTab({
                     projectId,
                     kind,
