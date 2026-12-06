@@ -122,6 +122,8 @@ export const HubConfigSchema = z.object({
     acpWorktreeBoundaryEnforced: z.boolean().default(true),
     redactSecretsInLogsAndMemory: z.boolean().default(true),
     selfModRequiresStagingAndVerifier: z.boolean().default(true),
+    requireApprovalForModelSwap: z.boolean().default(true),
+    requireApprovalForBotFire: z.boolean().default(true),
   }),
 });
 export type HubConfig = z.infer<typeof HubConfigSchema>;
@@ -579,6 +581,31 @@ export const DecisionConflictRecordSchema = z.object({
 });
 export type DecisionConflictRecord = z.infer<typeof DecisionConflictRecordSchema>;
 
+export const CostApprovalKindSchema = z.enum(["model_swap", "bot_fire"]);
+export type CostApprovalKind = z.infer<typeof CostApprovalKindSchema>;
+
+export const CostApprovalStatusSchema = z.enum(["pending", "approved", "denied"]);
+export type CostApprovalStatus = z.infer<typeof CostApprovalStatusSchema>;
+
+export const CostApprovalRecordSchema = z.object({
+  id: z.string().min(1),
+  kind: CostApprovalKindSchema,
+  projectId: z.string().nullable().default(null),
+  agentId: z.string().min(1),
+  agentName: z.string().min(1),
+  requestedByAgentId: z.string().min(1),
+  reason: z.string().max(1000).default(""),
+  currentProvider: z.string(),
+  currentModel: z.string(),
+  targetProvider: z.string().nullable().default(null),
+  targetModel: z.string().nullable().default(null),
+  status: CostApprovalStatusSchema.default("pending"),
+  resolutionNote: z.string().max(1000).nullable().default(null),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type CostApprovalRecord = z.infer<typeof CostApprovalRecordSchema>;
+
 export interface QuietStatusProjection {
   activeProjects: number;
   runningBots: number;
@@ -597,6 +624,8 @@ export interface QuietStatusProjection {
   pendingPermissions?: PermissionRequestRecord[];
   openConflictsCount?: number;
   openConflicts?: DecisionConflictRecord[];
+  pendingApprovalsCount?: number;
+  pendingApprovals?: CostApprovalRecord[];
   activeGoals?: TeamGoalRecord[];
   inboxNotices: Array<{
     id: string;
@@ -665,6 +694,9 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     commandId: z.string(),
     type: z.literal("bot.stop"),
     agentId: z.string(),
+    initiatedBy: z.enum(["user", "agent"]).optional(),
+    requestedByAgentId: z.string().optional(),
+    reason: z.string().max(1000).optional(),
   }),
   z.object({
     commandId: z.string(),
@@ -677,6 +709,9 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     agentId: z.string().min(1),
     provider: z.string().min(1),
     model: z.string().min(1),
+    initiatedBy: z.enum(["user", "agent"]).optional(),
+    requestedByAgentId: z.string().optional(),
+    reason: z.string().max(1000).optional(),
   }),
   z.object({
     commandId: z.string(),
@@ -904,6 +939,13 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     resolution: ConflictResolutionChoiceSchema,
     note: z.string().max(2000).optional(),
     adjustedSummary: z.string().max(4000).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("approval.respond"),
+    approvalId: z.string().min(1),
+    decision: z.enum(["approve", "deny"]),
+    note: z.string().max(1000).optional(),
   }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;

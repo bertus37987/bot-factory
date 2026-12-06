@@ -4260,3 +4260,74 @@ button:focus-visible > .celestial-avatar-wrap[data-status="idle"] .celestial-eye
   padding-top: 6px;
   border-top: var(--hairline);
 }
+
+/* ==========================================================================
+   Phase P6 — Cost-Safety Approval Cards (Main Chat + Escalation Inbox)
+   ========================================================================== */
+
+.chat-approval-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  max-width: 740px;
+  width: 100%;
+  margin: 0 auto;
+  max-height: 40vh;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.cost-approval-card {
+  border: 1px solid var(--accent-orange-border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cost-approval-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cost-approval-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cost-approval-title {
+  color: var(--ink-primary);
+  font-size: 13px;
+}
+
+.cost-approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cost-approval-row {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.cost-approval-row strong {
+  color: var(--ink-primary);
+}
+
+.cost-approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

@@ -613,9 +613,10 @@ export function App() {
   const inboxAlertCount = useMemo(() => {
     const permCount = bf.pendingPermissions.length;
     const conflictCount = bf.quietStatus.openConflicts?.length ?? 0;
+    const approvalCount = bf.quietStatus.pendingApprovals?.length ?? 0;
     const unknownCount = bf.quietStatus.unknownAdmissions?.length ?? 0;
     const actionNotices = bf.quietStatus.inboxNotices.filter((n) => n.level === "action").length;
-    return permCount + conflictCount + unknownCount + actionNotices;
+    return permCount + conflictCount + approvalCount + unknownCount + actionNotices;
   }, [bf.pendingPermissions.length, bf.quietStatus]);
 
   // Unified Ctrl+K Palette entries (Bots + Subagents + Projects + Artifacts + Repo Files)
@@ -1593,6 +1594,15 @@ export function App() {
                   });
                   pushToast(`Conflict resolved (${params.resolution})`, "success");
                 }}
+                onRespondApproval={async (approvalId, decision, note) => {
+                  await bf.sendCommand({
+                    type: "approval.respond",
+                    approvalId,
+                    decision,
+                    ...(note ? { note } : {}),
+                  });
+                  pushToast(decision === "approve" ? "Action approved & executed" : "Action denied", "success");
+                }}
               />
             </div>
 
@@ -1746,6 +1756,15 @@ export function App() {
             ...(params.adjustedSummary ? { adjustedSummary: params.adjustedSummary } : {}),
           });
           pushToast(`Conflict resolved (${params.resolution})`, "success");
+        }}
+        onRespondApproval={async (approvalId, decision, note) => {
+          await bf.sendCommand({
+            type: "approval.respond",
+            approvalId,
+            decision,
+            ...(note ? { note } : {}),
+          });
+          pushToast(decision === "approve" ? "Action approved & executed" : "Action denied", "success");
         }}
         onResolveUnknown={async (admissionId, expectedGeneration) => {
           await bf.sendCommand({ type: "session.resolve_unknown", admissionId, expectedGeneration });

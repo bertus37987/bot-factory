@@ -12,6 +12,7 @@ import {
   type ArtifactEntry,
   type AutonomyLevel,
   type CheckpointRecord,
+  type CostApprovalRecord,
   type DebateMessageRecord,
   type DebateRecord,
   type DecisionConflictRecord,
@@ -910,7 +911,11 @@ export class OrchestrationEngine {
       case "bot.pause":
         return this.handleBotControl(cmd.commandId, cmd.agentId, "pause");
       case "bot.stop":
-        return this.handleBotControl(cmd.commandId, cmd.agentId, "hard_stop");
+        return this.handleBotControl(cmd.commandId, cmd.agentId, "hard_stop", {
+          initiatedBy: cmd.initiatedBy,
+          requestedByAgentId: cmd.requestedByAgentId,
+          reason: cmd.reason,
+        });
       case "bot.resume":
         return this.handleBotResume(cmd);
       case "bot.update_model":
@@ -973,6 +978,8 @@ export class OrchestrationEngine {
         return this.handleDecisionConflictOpen(cmd);
       case "decision.conflict.resolve":
         return this.handleDecisionConflictResolve(cmd);
+      case "approval.respond":
+        return this.handleApprovalRespond(cmd);
       default: {
         const _exhaustive: never = cmd;
         throw new Error(`unsupported_command:${String((_exhaustive as { type?: unknown })?.type ?? "unknown")}`);
@@ -1294,9 +1301,76 @@ export class OrchestrationEngine {
     }
   }
 
-  private handleBotControl(commandId: string, agentId: string, mode: "pause" | "hard_stop") {
+  private handleBotControl(
+    commandId: string,
+    agentId: string,
+    mode: "pause" | "hard_stop",
+    meta?: { initiatedBy?: "user" | "agent"; requestedByAgentId?: string; reason?: string },
+  ) {
     const agent = this.db.getAgent(agentId);
     if (!agent) throw new Error(`Agent not found: ${agentId}`);
+
+    // Cost-safety gate (Spec §7): firing/stopping a bot initiated by an agent defaults to explicit user approval.
+    if (
+      mode === "hard_stop" &&
+      meta?.initiatedBy === "agent" &&
+      this.runtimeCfg.config.guardrails.requireApprovalForBotFire
+    ) {
+      const now = Date.now();
+      const cleanReason = this.scrubber.scrub((meta.reason ?? "Agent requested firing/stopping this bot.").trim());
+      const approval: CostApprovalRecord = {
+        id: newId("appr"),
+        kind: "bot_fire",
+        projectId: agent.projectId,
+        agentId: agent.id,
+        agentName: agent.name,
+        requestedByAgentId: meta.requestedByAgentId ?? this.metaAgentId,
+        reason: cleanReason,
+        currentProvider: agent.provider,
+        currentModel: agent.model,
+        targetProvider: null,
+        targetModel: null,
+        status: "pending",
+        resolutionNote: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+      return this.core.commitCommand(commandId, "bot.stop", () => ({
+        result: { approvalRequired: true, status: "pending_approval", approval },
+        applyProjections: () => {
+          this.db.upsertCostApproval(approval);
+          this.db.addInboxNotice(
+            "info",
+            `Approval required to fire/stop bot '${agent.name}' (${cleanReason.slice(0, 100)})`,
+            { projectId: agent.projectId ?? undefined, agentId: agent.id },
+          );
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [
+          {
+            topic: "chat:meta",
+            eventType: "chat.artifact_card",
+            payload: {
+              id: newId("card"),
+              projectId: agent.projectId ?? "global",
+              kind: "blocked",
+              title: `Approval Required: Fire Bot ${agent.name}`,
+              subtitle: cleanReason.slice(0, 160),
+              status: "pending",
+              createdAt: now,
+            },
+          },
+          statusEvt,
+        ],
+        effects: [],
+      }));
+    }
+
     const nextStatus = mode === "pause" ? "paused" : "stopped";
 
     return this.core.commitCommand(commandId, mode === "pause" ? "bot.pause" : "bot.stop", () => ({
@@ -3223,6 +3297,70 @@ export class OrchestrationEngine {
     if (!agent) throw new Error(`Agent not found: ${cmd.agentId}`);
 
     const route = this.router.resolveTarget({ provider: cmd.provider, model: cmd.model });
+
+    // Cost-safety gate (Spec §7): model swaps initiated by an agent default to explicit user approval.
+    if (
+      cmd.initiatedBy === "agent" &&
+      this.runtimeCfg.config.guardrails.requireApprovalForModelSwap &&
+      (agent.provider !== route.provider || agent.model !== route.model)
+    ) {
+      const now = Date.now();
+      const cleanReason = this.scrubber.scrub(
+        (cmd.reason ?? `Switch ${agent.name} from ${agent.provider}/${agent.model} to ${route.provider}/${route.model}.`).trim(),
+      );
+      const approval: CostApprovalRecord = {
+        id: newId("appr"),
+        kind: "model_swap",
+        projectId: agent.projectId,
+        agentId: agent.id,
+        agentName: agent.name,
+        requestedByAgentId: cmd.requestedByAgentId ?? this.metaAgentId,
+        reason: cleanReason,
+        currentProvider: agent.provider,
+        currentModel: agent.model,
+        targetProvider: route.provider,
+        targetModel: route.model,
+        status: "pending",
+        resolutionNote: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+      return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: { approvalRequired: true, status: "pending_approval", approval },
+        applyProjections: () => {
+          this.db.upsertCostApproval(approval);
+          this.db.addInboxNotice(
+            "info",
+            `Approval required to swap ${agent.name} model: ${agent.provider}/${agent.model} -> ${route.provider}/${route.model}`,
+            { projectId: agent.projectId ?? undefined, agentId: agent.id },
+          );
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [
+          {
+            topic: "chat:meta",
+            eventType: "chat.artifact_card",
+            payload: {
+              id: newId("card"),
+              projectId: agent.projectId ?? "global",
+              kind: "blocked",
+              title: `Approval Required: Swap Model on ${agent.name}`,
+              subtitle: `${agent.provider}/${agent.model} -> ${route.provider}/${route.model}`,
+              status: "pending",
+              createdAt: now,
+            },
+          },
+          statusEvt,
+        ],
+        effects: [],
+      }));
+    }
+
     let handleToClose: RuntimeSessionHandle | undefined;
 
     const resObj: { agent: AgentRecord | null } = { agent: null };
@@ -4020,11 +4158,156 @@ export class OrchestrationEngine {
     }
   }
 
+  private handleApprovalRespond(cmd: Extract<RpcCommand, { type: "approval.respond" }>) {
+    const existing = this.db.getCostApproval(cmd.approvalId);
+    if (!existing) throw new Error(`approval_not_found:${cmd.approvalId}`);
+    if (existing.status !== "pending") throw new Error(`approval_already_resolved:${cmd.approvalId}:${existing.status}`);
+
+    const now = Date.now();
+    const cleanNote = cmd.note ? this.scrubber.scrub(cmd.note.trim()) : null;
+    const nextStatus = cmd.decision === "approve" ? "approved" : "denied";
+    const updatedApproval: CostApprovalRecord = {
+      ...existing,
+      status: nextStatus,
+      resolutionNote: cleanNote,
+      updatedAt: now,
+    };
+
+    if (cmd.decision === "deny") {
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+      return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: { approval: updatedApproval, executed: false },
+        applyProjections: () => {
+          this.db.upsertCostApproval(updatedApproval);
+          this.db.addInboxNotice(
+            "info",
+            `Denied ${existing.kind === "model_swap" ? "model swap" : "bot fire"} for ${existing.agentName}`,
+            { projectId: existing.projectId ?? undefined, agentId: existing.agentId },
+          );
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [statusEvt],
+        effects: [],
+      }));
+    }
+
+    // Approved: atomically mark approved AND apply the guarded mutation!
+    const agent = this.db.getAgent(existing.agentId);
+    if (!agent) throw new Error(`Agent not found: ${existing.agentId}`);
+
+    if (existing.kind === "model_swap") {
+      if (!existing.targetProvider || !existing.targetModel) {
+        throw new Error("approval_missing_target_model");
+      }
+      const route = this.router.resolveTarget({ provider: existing.targetProvider, model: existing.targetModel });
+      let handleToClose: RuntimeSessionHandle | undefined;
+      const resObj: { approval: CostApprovalRecord; executed: boolean; agent: AgentRecord | null } = {
+        approval: updatedApproval,
+        executed: true,
+        agent: null,
+      };
+      const boardEvt = agent.projectId
+        ? {
+            topic: `project:${agent.projectId}:board` as SubscriptionTopic,
+            eventType: "board.updated",
+            payload: null as unknown,
+          }
+        : null;
+      const statusEvt = {
+        topic: "global:status" as SubscriptionTopic,
+        eventType: "status.updated",
+        payload: null as unknown,
+      };
+
+      const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: resObj,
+        applyProjections: () => {
+          this.db.upsertCostApproval(updatedApproval);
+          let updated = this.db.updateAgentModel(agent.id, route.provider, route.model, route.runtimeKind);
+          if (!updated) throw new Error(`Agent not found: ${agent.id}`);
+          if (updated.status !== "working" && updated.activeSessionId) {
+            const cached = this.sessionHandles.get(updated.activeSessionId);
+            if (cached) {
+              this.sessionHandles.delete(updated.activeSessionId);
+              this.revokeMcpTokensForAgent(updated.id);
+              handleToClose = cached;
+              if (updated.pid !== null) {
+                this.db.updateAgentStatus(updated.id, updated.status, { pid: null });
+                updated = this.db.getAgent(updated.id) ?? updated;
+              }
+            }
+          }
+          resObj.agent = updated;
+          this.db.addInboxNotice(
+            "info",
+            `Approved model swap on ${updated.name}: ${route.provider}/${route.model}`,
+            { projectId: updated.projectId ?? undefined, agentId: updated.id },
+          );
+          if (boardEvt && updated.projectId) {
+            boardEvt.payload = this.getProjectBoardSnapshot(updated.projectId);
+          }
+          statusEvt.payload = this.getQuietStatusProjection();
+        },
+        events: [...(boardEvt ? [boardEvt] : []), statusEvt],
+        effects: [],
+      }));
+
+      if (handleToClose) {
+        void this.getRuntime(handleToClose.runtimeKind).closeSession(handleToClose).catch(() => {});
+      }
+      return committed;
+    }
+
+    // Approved bot_fire: mark approved + hard-stop the target bot
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
+    const boardEvt = agent.projectId
+      ? {
+          topic: `project:${agent.projectId}:board` as SubscriptionTopic,
+          eventType: "board.updated",
+          payload: null as unknown,
+        }
+      : null;
+
+    return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+      result: { approval: updatedApproval, executed: true, agentId: agent.id, status: "stopped" },
+      applyProjections: () => {
+        this.db.upsertCostApproval(updatedApproval);
+        this.db.updateAgentStatus(agent.id, "stopped", {
+          pid: null,
+          lastSummary: "Fired/stopped with operator approval",
+        });
+        this.db.addInboxNotice("info", `Approved firing/stopping bot '${agent.name}'`, {
+          projectId: agent.projectId ?? undefined,
+          agentId: agent.id,
+        });
+        if (boardEvt && agent.projectId) {
+          boardEvt.payload = this.getProjectBoardSnapshot(agent.projectId);
+        }
+        statusEvt.payload = this.getQuietStatusProjection();
+      },
+      events: [
+        { topic: `bot:${agent.id}:timeline`, eventType: "agent.status", payload: { agentId: agent.id, status: "stopped" } },
+        ...(boardEvt ? [boardEvt] : []),
+        statusEvt,
+      ],
+      effects: [{ effectType: "bot.abort", payload: { agentId: agent.id, mode: "hard_stop" } }],
+    }));
+  }
+
   public getQuietStatusProjection(): QuietStatusProjection {
     const counts = this.db.getQuietStatusCounts();
     const rawPending = this.acpRuntime.listPendingPermissions?.() ?? [];
     const pendingPermissions = rawPending.map((p) => this.toPermissionRequestRecord(p));
     const openConflicts = this.db.listDecisionConflicts({ status: "open", limit: 30 });
+    const pendingApprovals = this.db.listCostApprovals({ status: "pending", limit: 30 });
     const activeGoals = this.autonomyLoop.listGoals().filter((g) => g.status === "active");
     return {
       ...counts,
@@ -4034,6 +4317,8 @@ export class OrchestrationEngine {
       pendingPermissions,
       openConflictsCount: openConflicts.length,
       openConflicts,
+      pendingApprovalsCount: pendingApprovals.length,
+      pendingApprovals,
       ...(activeGoals.length > 0 ? { activeGoals } : {}),
     };
   }

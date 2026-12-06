@@ -21,6 +21,7 @@ import { BotAvatar, JobTitlePill } from "../components/BotAvatars";
 import { BrowserPaneIcon, DiffBranchIcon, DocTabIcon } from "../components/BotFactoryIcons";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
 import { ConflictCard } from "../components/ConflictCard";
+import { CostApprovalCard } from "../components/CostApprovalCard";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import {
   PrecisionComposer,
@@ -72,6 +73,7 @@ interface ChatTabProps {
     note?: string;
     adjustedSummary?: string;
   }) => Promise<void>;
+  onRespondApproval?: (approvalId: string, decision: "approve" | "deny", note?: string) => Promise<void>;
 }
 
 function formatTime(ts: number): string {
@@ -126,6 +128,7 @@ export function ChatTab({
   onOpenMemoryStudio,
   onMergeTask,
   onResolveConflict,
+  onRespondApproval,
 }: ChatTabProps) {
   const [busy, setBusy] = useState(false);
   const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
@@ -212,6 +215,22 @@ export function ChatTab({
                   conflict={conflict}
                   projectName={proj?.name}
                   onResolve={onResolveConflict}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {onRespondApproval && (quietStatus.pendingApprovals?.length ?? 0) > 0 && (
+          <div className="chat-approval-stack" data-testid="chat-approval-stack">
+            {(quietStatus.pendingApprovals ?? []).map((approval) => {
+              const proj = projects.find((p) => p.id === approval.projectId);
+              return (
+                <CostApprovalCard
+                  key={approval.id}
+                  approval={approval}
+                  projectName={proj?.name}
+                  onRespond={onRespondApproval}
                 />
               );
             })}
