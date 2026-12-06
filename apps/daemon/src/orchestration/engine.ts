@@ -266,6 +266,10 @@ export class OrchestrationEngine {
     return this.subagentManager;
   }
 
+  public recordBoundaryTrace(input: Parameters<BoundaryTracer["recordSpan"]>[0]): void {
+    this.tracer.recordSpan(input);
+  }
+
   private async abortAndCloseAgentSession(agent: AgentRecord, mode: "pause" | "hard_stop"): Promise<void> {
     if (mode === "hard_stop") {
       this.revokeMcpTokensForAgent(agent.id);
@@ -3957,12 +3961,26 @@ export class OrchestrationEngine {
       await this.abortAndCloseAgentSession(agent, "hard_stop");
     }
 
+    const mergeStart = Date.now();
     const res = await mergeBotWorktree({
       repoPath: project.repoPath,
       worktreePath: params.worktreePath,
       branch: params.branch,
       strategy: params.strategy,
       commitMessage: params.commitMessage,
+    });
+    this.tracer.recordSpan({
+      projectId: project.id,
+      agentId: agent?.id ?? null,
+      boundary: "git",
+      action: `merge:${params.strategy}`,
+      status: res.ok ? "ok" : "error",
+      durationMs: Date.now() - mergeStart,
+      detail: {
+        taskId: task.id,
+        branch: params.branch,
+        error: res.ok ? null : res.error ?? "merge_failed",
+      },
     });
 
     if (res.ok) {
@@ -4198,25 +4216,24 @@ export class OrchestrationEngine {
     };
 
     const project = existing.projectId ? this.db.getProject(existing.projectId) : null;
-    if (project?.repoPath) {
-      try {
-        const persisted = persistChoiceDecisionToRepo({
-          repoPath: project.repoPath,
-          card: existing,
-          selectedOptionIds: uniqueSelected,
-          commentsByOption: cleanComments,
-          customReply: cleanCustomReply,
-          extractedTokens,
-          extractedCode,
-        });
-        response.decisionId = persisted.decisionId;
-      } catch (err) {
-        console.warn(
-          "[bot-factory] choice_card ledger persist warning:",
-          this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
-        );
-      }
-    }
+    const selectedLabels = uniqueSelected
+      .map((id) => optionById.get(id)?.label ?? id)
+      .join(", ");
+    const commentLines = Object.entries(cleanComments)
+      .map(([id, text]) => `${optionById.get(id)?.label ?? id}: ${text}`)
+      .join("; ");
+    const choiceSummaryParts = [
+      `Selected: ${selectedLabels || uniqueSelected.join(", ")}`,
+      ...(cleanCustomReply ? [`Note: ${cleanCustomReply}`] : []),
+      ...(commentLines ? [`Comments: ${commentLines}`] : []),
+    ];
+    const choiceSummary = choiceSummaryParts.join(" | ").slice(0, 3900);
+    const tokenSnippet =
+      Object.keys(extractedTokens).length > 0
+        ? JSON.stringify(extractedTokens, null, 2)
+        : null;
+    const combinedArtifactSnippet =
+      [extractedCode, tokenSnippet].filter(Boolean).join("\n\n").slice(0, 11_500) || null;
 
     const updatedCard: ChoiceCardRecord = {
       ...existing,
@@ -4271,7 +4288,16 @@ export class OrchestrationEngine {
     if (nextSprintCard) {
       events.push({ topic: "chat:meta", eventType: "choice_card.created", payload: nextSprintCard });
     }
+    const boardEvt = project
+      ? {
+          topic: `project:${project.id}:board` as SubscriptionTopic,
+          eventType: "board.updated",
+          payload: null as unknown,
+        }
+      : null;
+    if (boardEvt) events.push(boardEvt);
 
+    let decisionsToSync: DecisionRecord[] | null = null;
     const commitRes = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
       result: resObj,
       applyProjections: () => {
@@ -4279,14 +4305,44 @@ export class OrchestrationEngine {
         if (!fresh || fresh.status !== "open") {
           throw new Error(`choice_card_already_answered:${cmd.cardId}`);
         }
+        if (project) {
+          const locked = this.db.createLockedDecision({
+            projectId: project.id,
+            title: existing.title.slice(0, 200),
+            summary: choiceSummary,
+            category: existing.category || "design",
+            tags: existing.sprintStep ? ["design-sprint", existing.sprintStep] : ["choice-card"],
+            sourceKind: "choice_widget",
+            sourceWidgetId: existing.id,
+            artifactSnippet: combinedArtifactSnippet,
+            userComments: commentLines || cleanCustomReply || null,
+            createdBy: "user",
+          });
+          response.decisionId = locked.id;
+          decisionsToSync = this.db.listDecisions(project.id);
+        }
         this.db.upsertChoiceCard(updatedCard);
         if (nextSprintCard) {
           this.db.upsertChoiceCard(nextSprintCard);
+        }
+        if (boardEvt && project) {
+          boardEvt.payload = this.getProjectBoardSnapshot(project.id);
         }
       },
       events,
       effects: [],
     }));
+
+    if (project?.repoPath && decisionsToSync) {
+      try {
+        syncDecisionLedgerToRepo(project.repoPath, project, decisionsToSync);
+      } catch (err) {
+        console.warn(
+          "[bot-factory] choice_card ledger sync warning:",
+          this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+        );
+      }
+    }
 
     // If this was the final sprint round, compile all 5 rounds into repo-native design tokens
     if (
@@ -4763,9 +4819,14 @@ export class OrchestrationEngine {
       throw new Error("adjusted_summary_required_for_adjust_decision");
     }
 
+    const hasSqliteDecision =
+      cmd.resolution === "adjust_decision" && cleanAdjusted
+        ? Boolean(this.db.getDecision(project.id, existing.decisionId))
+        : false;
     let supersededByDecisionId: string | null = null;
     let appliedLedgerBackup: { ledgerPath: string; previousContent: string | null } | null = null;
-    if (cmd.resolution === "adjust_decision" && cleanAdjusted) {
+    let decisionsToSync: DecisionRecord[] | null = null;
+    if (cmd.resolution === "adjust_decision" && cleanAdjusted && !hasSqliteDecision) {
       const applied = applyAdjustedDecisionToLedgerFile({
         repoPath: project.repoPath,
         projectId: project.id,
@@ -4827,14 +4888,31 @@ export class OrchestrationEngine {
       eventType: "board.updated",
       payload: null as unknown,
     };
+    const resultPayload: { conflict: DecisionConflictRecord; supersededByDecisionId: string | null } = {
+      conflict: resolved,
+      supersededByDecisionId,
+    };
 
     try {
-      return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-        result: { conflict: resolved, supersededByDecisionId },
+      const committed = this.core.commitCommand(cmd.commandId, cmd.type, () => ({
+        result: resultPayload,
         applyProjections: () => {
           const fresh = this.db.getDecisionConflict(cmd.conflictId);
           if (!fresh || fresh.status !== "open") {
             throw new Error(`conflict_already_resolved:${cmd.conflictId}`);
+          }
+          if (cmd.resolution === "adjust_decision" && cleanAdjusted && hasSqliteDecision) {
+            const sup = this.db.supersedeDecision({
+              projectId: project.id,
+              oldDecisionId: existing.decisionId,
+              newSummary: cleanAdjusted,
+              userComments: cleanNote,
+              createdBy: "user",
+            });
+            supersededByDecisionId = sup.replacement.id;
+            resolved.supersededByDecisionId = supersededByDecisionId;
+            resultPayload.supersededByDecisionId = supersededByDecisionId;
+            decisionsToSync = this.db.listDecisions(project.id);
           }
           this.db.upsertDecisionConflict(resolved);
           if (discussMsg) {
@@ -4861,6 +4939,17 @@ export class OrchestrationEngine {
         ],
         effects: [],
       }));
+      if (decisionsToSync && project.repoPath) {
+        try {
+          syncDecisionLedgerToRepo(project.repoPath, project, decisionsToSync);
+        } catch (err) {
+          console.warn(
+            "[bot-factory] conflict adjust ledger sync warning:",
+            this.scrubber.scrub(err instanceof Error ? err.message : String(err)),
+          );
+        }
+      }
+      return committed;
     } catch (err) {
       if (appliedLedgerBackup) {
         restoreLedgerFileBestEffort(appliedLedgerBackup.ledgerPath, appliedLedgerBackup.previousContent);

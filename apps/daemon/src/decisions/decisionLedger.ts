@@ -197,13 +197,17 @@ export function syncDecisionLedgerToRepo(
   const planPath = join(absRepo, PLAN_MD_REL_PATH);
 
   const sorted = [...decisions].sort((a, b) => a.seqNum - b.seqNum);
+  const serializedDecisions = sorted.map((d) => ({
+    ...d,
+    sourceRef: d.sourceWidgetId ?? d.sourceAnnotationId ?? d.sourceMessageId ?? null,
+  }));
   const ledgerPayload = {
     schemaVersion: 1,
     projectId: project.id,
     projectSlug: project.slug,
     projectName: project.name,
     updatedAt: new Date().toISOString(),
-    decisions: sorted,
+    decisions: serializedDecisions,
   };
 
   writeFileAtomically(ledgerPath, `${JSON.stringify(ledgerPayload, null, 2)}\n`);

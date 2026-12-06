@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import {
+  newId,
   RpcCommandSchema,
+  type DecisionRecord,
   type ProjectRecord,
   type SubscriptionTopic,
   type WsClientMessage,
@@ -28,7 +30,11 @@ import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "..
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
 import { BrowserSessionPlane } from "../browser/sessionPlane";
-import { lockVariantMixToRepo, type VariantMixSelection, type VariantPinNote } from "../browser/variantRouter";
+import {
+  buildVariantMixDecisionSummary,
+  type VariantMixSelection,
+  type VariantPinNote,
+} from "../browser/variantRouter";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
 import { globalProviderQuotaStore } from "../runtimes/quotaTelemetry";
 import { probeMachineProfile } from "../system/machineProfile";
@@ -491,15 +497,32 @@ export class DaemonServer {
             };
             const mixSelections = Array.isArray(body.mixSelections) ? (body.mixSelections as VariantMixSelection[]) : [];
             const pins = Array.isArray(body.pins) ? (body.pins as VariantPinNote[]) : [];
-            const locked = lockVariantMixToRepo({
-              repoPath: project.repoPath,
-              title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : "UI Variant Mix & Lock",
+            const title =
+              typeof body.title === "string" && body.title.trim() ? body.title.trim() : "UI Variant Mix & Lock";
+            const summary = buildVariantMixDecisionSummary({
               winningVariant: typeof body.winningVariant === "number" ? body.winningVariant : null,
               mixSelections,
               pins,
               summaryNote: typeof body.summaryNote === "string" ? body.summaryNote : undefined,
             });
-            return Response.json({ ok: true, ...locked });
+            const locked = this.engine.executeCommand({
+              commandId: newId("cmd"),
+              type: "decision.lock",
+              projectId: project.id,
+              title,
+              summary,
+              category: "design",
+              tags: ["variant-picker"],
+              sourceKind: "variant_picker",
+              createdBy: "user",
+            }) as { decision: DecisionRecord; ledgerPath: string; planPath: string };
+            return Response.json({
+              ok: true,
+              decisionId: locked.decision.id,
+              ledgerPath: locked.ledgerPath,
+              planPath: locked.planPath,
+              decision: locked.decision,
+            });
           } catch (err) {
             return Response.json(
               { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
@@ -516,17 +539,37 @@ export class DaemonServer {
           if (!project) {
             return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
           }
+          const startedAt = Date.now();
           try {
             const body = (await req.json()) as { command?: unknown; cwdRel?: unknown; timeoutMs?: unknown };
+            const cmdStr = typeof body.command === "string" ? body.command : "";
             const result = await runScopedTerminalCommand({
               repoPath: project.repoPath,
-              command: typeof body.command === "string" ? body.command : "",
+              command: cmdStr,
               cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
               timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
               scrubber: this.scrubber,
             });
+            this.engine.recordBoundaryTrace({
+              projectId: project.id,
+              agentId: null,
+              boundary: "cli",
+              action: "terminal.exec",
+              status: result.ok ? "ok" : "error",
+              durationMs: Date.now() - startedAt,
+              detail: { exitCode: result.exitCode, timedOut: result.timedOut },
+            });
             return Response.json(result);
           } catch (err) {
+            this.engine.recordBoundaryTrace({
+              projectId: project.id,
+              agentId: null,
+              boundary: "cli",
+              action: "terminal.exec",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { error: err instanceof Error ? err.message : String(err) },
+            });
             return Response.json(
               { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
               { status: 400 },
@@ -573,11 +616,30 @@ export class DaemonServer {
 
         if (url.pathname === "/api/desktop/snapshot" && req.method === "GET") {
           const targetApp = url.searchParams.get("targetApp")?.trim() || undefined;
+          const startedAt = Date.now();
           try {
             const snapshot = await this.desktopAdapter.captureSnapshot(targetApp);
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: "desktop.snapshot",
+              status: "ok",
+              durationMs: Date.now() - startedAt,
+              detail: { targetApp: targetApp ?? null, mode: snapshot.mode },
+            });
             return Response.json({ ok: true, snapshot });
           } catch (err) {
             const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: "desktop.snapshot",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { targetApp: targetApp ?? null, error: message },
+            });
             const status = message === "desktop_computer_use_consent_required" ? 403 : 400;
             return Response.json({ ok: false, error: message }, { status });
           }
@@ -590,11 +652,30 @@ export class DaemonServer {
           } catch {
             return Response.json({ ok: false, error: "invalid_desktop_action_json" }, { status: 400 });
           }
+          const startedAt = Date.now();
           try {
             const result = await this.desktopAdapter.executeAction(raw);
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: `desktop.action:${result.action}`,
+              status: result.ok ? "ok" : "error",
+              durationMs: Date.now() - startedAt,
+              detail: { executedAt: result.executedAt },
+            });
             return Response.json(result);
           } catch (err) {
             const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "desktop",
+              action: "desktop.action",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { error: message },
+            });
             const status =
               message === "desktop_computer_use_consent_required"
                 ? 403
@@ -623,18 +704,35 @@ export class DaemonServer {
           if (typeof body.url !== "string" || !body.url.trim()) {
             return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
           }
+          const startedAt = Date.now();
           try {
             const report = await runAutonomousBrowserProbe({
               url: body.url,
               timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
               scrubber: this.scrubber,
             });
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "browser",
+              action: "browser.cdp_probe",
+              status: report.ok ? "ok" : "error",
+              durationMs: Date.now() - startedAt,
+              detail: { verdict: report.verdict, engine: report.engine, consoleErrors: report.consoleErrors.length },
+            });
             return Response.json({ ok: true, report, checks: toVerificationChecks(report) });
           } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
+            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+            this.engine.recordBoundaryTrace({
+              projectId: null,
+              agentId: null,
+              boundary: "browser",
+              action: "browser.cdp_probe",
+              status: "error",
+              durationMs: Date.now() - startedAt,
+              detail: { error: message },
+            });
+            return Response.json({ ok: false, error: message }, { status: 400 });
           }
         }
 

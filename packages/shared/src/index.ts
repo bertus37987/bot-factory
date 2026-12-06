@@ -560,6 +560,7 @@ export const DecisionSourceKindSchema = z.enum([
   "chat",
   "idea",
   "choice_card",
+  "choice_widget",
   "variant_picker",
   "annotation",
   "manual",

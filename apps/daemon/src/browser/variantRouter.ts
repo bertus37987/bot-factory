@@ -75,6 +75,27 @@ function sanitizeLine(input: string, maxLen = 240): string {
 const PLAN_START = "<!-- BOT_FACTORY_DECISIONS_START -->";
 const PLAN_END = "<!-- BOT_FACTORY_DECISIONS_END -->";
 
+export function buildVariantMixDecisionSummary(opts: {
+  winningVariant?: number | null;
+  mixSelections: VariantMixSelection[];
+  pins: VariantPinNote[];
+  summaryNote?: string;
+}): string {
+  const mixDesc = opts.mixSelections
+    .map((m) => `V${m.variantIndex} (${sanitizeLine(m.aspect, 64)}${m.note ? `: ${sanitizeLine(m.note, 120)}` : ""})`)
+    .join(" + ");
+  const pinDesc = opts.pins
+    .map((p) => `[V${p.variantIndex}/${p.tool}@${Math.round(p.x)},${Math.round(p.y)}] ${sanitizeLine(p.comment, 160)}`)
+    .join("; ");
+
+  const parts: string[] = [];
+  if (opts.winningVariant) parts.push(`Primary Variant: V${opts.winningVariant}.`);
+  if (mixDesc) parts.push(`Cross-Tab Mix: ${mixDesc}.`);
+  if (pinDesc) parts.push(`Feedback Pins: ${pinDesc}.`);
+  if (opts.summaryNote?.trim()) parts.push(`Operator Note: ${sanitizeLine(opts.summaryNote, 300)}`);
+  return parts.join(" ") || "Locked UI Variant selection.";
+}
+
 export function lockVariantMixToRepo(opts: {
   repoPath: string;
   title: string;

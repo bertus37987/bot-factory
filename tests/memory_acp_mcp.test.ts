@@ -442,15 +442,15 @@ describe("6. MCP Bridge (handleMcpJsonRpcRequest)", () => {
     });
   });
 
-  it("lists all 15 bf_* tools on tools/list", async () => {
+  it("lists all 16 bf_* tools on tools/list", async () => {
     const resp = await handleMcpJsonRpcRequest(
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       noopCall,
     );
     expect(resp?.error).toBeUndefined();
     const result = resp?.result as { tools: Array<{ name: string }> };
-    expect(result.tools).toHaveLength(15);
-    expect(MCP_TOOLS).toHaveLength(15);
+    expect(result.tools).toHaveLength(16);
+    expect(MCP_TOOLS).toHaveLength(16);
     const names = result.tools.map((t) => t.name);
     expect(names).toEqual([
       "bf_task_list",
