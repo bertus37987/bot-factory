@@ -105,17 +105,62 @@ describe("Phase P13 — CodeMode via MCP Bridge, Boundary Tracing & Reusable Per
       expect(esc.error).toContain("codemode_constructor_blocked");
     }
 
-    // Tool result scrubbing before reaching child + clean JSON return
+    // ShadowRealm & non-allowlisted realm-creating intrinsics MUST be completely absent from the VM context
+    const shadowRealmProbe = await runCodeModeEval({
+      code: `
+        const g = this;
+        const SR = g["Shadow" + "Realm"];
+        if (SR) {
+          const sr = new SR();
+          return { escaped: sr.evaluate("typeof this['B'+'un']") };
+        }
+        return {
+          hasShadowRealm: ("Shadow" + "Realm") in g,
+          hasWebAssembly: ("Web" + "Assembly") in g,
+          hasRuntime: ("B" + "un") in g,
+        };
+      `,
+      scrubber,
+      callTool: async () => ({}),
+    });
+    expect(shadowRealmProbe.ok).toBe(true);
+    expect(shadowRealmProbe.result).toEqual({
+      hasShadowRealm: false,
+      hasWebAssembly: false,
+      hasRuntime: false,
+    });
+
+    // NaN timeout falls back safely to default instead of firing immediately with NaNms
+    const nanTimeoutRes = await runCodeModeEval({
+      code: `return { ok: 42 };`,
+      timeoutMs: Number.NaN,
+      scrubber,
+      callTool: async () => ({}),
+    });
+    expect(nanTimeoutRes.ok).toBe(true);
+    expect(nanTimeoutRes.result).toEqual({ ok: 42 });
+
+    // Tool result scrubbing before reaching child + clean JSON return + safe throwing error getter
     const scrubbedToolRes = await runCodeModeEval({
       code: `
         const r = await tools.call("bf_secret_echo", {});
-        return { leaked: r.value, hasRuntime: typeof this === "object" && this !== null ? ("B" + "un") in this : false };
+        return { leaked: r.value, hasRuntime: ("B" + "un") in this };
       `,
       scrubber,
       callTool: async () => ({ value: "secret=super-secret-token-xyz-999" }),
     });
     expect(scrubbedToolRes.ok).toBe(true);
-    expect((scrubbedToolRes.result as { leaked: string }).leaked).not.toContain("super-secret-token-xyz-999");
+    const scrubbedPayload = scrubbedToolRes.result as { leaked: string; hasRuntime: boolean };
+    expect(scrubbedPayload.leaked).not.toContain("super-secret-token-xyz-999");
+    expect(scrubbedPayload.hasRuntime).toBe(false);
+
+    const badErrRes = await runCodeModeEval({
+      code: `throw { get message() { throw new Error("boom"); } };`,
+      scrubber,
+      callTool: async () => ({}),
+    });
+    expect(badErrRes.ok).toBe(false);
+    expect(badErrRes.error).toBe("codemode_unreadable_error");
   });
 
   it("executes bf_codemode_eval through daemon MCP handler and records codemode + mcp boundary traces", async () => {
@@ -256,18 +301,77 @@ describe("Phase P13 — CodeMode via MCP Bridge, Boundary Tracing & Reusable Per
     }) as { spawned: Array<{ id: string }> };
     expect(replay.spawned.map((a) => a.id)).toEqual(inst.spawned.map((a) => a.id));
 
-    // Verify capacity pre-check rejects over-cap instantiation atomically (0 partial spawns)
-    const beforeCapCount = app.db.listAgents(projB.project.id).length;
+    // Verify capacity pre-check counts ONLY active peers (matching handleBotSpawn):
+    // a 4-peer team fits into a fresh project that already has a Team Lead PM, while exceeding 4 rejects atomically.
+    const fourPeerTemplate = app.engine.executeCommand({
+      commandId: newId("cmd"),
+      type: "team_template.save",
+      name: "Four Peer Squad",
+      description: "Exactly fills default maxConcurrentBotsPerProject=4",
+      members: [
+        { name: "Peer-1", scope: "peer", autonomyLevel: "medium", reasoningEffort: "medium" },
+        { name: "Peer-2", scope: "peer", autonomyLevel: "medium", reasoningEffort: "medium" },
+        { name: "Peer-3", scope: "peer", autonomyLevel: "medium", reasoningEffort: "medium" },
+        { name: "Peer-4", scope: "peer", autonomyLevel: "medium", reasoningEffort: "medium" },
+      ],
+    }) as { template: TeamTemplateRecord };
+
+    const projC = app.engine.executeCommand({
+      commandId: newId("cmd"),
+      type: "project.create",
+      name: "Capacity Project",
+      seedDemoArtifacts: false,
+    }) as { project: { id: string } };
+
+    const fullSquad = app.engine.executeCommand({
+      commandId: newId("cmd"),
+      type: "team_template.instantiate",
+      templateId: fourPeerTemplate.template.id,
+      projectId: projC.project.id,
+    }) as { spawned: Array<{ id: string }> };
+    expect(fullSquad.spawned).toHaveLength(4);
+
+    // Next peer-bearing instantiate rejects atomically with 0 partial spawns
+    const beforeCapCount = app.db.listAgents(projC.project.id).length;
     expect(() =>
       app.engine.executeCommand({
         commandId: newId("cmd"),
         type: "team_template.instantiate",
         templateId: saved.template.id,
-        projectId: projB.project.id,
+        projectId: projC.project.id,
         namePrefix: "OverCap",
       }),
     ).toThrow("max_concurrent_bots_reached");
-    expect(app.db.listAgents(projB.project.id).length).toBe(beforeCapCount);
+    expect(app.db.listAgents(projC.project.id).length).toBe(beforeCapCount);
+
+    // Invalid-provider member pre-validation rejects atomically with 0 partial spawns
+    const badRouteTemplate = app.engine.executeCommand({
+      commandId: newId("cmd"),
+      type: "team_template.save",
+      name: "Broken Route Squad",
+      members: [
+        { name: "Good-Peer", scope: "peer", autonomyLevel: "medium", reasoningEffort: "medium" },
+        {
+          name: "Bad-Peer",
+          scope: "peer",
+          provider: "nonexistent-provider-xyz",
+          model: "ghost-model",
+          autonomyLevel: "medium",
+          reasoningEffort: "medium",
+        },
+      ],
+    }) as { template: TeamTemplateRecord };
+
+    const beforeBadCount = app.db.listAgents(projB.project.id).length;
+    expect(() =>
+      app.engine.executeCommand({
+        commandId: newId("cmd"),
+        type: "team_template.instantiate",
+        templateId: badRouteTemplate.template.id,
+        projectId: projB.project.id,
+      }),
+    ).toThrow();
+    expect(app.db.listAgents(projB.project.id).length).toBe(beforeBadCount);
 
     // Verify pruneOldOperationalRows prunes traces cleanly
     const pruned = app.db.pruneOldOperationalRows(10_000, 5_000, 2_000, 1);

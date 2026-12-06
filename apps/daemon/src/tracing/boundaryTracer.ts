@@ -11,8 +11,11 @@ import type { StateDatabase } from "../db/database";
  * ------------------------------------------------------------------------ */
 
 const MAX_DETAIL_CHARS = 3_000;
+const PRUNE_EVERY_N_SPANS = 250;
 
 export class BoundaryTracer {
+  private spanCounter = 0;
+
   constructor(
     private readonly db: StateDatabase,
     private readonly scrubber: SecretScrubber,
@@ -42,6 +45,10 @@ export class BoundaryTracer {
     };
     try {
       this.db.insertBoundaryTrace(rec);
+      this.spanCounter += 1;
+      if (this.spanCounter % PRUNE_EVERY_N_SPANS === 0) {
+        this.db.pruneOldOperationalRows();
+      }
     } catch {
       // tracing must never break primary execution
     }

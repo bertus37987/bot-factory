@@ -5,17 +5,20 @@ import type { SecretScrubber } from "../config";
  *
  * Isolated JS orchestration runner executed in a separate Bun child process:
  *   1. Host process strips all application/provider secrets via `env: {}`
- *      (Windows retains OS system vars only; zero API keys or BOT_FACTORY_TOKEN).
+ *      (Windows retains minimal OS system vars only; zero API keys or BOT_FACTORY_TOKEN).
  *   2. Before evaluating user code, the child captures only private stdio/exit
- *      closures, wipes dangerous host globals (`process`, `fetch`, `WebSocket`,
- *      `Worker`, `Buffer`, `eval`, `Function`, etc.), and locks down
+ *      closures, wipes dangerous host globals (`ShadowRealm`, `process`, `fetch`,
+ *      `WebSocket`, `Worker`, `Buffer`, `eval`, `Function`, etc.), and locks down
  *      `Function`/`AsyncFunction`/`GeneratorFunction` `.constructor` across
  *      both host and VM realms.
  *   3. User code runs inside a `node:vm` context with
- *      `codeGeneration: { strings: false, wasm: false }` and VM-realm JSON
- *      marshalling for `tools.call(...)` results and errors, enforcing a 12-call
- *      cap, recursion block, strict timeout + Windows process-tree kill, and
- *      recursive per-string `SecretScrubber` redaction.
+ *      `codeGeneration: { strings: false, wasm: false }` and a strict
+ *      VM-global allowlist (removing `ShadowRealm`, `WebAssembly`,
+ *      `SharedArrayBuffer`, `Atomics`, `Function`, `eval`, and any other
+ *      non-allowlisted realm/host intrinsic), VM-realm JSON marshalling for
+ *      `tools.call(...)` results and errors, a 12-call cap, recursion block,
+ *      strict finite timeout + Windows process-tree kill, and recursive
+ *      null-prototype `SecretScrubber` redaction.
  * ------------------------------------------------------------------------ */
 
 export interface CodeModeEvalResult {
@@ -37,6 +40,7 @@ const DISALLOWED_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
   { label: "process", re: /\bprocess\b/ },
   { label: "Bun", re: /\bBun\b/ },
   { label: "Deno", re: /\bDeno\b/ },
+  { label: "ShadowRealm", re: /\bShadowRealm\b/ },
   { label: "require", re: /\brequire\s*\(/ },
   { label: "dynamic_import", re: /\bimport\s*\(/ },
   { label: "fetch", re: /\bfetch\s*\(/ },
@@ -67,9 +71,14 @@ function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): un
   if (Array.isArray(value)) {
     return value.map((item) => scrubJsonValue(item, scrubber, depth + 1));
   }
-  const out: Record<string, unknown> = {};
+  const out = Object.create(null) as Record<string, unknown>;
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[scrubber.scrub(k)] = scrubJsonValue(v, scrubber, depth + 1);
+    Object.defineProperty(out, scrubber.scrub(k), {
+      value: scrubJsonValue(v, scrubber, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -103,7 +112,6 @@ const _stdinStream = Bun.stdin.stream.bind(Bun.stdin);
 const _TextDecoder = TextDecoder;
 const _JSONStringify = JSON.stringify;
 const _JSONParse = JSON.parse;
-const _Promise = Promise;
 const _Map = Map;
 const _Object = Object;
 const _HostFnProto = Function.prototype;
@@ -116,8 +124,9 @@ const _vmCtx = vm.createContext(_Object.create(null), {
   codeGeneration: { strings: false, wasm: false },
 });
 
-// Wipe dangerous host globals before any untrusted code runs
+// Wipe dangerous host globals (including ShadowRealm) before any untrusted code runs
 const _DANGEROUS_GLOBALS = [
+  "ShadowRealm", "WebAssembly", "SharedArrayBuffer", "Atomics",
   "Bun", "process", "fetch", "WebSocket", "require", "module", "exports",
   "XMLHttpRequest", "Worker", "SharedWorker", "EventSource", "eval", "Function",
   "__dirname", "__filename", "Buffer", "importScripts", "dns", "net"
@@ -152,18 +161,36 @@ const _vmHelpers = vm.runInContext(\`(() => {
   ]) {
     try { Object.defineProperty(p, "constructor", { value: b, writable: false, configurable: false }); } catch {}
   }
-  try { Object.defineProperty(globalThis, "Function", { value: b, writable: false, configurable: false }); } catch {}
-  try { Object.defineProperty(globalThis, "eval", { value: b, writable: false, configurable: false }); } catch {}
-  const VmError = Error;
-  const VmJSONParse = JSON.parse;
+
+  // Strict VM-global allowlist: delete or lock undefined EVERY non-allowlisted global
+  // (eliminates ShadowRealm, WebAssembly, SharedArrayBuffer, Atomics, eval, Function, and any future realm intrinsics)
+  const ALLOWED_VM_GLOBALS = new Set([
+    "Object", "Array", "String", "Number", "Boolean", "BigInt", "Symbol",
+    "Math", "Date", "RegExp", "JSON", "Map", "Set", "WeakMap", "WeakSet",
+    "Promise", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError",
+    "URIError", "EvalError", "AggregateError", "Reflect", "Proxy", "Intl",
+    "ArrayBuffer", "DataView", "Uint8Array", "Int8Array", "Uint16Array", "Int16Array",
+    "Uint32Array", "Int32Array", "Float32Array", "Float64Array", "Uint8ClampedArray",
+    "parseInt", "parseFloat", "isNaN", "isFinite",
+    "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent",
+    "Infinity", "NaN", "undefined", "globalThis"
+  ]);
+  for (const key of Object.getOwnPropertyNames(globalThis)) {
+    if (ALLOWED_VM_GLOBALS.has(key)) continue;
+    try {
+      if (!delete globalThis[key]) {
+        Object.defineProperty(globalThis, key, { value: undefined, writable: false, configurable: false, enumerable: false });
+      }
+    } catch {
+      try { Object.defineProperty(globalThis, key, { value: undefined, writable: false, configurable: false, enumerable: false }); } catch {}
+    }
+  }
+  try { Object.defineProperty(globalThis, "Function", { value: b, writable: false, configurable: false, enumerable: false }); } catch {}
+  try { Object.defineProperty(globalThis, "eval", { value: b, writable: false, configurable: false, enumerable: false }); } catch {}
+
   const VmJSONStringify = JSON.stringify;
-  const VmPromise = Promise;
   return {
-    parseJson: (s) => VmJSONParse(s),
     stringifyJson: (v) => VmJSONStringify(v),
-    makeError: (m) => new VmError(String(m)),
-    makePromise: (executor) => new VmPromise(executor),
-    freeze: (o) => Object.freeze(o),
   };
 })()\`, _vmCtx);
 
@@ -179,9 +206,10 @@ const _vmHelpers = vm.runInContext(\`(() => {
   }
 
   const logs = [];
-  const pushLog = (prefix, argsJson) => {
+  const pushLog = (prefix, argsText) => {
     if (logs.length >= 50) return;
-    logs.push((prefix + String(argsJson)).slice(0, 800));
+    // Cap generously in child; parent scrubs secrets BEFORE final 800-char slice
+    logs.push((prefix + String(argsText)).slice(0, 4096));
   };
 
   // Expose VM-realm wrapper functions so user code never gets direct host function references
@@ -226,6 +254,15 @@ const _vmHelpers = vm.runInContext(\`(() => {
     });
   })()\`, _vmCtx);
 
+  function safeErrorText(err) {
+    try {
+      if (err && typeof err.message === "string") return err.message;
+      return String(err);
+    } catch {
+      return "codemode_unreadable_error";
+    }
+  }
+
   async function executeScript(code) {
     try {
       const wrapped = '(async () => { "use strict";\\n' + code + '\\n})()';
@@ -234,7 +271,7 @@ const _vmHelpers = vm.runInContext(\`(() => {
       const safeVal = serialized === undefined ? null : _JSONParse(serialized);
       send({ type: "done", ok: true, result: safeVal, logs });
     } catch (err) {
-      send({ type: "done", ok: false, error: err && typeof err.message === "string" ? err.message : String(err), logs });
+      send({ type: "done", ok: false, error: safeErrorText(err), logs });
     }
     _exit(0);
   }
@@ -269,7 +306,9 @@ export async function runCodeModeEval(opts: {
 }): Promise<CodeModeEvalResult> {
   const start = Date.now();
   const cleanCode = validateCodeModeSource(opts.code);
-  const timeoutMs = Math.max(250, Math.min(MAX_TIMEOUT_MS, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
+  const rawTimeout =
+    typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.max(250, Math.min(MAX_TIMEOUT_MS, Math.trunc(rawTimeout)));
 
   const proc = Bun.spawn([process.execPath, "-e", CHILD_HARNESS_SOURCE], {
     stdin: "pipe",

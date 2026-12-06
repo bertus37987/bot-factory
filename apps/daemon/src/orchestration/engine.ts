@@ -3772,11 +3772,25 @@ export class OrchestrationEngine {
     const project = this.db.getProject(cmd.projectId);
     if (!project) throw new Error(`project_not_found:${cmd.projectId}`);
 
-    // Pre-check concurrency cap before spawning so partial teams are never committed
-    const existingAgents = this.db.listAgents(project.id);
+    // Pre-check active peer concurrency cap (matching handleBotSpawn) & member routes
+    // BEFORE spawning so invalid or over-cap templates never leave partial teams.
+    const existingActivePeers = this.db
+      .listAgents(project.id)
+      .filter((a) => a.scope === "peer" && a.status !== "stopped");
+    const peerMembersToSpawn = template.members.filter((m) => m.scope === "peer").length;
     const maxBots = this.runtimeCfg.config.guardrails.maxConcurrentBotsPerProject;
-    if (existingAgents.length + template.members.length > maxBots) {
-      throw new Error(`max_concurrent_bots_reached:${existingAgents.length}+${template.members.length}>${maxBots}`);
+    if (existingActivePeers.length + peerMembersToSpawn > maxBots) {
+      throw new Error(
+        `max_concurrent_bots_reached:${existingActivePeers.length}+${peerMembersToSpawn}>${maxBots}`,
+      );
+    }
+    for (const m of template.members) {
+      const intent = m.scope === "verifier" ? "verifier_default" : "coding_parallel";
+      if (m.provider && m.model) {
+        this.router.resolveTarget({ provider: m.provider, model: m.model });
+      } else {
+        this.router.resolveIntent(intent, { projectOverrides: project.routingOverrides });
+      }
     }
 
     const prefix = cmd.namePrefix?.trim() ? `${cmd.namePrefix.trim()}-` : "";
