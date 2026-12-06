@@ -452,9 +452,75 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
       required: ["factId", "reason"],
     },
   },
+  {
+    name: "bf_decision_lock",
+    description:
+      "Lock a canonical user decision in the project Decision Ledger (.botfactory/decisions.json + Plan.md) with a stable DEC-NNN ID and provenance.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID." },
+        title: { type: "string", description: "Concise decision title." },
+        summary: { type: "string", description: "Binding decision statement." },
+        category: { type: "string", description: "Category (architecture, design, ux, api, data, security, general)." },
+        tags: { type: "array", items: { type: "string" }, description: "Optional tags." },
+        sourceKind: {
+          type: "string",
+          enum: ["chat", "idea", "choice_card", "variant_picker", "annotation", "manual"],
+        },
+        sourceMessageId: { type: "string" },
+        sourceWidgetId: { type: "string" },
+        sourceAnnotationId: { type: "string" },
+        artifactSnippet: { type: "string", description: "Exact chosen tokens/code/spec snippet." },
+        userComments: { type: "string", description: "User comments attached to the decision." },
+      },
+      required: ["projectId", "title", "summary"],
+    },
+  },
+  {
+    name: "bf_decision_supersede",
+    description:
+      "Supersede an existing locked DEC-NNN decision with a new locked DEC-MMM decision (updates .botfactory/decisions.json and Plan.md).",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID." },
+        decisionId: { type: "string", description: "Existing decision ID (e.g. DEC-001)." },
+        newTitle: { type: "string" },
+        newSummary: { type: "string", description: "Replacement binding decision statement." },
+        category: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        artifactSnippet: { type: "string" },
+        userComments: { type: "string" },
+      },
+      required: ["projectId", "decisionId", "newSummary"],
+    },
+  },
+  {
+    name: "bf_decision_list",
+    description: "List locked (and optionally superseded) canonical user decisions for a project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Target project ID." },
+        includeSuperseded: { type: "boolean", description: "Include superseded decisions (default true)." },
+      },
+      required: ["projectId"],
+    },
+  },
 ];
 
 export const TEAM_LEAD_TOOL_DEFS: ToolDefinition[] = [
+  {
+    name: "bf_decision_list",
+    description: "Inspect all locked user decisions (binding canon from .botfactory/decisions.json & Plan.md) for this project.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        includeSuperseded: { type: "boolean", description: "Include superseded decisions (default false)." },
+      },
+    },
+  },
   {
     name: "bf_repo_tree",
     description: "List the project repository file tree (strictly read-only, sensitive files redacted/excluded).",
@@ -1132,6 +1198,63 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         const forgotten = ctx.memory.forgetFact(factId, reason);
         return { factId, forgotten };
       }
+      case "bf_decision_lock": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const summary = typeof args.summary === "string" ? args.summary.trim() : "";
+        if (!projectId || !title || !summary) throw new Error("projectId_title_summary_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.lock",
+          projectId,
+          title,
+          summary,
+          category: typeof args.category === "string" ? args.category : undefined,
+          tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+          sourceKind:
+            args.sourceKind === "chat" ||
+            args.sourceKind === "idea" ||
+            args.sourceKind === "choice_card" ||
+            args.sourceKind === "variant_picker" ||
+            args.sourceKind === "annotation" ||
+            args.sourceKind === "manual"
+              ? args.sourceKind
+              : "chat",
+          sourceMessageId: typeof args.sourceMessageId === "string" ? args.sourceMessageId : undefined,
+          sourceWidgetId: typeof args.sourceWidgetId === "string" ? args.sourceWidgetId : undefined,
+          sourceAnnotationId: typeof args.sourceAnnotationId === "string" ? args.sourceAnnotationId : undefined,
+          artifactSnippet: typeof args.artifactSnippet === "string" ? args.artifactSnippet : undefined,
+          userComments: typeof args.userComments === "string" ? args.userComments : undefined,
+        });
+      }
+      case "bf_decision_supersede": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const decisionId = typeof args.decisionId === "string" ? args.decisionId.trim() : "";
+        const newSummary = typeof args.newSummary === "string" ? args.newSummary.trim() : "";
+        if (!projectId || !decisionId || !newSummary) throw new Error("projectId_decisionId_newSummary_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.supersede",
+          projectId,
+          decisionId,
+          newTitle: typeof args.newTitle === "string" ? args.newTitle : undefined,
+          newSummary,
+          category: typeof args.category === "string" ? args.category : undefined,
+          tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+          artifactSnippet: typeof args.artifactSnippet === "string" ? args.artifactSnippet : undefined,
+          userComments: typeof args.userComments === "string" ? args.userComments : undefined,
+        });
+      }
+      case "bf_decision_list": {
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        if (!projectId) throw new Error("projectId_required");
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.list",
+          projectId,
+          includeSuperseded: typeof args.includeSuperseded === "boolean" ? args.includeSuperseded : true,
+        });
+      }
       default:
         throw new Error(`unknown_main_manager_tool:${name}`);
     }
@@ -1144,6 +1267,14 @@ export function createTeamLeadToolExecutor(ctx: TeamLeadToolContext): ToolCallEx
 
   return async ({ name, args }) => {
     switch (name) {
+      case "bf_decision_list": {
+        return ctx.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.list",
+          projectId: project.id,
+          includeSuperseded: typeof args.includeSuperseded === "boolean" ? args.includeSuperseded : false,
+        });
+      }
       case "bf_repo_tree": {
         const rawDepth = typeof args.maxDepth === "number" ? args.maxDepth : 4;
         const tree = listRepoTreeSafe(repoRoot, rawDepth, 400);

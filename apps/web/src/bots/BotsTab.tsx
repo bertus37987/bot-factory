@@ -4,6 +4,7 @@ import type {
   CheckpointRecord,
   DebateMessageRecord,
   DebateRecord,
+  DecisionRecord,
   GitDiffResponse,
   ProjectRecord,
   SelfModKind,
@@ -39,9 +40,10 @@ import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 import { SelfModPanel } from "../phase3/Phase3Panels";
 import { CheckpointsMergePanel } from "../studio/CheckpointsMergePanel";
 import { BotChatStream } from "./BotChatStream";
+import { DecisionLedgerPanel } from "./DecisionLedgerPanel";
 import { TodoBoardView, type TodoCreateInput } from "./TodoBoardView";
 
-export type BotsSubView = "chat_group" | "chat_single" | "board" | "checkpoints" | "selfmod";
+export type BotsSubView = "chat_group" | "chat_single" | "board" | "decisions" | "checkpoints" | "selfmod";
 
 export interface BotsTabProps {
   isVisible: boolean;
@@ -52,6 +54,8 @@ export interface BotsTabProps {
   providers: ProviderSummary[];
   tasks: TaskRecord[];
   goals: TeamGoalRecord[];
+  decisions: DecisionRecord[];
+  highlightedDecisionId?: string | null;
   timelinesByAgent: Record<string, TimelineItem[]>;
   streamingBotTextByAgent: Record<string, string>;
   streamingBotThoughtByAgent: Record<string, string>;
@@ -94,6 +98,8 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
     providers,
     tasks,
     goals,
+    decisions,
+    highlightedDecisionId,
     timelinesByAgent,
     streamingBotTextByAgent,
     streamingBotThoughtByAgent,
@@ -641,6 +647,19 @@ export function BotsTab(props: BotsTabProps): JSX.Element {
             onSelectBot={(agentId) => onSelectSubView("chat_single", agentId)}
             onOpenBrowserItem={onOpenBrowserItem}
           />
+        )}
+
+        {activeSubView === "decisions" && (
+          <div className="bots-workbench-pad">
+            <DecisionLedgerPanel
+              project={activeProject}
+              decisions={decisions}
+              highlightedDecisionId={highlightedDecisionId}
+              onSendCommand={onSendCommand}
+              onOpenBrowserItem={onOpenBrowserItem}
+              onNotifyError={onNotifyError}
+            />
+          </div>
         )}
 
         {activeSubView === "checkpoints" && (

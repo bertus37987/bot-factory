@@ -12,6 +12,9 @@ import {
   type DebateMessageRecord,
   type DebateRecord,
   type DebateStatus,
+  type DecisionRecord,
+  type DecisionSourceKind,
+  type DecisionStatus,
   type MemoryFactRecord,
   type MemoryKind,
   type MemoryRelation,
@@ -29,7 +32,7 @@ import {
   type VerificationVerdict,
 } from "@bot-factory/shared";
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 export interface OutboxEffectRow {
   id: string;
@@ -543,6 +546,30 @@ export class StateDatabase {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_selfmod_status ON self_mod_proposals(status, updated_at);
+
+      CREATE TABLE IF NOT EXISTS decisions (
+        id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        seq_num INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'general',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL CHECK(status IN ('locked','superseded')) DEFAULT 'locked',
+        superseded_by TEXT,
+        source_kind TEXT NOT NULL DEFAULT 'manual',
+        source_message_id TEXT,
+        source_widget_id TEXT,
+        source_annotation_id TEXT,
+        artifact_snippet TEXT,
+        user_comments TEXT,
+        created_by TEXT NOT NULL DEFAULT 'user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (project_id, id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_decisions_project_seq ON decisions(project_id, seq_num);
+      CREATE INDEX IF NOT EXISTS idx_decisions_project_status ON decisions(project_id, status, seq_num);
     `);
 
     // Idempotent v2 column upgrades for pre-existing v1 databases
@@ -2182,6 +2209,181 @@ export class StateDatabase {
       status: String(r.status) as SelfModStatus,
       verificationId: r.verification_id ? String(r.verification_id) : null,
       verificationSummary: r.verification_summary ? String(r.verification_summary) : null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  public createLockedDecision(input: {
+    projectId: string;
+    title: string;
+    summary: string;
+    category?: string;
+    tags?: string[];
+    sourceKind?: DecisionSourceKind;
+    sourceMessageId?: string | null;
+    sourceWidgetId?: string | null;
+    sourceAnnotationId?: string | null;
+    artifactSnippet?: string | null;
+    userComments?: string | null;
+    createdBy?: string;
+    now?: number;
+  }): DecisionRecord {
+    this.assertWritable();
+    const row = this.db
+      .query("SELECT COALESCE(MAX(seq_num), 0) AS max_seq FROM decisions WHERE project_id = ?")
+      .get(input.projectId) as { max_seq: number } | null;
+    const seqNum = Number(row?.max_seq ?? 0) + 1;
+    const id = `DEC-${String(seqNum).padStart(3, "0")}`;
+    const now = input.now ?? Date.now();
+    const record: DecisionRecord = {
+      id,
+      projectId: input.projectId,
+      seqNum,
+      title: input.title,
+      summary: input.summary,
+      category: input.category?.trim() || "general",
+      tags: input.tags ?? [],
+      status: "locked",
+      supersededBy: null,
+      sourceKind: input.sourceKind ?? "manual",
+      sourceMessageId: input.sourceMessageId ?? null,
+      sourceWidgetId: input.sourceWidgetId ?? null,
+      sourceAnnotationId: input.sourceAnnotationId ?? null,
+      artifactSnippet: input.artifactSnippet ?? null,
+      userComments: input.userComments ?? null,
+      createdBy: input.createdBy ?? "user",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.db
+      .query(
+        `INSERT INTO decisions (
+          id, project_id, seq_num, title, summary, category, tags_json, status, superseded_by,
+          source_kind, source_message_id, source_widget_id, source_annotation_id,
+          artifact_snippet, user_comments, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.id,
+        record.projectId,
+        record.seqNum,
+        record.title,
+        record.summary,
+        record.category,
+        JSON.stringify(record.tags),
+        record.status,
+        record.supersededBy,
+        record.sourceKind,
+        record.sourceMessageId,
+        record.sourceWidgetId,
+        record.sourceAnnotationId,
+        record.artifactSnippet,
+        record.userComments,
+        record.createdBy,
+        record.createdAt,
+        record.updatedAt,
+      );
+    return record;
+  }
+
+  public supersedeDecision(input: {
+    projectId: string;
+    oldDecisionId: string;
+    newTitle?: string;
+    newSummary: string;
+    category?: string;
+    tags?: string[];
+    artifactSnippet?: string | null;
+    userComments?: string | null;
+    createdBy?: string;
+    now?: number;
+  }): { superseded: DecisionRecord; replacement: DecisionRecord } {
+    this.assertWritable();
+    const existing = this.getDecision(input.projectId, input.oldDecisionId);
+    if (!existing) {
+      throw new Error(`decision_not_found:${input.oldDecisionId}`);
+    }
+    if (existing.status === "superseded") {
+      throw new Error(`decision_already_superseded:${input.oldDecisionId}:${existing.supersededBy ?? "unknown"}`);
+    }
+    const now = input.now ?? Date.now();
+    const replacement = this.createLockedDecision({
+      projectId: input.projectId,
+      title: input.newTitle?.trim() || existing.title,
+      summary: input.newSummary,
+      category: input.category?.trim() || existing.category,
+      tags: input.tags ?? existing.tags,
+      sourceKind: existing.sourceKind,
+      sourceMessageId: existing.sourceMessageId,
+      sourceWidgetId: existing.sourceWidgetId,
+      sourceAnnotationId: existing.sourceAnnotationId,
+      artifactSnippet: input.artifactSnippet !== undefined ? input.artifactSnippet : existing.artifactSnippet,
+      userComments: input.userComments !== undefined ? input.userComments : existing.userComments,
+      createdBy: input.createdBy ?? "user",
+      now,
+    });
+    this.db
+      .query("UPDATE decisions SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE project_id = ? AND id = ?")
+      .run(replacement.id, now, input.projectId, existing.id);
+    const superseded: DecisionRecord = {
+      ...existing,
+      status: "superseded",
+      supersededBy: replacement.id,
+      updatedAt: now,
+    };
+    return { superseded, replacement };
+  }
+
+  public getDecision(projectId: string, decisionId: string): DecisionRecord | null {
+    const r = this.db
+      .query("SELECT * FROM decisions WHERE project_id = ? AND id = ?")
+      .get(projectId, decisionId) as Record<string, unknown> | null;
+    return r ? this.mapDecision(r) : null;
+  }
+
+  public listDecisions(
+    projectId: string,
+    opts?: { status?: DecisionStatus | "all" },
+  ): DecisionRecord[] {
+    const status = opts?.status ?? "all";
+    const rows =
+      status === "all"
+        ? (this.db
+            .query("SELECT * FROM decisions WHERE project_id = ? ORDER BY seq_num ASC")
+            .all(projectId) as Array<Record<string, unknown>>)
+        : (this.db
+            .query("SELECT * FROM decisions WHERE project_id = ? AND status = ? ORDER BY seq_num ASC")
+            .all(projectId, status) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapDecision(r));
+  }
+
+  private mapDecision(r: Record<string, unknown>): DecisionRecord {
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(String(r.tags_json ?? "[]"));
+      if (Array.isArray(parsed)) tags = parsed.map((v) => String(v));
+    } catch {
+      tags = [];
+    }
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      seqNum: Number(r.seq_num),
+      title: String(r.title),
+      summary: String(r.summary),
+      category: String(r.category ?? "general"),
+      tags,
+      status: String(r.status) as DecisionStatus,
+      supersededBy: r.superseded_by ? String(r.superseded_by) : null,
+      sourceKind: String(r.source_kind ?? "manual") as DecisionSourceKind,
+      sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
+      sourceWidgetId: r.source_widget_id ? String(r.source_widget_id) : null,
+      sourceAnnotationId: r.source_annotation_id ? String(r.source_annotation_id) : null,
+      artifactSnippet: r.artifact_snippet ? String(r.artifact_snippet) : null,
+      userComments: r.user_comments ? String(r.user_comments) : null,
+      createdBy: String(r.created_by ?? "user"),
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };

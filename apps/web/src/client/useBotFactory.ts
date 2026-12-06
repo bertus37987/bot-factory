@@ -7,6 +7,7 @@ import {
   type CheckpointRecord,
   type DebateMessageRecord,
   type DebateRecord,
+  type DecisionRecord,
   type GitDiffResponse,
   type HubConfig,
   type MemoryFactRecord,
@@ -132,6 +133,7 @@ export function useBotFactory() {
 
   const [tasksByProject, setTasksByProject] = useState<Record<string, TaskRecord[]>>({});
   const [goalsByProject, setGoalsByProject] = useState<Record<string, TeamGoalRecord[]>>({});
+  const [decisionsByProject, setDecisionsByProject] = useState<Record<string, DecisionRecord[]>>({});
   const [artifactsByProject, setArtifactsByProject] = useState<Record<string, ArtifactEntry[]>>({});
   const [annotationsByProject, setAnnotationsByProject] = useState<Record<string, AnnotationRecord[]>>({});
   const [timelinesByAgent, setTimelinesByAgent] = useState<Record<string, TimelineItem[]>>({});
@@ -572,6 +574,7 @@ export function useBotFactory() {
               tasks?: TaskRecord[];
               agents?: AgentRecord[];
               goals?: TeamGoalRecord[];
+              decisions?: DecisionRecord[];
             };
             setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
             if (Array.isArray(snap.agents)) {
@@ -585,6 +588,9 @@ export function useBotFactory() {
                 ...prev,
                 [projectId]: mergeGoals(prev[projectId] ?? [], snap.goals!),
               }));
+            }
+            if (Array.isArray(snap.decisions)) {
+              setDecisionsByProject((prev) => ({ ...prev, [projectId]: snap.decisions! }));
             }
           } else if (msg.topic.endsWith(":previews")) {
             const projectId = msg.topic.split(":")[1]!;
@@ -749,6 +755,7 @@ export function useBotFactory() {
                 tasks?: TaskRecord[];
                 agents?: AgentRecord[];
                 goals?: TeamGoalRecord[];
+                decisions?: DecisionRecord[];
               };
               setTasksByProject((prev) => ({ ...prev, [projectId]: snap.tasks ?? [] }));
               if (Array.isArray(snap.agents)) {
@@ -763,9 +770,28 @@ export function useBotFactory() {
                   [projectId]: mergeGoals(prev[projectId] ?? [], snap.goals!),
                 }));
               }
+              if (Array.isArray(snap.decisions)) {
+                setDecisionsByProject((prev) => ({ ...prev, [projectId]: snap.decisions! }));
+              }
               if (activeCodeContextRef.current.projectId === projectId) {
                 scheduleProjectContextRefresh(projectId);
               }
+            } else if (msg.eventType === "decision.locked") {
+              const dec = msg.data as DecisionRecord;
+              if (dec?.id) {
+                setDecisionsByProject((prev) => ({
+                  ...prev,
+                  [projectId]: upsertById(prev[projectId] ?? [], dec),
+                }));
+              }
+            } else if (msg.eventType === "decision.superseded") {
+              const pair = msg.data as { superseded?: DecisionRecord; replacement?: DecisionRecord };
+              setDecisionsByProject((prev) => {
+                let next = prev[projectId] ?? [];
+                if (pair?.superseded?.id) next = upsertById(next, pair.superseded);
+                if (pair?.replacement?.id) next = upsertById(next, pair.replacement);
+                return { ...prev, [projectId]: next };
+              });
             } else if (msg.eventType === "agent.spawned") {
               const bot = msg.data as AgentRecord;
               if (bot?.id) {
@@ -962,6 +988,7 @@ export function useBotFactory() {
     streamingBotThoughtByAgent,
     tasksByProject,
     goalsByProject,
+    decisionsByProject,
     artifactsByProject,
     annotationsByProject,
     timelinesByAgent,
