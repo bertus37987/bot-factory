@@ -519,6 +519,57 @@ export interface QuietStatusProjection {
   }>;
 }
 
+// --- Phase P10: Visual & Interactive Multiple-Choice Decision Cards & Design System Sprint ---
+
+export const ChoiceCardOptionKindSchema = z.enum(["text", "image", "widget"]);
+export type ChoiceCardOptionKind = z.infer<typeof ChoiceCardOptionKindSchema>;
+
+export const DesignSprintStepSchema = z.enum(["layout", "typography", "surfaces", "buttons", "data"]);
+export type DesignSprintStep = z.infer<typeof DesignSprintStepSchema>;
+
+export const ChoiceCardOptionSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(160),
+  description: z.string().max(1200).optional(),
+  kind: ChoiceCardOptionKindSchema.default("text"),
+  imageDataUrl: z.string().max(500_000).optional(),
+  widgetHtml: z.string().max(48_000).optional(),
+  tokens: z.record(z.string(), z.string().max(240)).optional(),
+  codeSnippet: z.string().max(12_000).optional(),
+});
+export type ChoiceCardOption = z.infer<typeof ChoiceCardOptionSchema>;
+
+export const ChoiceCardResponsePayloadSchema = z.object({
+  selectedOptionIds: z.array(z.string().min(1).max(64)).min(1).max(8),
+  commentsByOption: z.record(z.string(), z.string().max(2000)).default({}),
+  customReply: z.string().max(4000).optional(),
+  extractedTokens: z.record(z.string(), z.string().max(240)).default({}),
+  extractedCode: z.string().max(16_000).optional(),
+  frozenSnapshots: z.record(z.string(), z.string().max(24_000)).default({}),
+  decisionId: z.string().max(64).optional(),
+});
+export type ChoiceCardResponsePayload = z.infer<typeof ChoiceCardResponsePayloadSchema>;
+
+export const ChoiceCardRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string().nullable(),
+  agentId: z.string().nullable(),
+  title: z.string(),
+  prompt: z.string(),
+  category: z.string().default("design"),
+  multiSelect: z.boolean().default(false),
+  sprintId: z.string().nullable().default(null),
+  sprintStep: DesignSprintStepSchema.nullable().default(null),
+  sprintStepIndex: z.number().int().min(0).max(5).nullable().default(null),
+  sprintTotalSteps: z.number().int().min(1).max(5).nullable().default(null),
+  options: z.array(ChoiceCardOptionSchema).min(2).max(6),
+  status: z.enum(["open", "answered", "dismissed"]).default("open"),
+  response: ChoiceCardResponsePayloadSchema.nullable().default(null),
+  createdAt: z.number(),
+  answeredAt: z.number().nullable().default(null),
+});
+export type ChoiceCardRecord = z.infer<typeof ChoiceCardRecordSchema>;
+
 // --- Typed WebSocket RPC & Scoped Subscriptions ---
 
 export type SubscriptionTopic =
@@ -759,6 +810,36 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     commandId: z.string(),
     type: z.literal("inbox.dismiss"),
     noticeId: z.string().min(1),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("choice_card.create"),
+    projectId: z.string().optional(),
+    agentId: z.string().optional(),
+    title: z.string().min(1).max(160),
+    prompt: z.string().min(1).max(2000),
+    category: z.string().min(1).max(64).optional(),
+    multiSelect: z.boolean().optional(),
+    sprintId: z.string().optional(),
+    sprintStep: DesignSprintStepSchema.optional(),
+    sprintStepIndex: z.number().int().min(0).max(5).optional(),
+    sprintTotalSteps: z.number().int().min(1).max(5).optional(),
+    options: z.array(ChoiceCardOptionSchema).min(2).max(6),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("choice_card.respond"),
+    cardId: z.string().min(1),
+    selectedOptionIds: z.array(z.string().min(1).max(64)).min(1).max(8),
+    commentsByOption: z.record(z.string(), z.string().max(2000)).optional(),
+    customReply: z.string().max(4000).optional(),
+    frozenSnapshots: z.record(z.string(), z.string().max(24_000)).optional(),
+  }),
+  z.object({
+    commandId: z.string(),
+    type: z.literal("design_sprint.start"),
+    projectId: z.string().optional(),
+    title: z.string().min(1).max(160).optional(),
   }),
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;

@@ -5,6 +5,7 @@ import {
   type AnnotationRecord,
   type ArtifactEntry,
   type CheckpointRecord,
+  type ChoiceCardRecord,
   type DebateMessageRecord,
   type DebateRecord,
   type GitDiffResponse,
@@ -125,6 +126,7 @@ export function useBotFactory() {
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [chatMessages, setChatMessages] = useState<TimelineItem[]>([]);
   const [chatCards, setChatCards] = useState<ArtifactCardEvent[]>([]);
+  const [choiceCards, setChoiceCards] = useState<ChoiceCardRecord[]>([]);
   const [streamingChatText, setStreamingChatText] = useState("");
   const [streamingChatThought, setStreamingChatThought] = useState("");
   const [streamingBotTextByAgent, setStreamingBotTextByAgent] = useState<Record<string, string>>({});
@@ -561,10 +563,17 @@ export function useBotFactory() {
             }
             setHydrated(true);
           } else if (msg.topic === "chat:meta") {
-            const snap = msg.data as { messages: TimelineItem[]; cards?: ArtifactCardEvent[] };
+            const snap = msg.data as {
+              messages: TimelineItem[];
+              cards?: ArtifactCardEvent[];
+              choiceCards?: ChoiceCardRecord[];
+            };
             setChatMessages(snap.messages ?? []);
             if (snap.cards) {
               setChatCards(snap.cards);
+            }
+            if (Array.isArray(snap.choiceCards)) {
+              setChoiceCards(snap.choiceCards);
             }
           } else if (msg.topic.endsWith(":board")) {
             const projectId = msg.topic.split(":")[1]!;
@@ -732,6 +741,9 @@ export function useBotFactory() {
             } else if (msg.eventType === "chat.artifact_card") {
               const card = msg.data as ArtifactCardEvent;
               setChatCards((prev) => (prev.some((c) => c.id === card.id) ? prev : [...prev, card]));
+            } else if (msg.eventType === "choice_card.created" || msg.eventType === "choice_card.updated") {
+              const card = msg.data as ChoiceCardRecord;
+              setChoiceCards((prev) => upsertById(prev, card, false));
             }
           } else if (msg.topic.endsWith(":board")) {
             const projectId = msg.topic.split(":")[1]!;
@@ -956,6 +968,7 @@ export function useBotFactory() {
     providers,
     chatMessages,
     chatCards,
+    choiceCards,
     streamingChatText,
     streamingChatThought,
     streamingBotTextByAgent,

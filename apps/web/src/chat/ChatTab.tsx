@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ChoiceCardRecord,
   GitDiffResponse,
   ProjectRecord,
   QuietStatusProjection,
@@ -19,6 +20,7 @@ import type { ArtifactCardEvent, ProviderSummary } from "../client/useBotFactory
 import { BotAvatar, JobTitlePill } from "../components/BotAvatars";
 import { BrowserPaneIcon, DiffBranchIcon, DocTabIcon } from "../components/BotFactoryIcons";
 import { BotThinkingOrb } from "../components/BotThinkingOrb";
+import { ChoiceCard, type ChoiceCardRespondInput } from "../components/ChoiceCard";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import {
   PrecisionComposer,
@@ -31,6 +33,8 @@ import type { ReasoningEffort } from "../components/ReasoningEffortSlider";
 interface ChatTabProps {
   messages: TimelineItem[];
   cards: ArtifactCardEvent[];
+  choiceCards?: ChoiceCardRecord[];
+  theme?: "dark" | "light";
   streamingText: string;
   streamingThought: string;
   projects: ProjectRecord[];
@@ -62,6 +66,8 @@ interface ChatTabProps {
   onSwitchToBots: (projectId?: string) => void;
   onOpenMemoryStudio: () => void;
   onMergeTask: (projectId: string, taskId: string) => Promise<void>;
+  onRespondChoiceCard?: (input: ChoiceCardRespondInput) => Promise<void>;
+  onStartDesignSprint?: (projectId?: string) => Promise<void>;
 }
 
 function formatTime(ts: number): string {
@@ -78,11 +84,14 @@ function formatTime(ts: number): string {
 
 type StreamEntry =
   | { kind: "message"; ts: number; msg: TimelineItem }
-  | { kind: "card"; ts: number; card: ArtifactCardEvent };
+  | { kind: "card"; ts: number; card: ArtifactCardEvent }
+  | { kind: "choice"; ts: number; choice: ChoiceCardRecord };
 
 export function ChatTab({
   messages,
   cards,
+  choiceCards = [],
+  theme = "dark",
   streamingText,
   streamingThought,
   projects,
@@ -114,6 +123,8 @@ export function ChatTab({
   onSwitchToBots,
   onOpenMemoryStudio,
   onMergeTask,
+  onRespondChoiceCard,
+  onStartDesignSprint,
 }: ChatTabProps) {
   const [busy, setBusy] = useState(false);
   const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
@@ -125,19 +136,32 @@ export function ChatTab({
   useEffect(() => {
     const el = streamRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, cards.length, streamingText, streamingThought, busy]);
+  }, [messages.length, cards.length, choiceCards.length, streamingText, streamingThought, busy]);
 
   const timeline = useMemo<StreamEntry[]>(() => {
     const combined: StreamEntry[] = [
       ...messages.map((msg) => ({ kind: "message" as const, ts: msg.createdAt, msg })),
       ...cards.map((card) => ({ kind: "card" as const, ts: card.createdAt, card })),
+      ...choiceCards.map((choice) => ({ kind: "choice" as const, ts: choice.createdAt, choice })),
     ];
     combined.sort((a, b) => a.ts - b.ts);
     return combined;
-  }, [messages, cards]);
+  }, [messages, cards, choiceCards]);
 
   const handleSend = async (text: string) => {
     if (busy) return;
+    if (text.trim().toLowerCase() === "/sprint" && onStartDesignSprint) {
+      setBusy(true);
+      setActionError(null);
+      try {
+        await onStartDesignSprint(activeProject?.id);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     setActionError(null);
     try {
@@ -168,6 +192,10 @@ export function ChatTab({
       else onOpenBrowser();
     } else if (command === "/spawn-bot" || command === "/verify") {
       onSwitchToBots(activeProject?.id);
+    } else if (command === "/sprint" && onStartDesignSprint) {
+      void onStartDesignSprint(activeProject?.id).catch((err) => {
+        setActionError(err instanceof Error ? err.message : String(err));
+      });
     }
   };
 
@@ -218,6 +246,21 @@ export function ChatTab({
                   <FolderPlus size={14} strokeWidth={1.6} />
                   <span>New Project</span>
                 </button>
+                {onStartDesignSprint && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => {
+                      void onStartDesignSprint(activeProject?.id).catch((err) => {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      });
+                    }}
+                  >
+                    <Sparkles size={13} strokeWidth={1.6} />
+                    <span>Design System Sprint</span>
+                  </button>
+                )}
                 {quietStatus.activeProjects > 0 && (
                   <button type="button" className="btn" onClick={() => onSwitchToBots(activeProject?.id)}>
                     <span>Open Engineering Teams ({quietStatus.runningBots} running)</span>
@@ -235,6 +278,20 @@ export function ChatTab({
           )}
 
           {timeline.map((entry) => {
+            if (entry.kind === "choice") {
+              return (
+                <div key={entry.choice.id} className="chat-choice-wrap">
+                  <ChoiceCard
+                    card={entry.choice}
+                    theme={theme}
+                    onRespond={async (input) => {
+                      if (!onRespondChoiceCard) return;
+                      await onRespondChoiceCard(input);
+                    }}
+                  />
+                </div>
+              );
+            }
             if (entry.kind === "message") {
               const m = entry.msg;
               const isUser = m.role === "user";
