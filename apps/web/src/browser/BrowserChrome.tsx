@@ -1,4 +1,5 @@
 import {
+  Activity,
   AppWindow,
   ArrowLeft,
   ArrowRight,
@@ -9,6 +10,7 @@ import {
   GitCompareArrows,
   Globe,
   Image as ImageIcon,
+  Layers,
   Lock,
   Maximize2,
   Minimize2,
@@ -17,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Terminal,
   X,
 } from "lucide-react";
 import {
@@ -87,6 +90,12 @@ function TabKindIcon({ kind, size = 13 }: { kind: BrowserTabKind; size?: number 
       return <GitCompareArrows size={size} strokeWidth={sw} color={color} />;
     case "web":
       return <Globe size={size} strokeWidth={sw} color={color} />;
+    case "variants":
+      return <Layers size={size} strokeWidth={sw} color={color} />;
+    case "surveillance":
+      return <Activity size={size} strokeWidth={sw} color={color} />;
+    case "terminal":
+      return <Terminal size={size} strokeWidth={sw} color={color} />;
   }
 }
 
@@ -1144,6 +1153,45 @@ export function BrowserChrome({
                     : "Open workspace diff"
                 }
                 onClick={() => openQuickItem({ kind: "diff", target: "diff://HEAD", label: "Git Diff", projectId })}
+              />
+              <QuickItem
+                icon={<Layers size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                primary="UI Variant Picker (/__bf-variant/1..4)"
+                secondary="Cross-Tab Mix & Lock + Unified Feedback"
+                onClick={() =>
+                  openQuickItem({
+                    kind: "variants",
+                    target: "variants://mix",
+                    label: "UI Variant Picker",
+                    projectId,
+                  })
+                }
+              />
+              <QuickItem
+                icon={<Activity size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                primary="Surveillance Grid (Low-FPS)"
+                secondary="Live tiles + DevTools console/network"
+                onClick={() =>
+                  openQuickItem({
+                    kind: "surveillance",
+                    target: "surveillance://grid",
+                    label: "Surveillance Grid",
+                    projectId,
+                  })
+                }
+              />
+              <QuickItem
+                icon={<Terminal size={13} strokeWidth={1.6} color="var(--ink-secondary)" />}
+                primary="Scoped Project Terminal"
+                secondary="Project-scoped CLI with secret redaction"
+                onClick={() =>
+                  openQuickItem({
+                    kind: "terminal",
+                    target: "terminal://repo",
+                    label: "Terminal",
+                    projectId,
+                  })
+                }
               />
             </QuickGroup>
 

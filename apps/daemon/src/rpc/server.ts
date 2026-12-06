@@ -21,7 +21,10 @@ import type { StateDatabase } from "../db/database";
 import { computeWorkspaceGitDiff, listSafeRepoFiles, readSafeRepoFile } from "../git/worktrees";
 import type { L1TargetName, L1TargetSnapshot, LocalSuperHermesMemory } from "../memory/memoryEngine";
 import type { OrchestrationEngine } from "../orchestration/engine";
+import { BrowserSessionPlane } from "../browser/sessionPlane";
+import { lockVariantMixToRepo, type VariantMixSelection, type VariantPinNote } from "../browser/variantRouter";
 import { isPathStrictlyWithinRoot } from "../runtimes/nativeHttpRuntime";
+import { runScopedTerminalCommand } from "../terminal/scopedTerminal";
 
 interface WsClientData {
   id: string;
@@ -171,6 +174,7 @@ export class DaemonServer {
   private unsubscribeCore: (() => void) | null = null;
   private readonly webDistDir: string;
   private readonly scrubber: SecretScrubber;
+  private readonly sessionPlane = new BrowserSessionPlane();
 
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
@@ -387,6 +391,117 @@ export class DaemonServer {
 
         if (url.pathname === "/api/config" && req.method === "GET") {
           return Response.json({ config: this.runtimeCfg.config });
+        }
+
+        // --- Phase P12: Surveillance Grid Sessions ---
+        if (url.pathname === "/api/browser/sessions" && req.method === "GET") {
+          return Response.json({ sessions: this.sessionPlane.listSessions() });
+        }
+        if (url.pathname === "/api/browser/sessions" && req.method === "POST") {
+          try {
+            const body = (await req.json()) as {
+              projectId?: unknown;
+              label?: unknown;
+              url?: unknown;
+              fps?: unknown;
+            };
+            const session = this.sessionPlane.createSession({
+              projectId: typeof body.projectId === "string" ? body.projectId : null,
+              label: typeof body.label === "string" ? body.label : "Preview Tile",
+              url: typeof body.url === "string" ? body.url : "",
+              fps: typeof body.fps === "number" ? body.fps : 1,
+            });
+            return Response.json({ ok: true, session });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+        const survActionMatch = /^\/api\/browser\/sessions\/([^/]+)(?:\/(focus|probe))?$/.exec(url.pathname);
+        if (survActionMatch) {
+          const sid = decodeURIComponent(survActionMatch[1] ?? "");
+          const action = survActionMatch[2];
+          try {
+            if (!action && req.method === "DELETE") {
+              return Response.json({ ok: true, deleted: this.sessionPlane.deleteSession(sid) });
+            }
+            if (action === "focus" && req.method === "POST") {
+              const session = this.sessionPlane.focusSession(sid);
+              return Response.json({ ok: true, session });
+            }
+            if (action === "probe" && req.method === "POST") {
+              const session = await this.sessionPlane.probeFrame(sid);
+              return Response.json({ ok: true, session });
+            }
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        // --- Phase P12: Multi-Tab Variant Mix & Lock -> Decision Ledger ---
+        const variantLockMatch = /^\/api\/projects\/([^/]+)\/variants\/lock$/.exec(url.pathname);
+        if (variantLockMatch && req.method === "POST") {
+          const projectId = decodeURIComponent(variantLockMatch[1] ?? "");
+          const project = this.db.getProject(projectId);
+          if (!project) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          try {
+            const body = (await req.json()) as {
+              title?: unknown;
+              winningVariant?: unknown;
+              mixSelections?: unknown;
+              pins?: unknown;
+              summaryNote?: unknown;
+            };
+            const mixSelections = Array.isArray(body.mixSelections) ? (body.mixSelections as VariantMixSelection[]) : [];
+            const pins = Array.isArray(body.pins) ? (body.pins as VariantPinNote[]) : [];
+            const locked = lockVariantMixToRepo({
+              repoPath: project.repoPath,
+              title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : "UI Variant Mix & Lock",
+              winningVariant: typeof body.winningVariant === "number" ? body.winningVariant : null,
+              mixSelections,
+              pins,
+              summaryNote: typeof body.summaryNote === "string" ? body.summaryNote : undefined,
+            });
+            return Response.json({ ok: true, ...locked });
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
+        }
+
+        // --- Phase P12: Scoped Integrated Terminal Execution ---
+        const termExecMatch = /^\/api\/projects\/([^/]+)\/terminal\/exec$/.exec(url.pathname);
+        if (termExecMatch && req.method === "POST") {
+          const projectId = decodeURIComponent(termExecMatch[1] ?? "");
+          const project = this.db.getProject(projectId);
+          if (!project) {
+            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+          }
+          try {
+            const body = (await req.json()) as { command?: unknown; cwdRel?: unknown; timeoutMs?: unknown };
+            const result = await runScopedTerminalCommand({
+              repoPath: project.repoPath,
+              command: typeof body.command === "string" ? body.command : "",
+              cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
+              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+              scrubber: this.scrubber,
+            });
+            return Response.json(result);
+          } catch (err) {
+            return Response.json(
+              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+              { status: 400 },
+            );
+          }
         }
 
         if (url.pathname === "/api/secrets" && req.method === "GET") {
