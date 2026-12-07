@@ -88,8 +88,15 @@ describe("Phase P15 — Autonomous PR Merge Authority & Persona Self-Review Prun
 
     // pm authorizes when PM oversight approves and blocks when explicitly declined
     expect(
-      evaluateMergeAuthority({ ...basePolicy, mode: "pm", autoMergeOnPass: true }, cleanPass, { pmApproved: true }),
+      evaluateMergeAuthority({ ...basePolicy, mode: "pm", autoMergeOnPass: true }, cleanPass, {
+        pmApproved: true,
+        pmApprovedAt: cleanPass.createdAt + 1,
+      }),
     ).toEqual({ authorized: true, reason: "authorized_by_pm" });
+    // A PM approval with no timestamp is not a real approval
+    expect(
+      evaluateMergeAuthority({ ...basePolicy, mode: "pm", autoMergeOnPass: true }, cleanPass, { pmApproved: true }),
+    ).toEqual({ authorized: false, reason: "pm_approval_missing_timestamp" });
     expect(
       evaluateMergeAuthority({ ...basePolicy, mode: "pm", autoMergeOnPass: true }, cleanPass, { pmApproved: false }),
     ).toEqual({ authorized: false, reason: "awaiting_pm_approval" });

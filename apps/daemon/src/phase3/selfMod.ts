@@ -38,6 +38,32 @@ const PLAINTEXT_SECRET_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }>
 ];
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const IMMUTABLE_HUB_KEYS = ["rootDir", "dbPath", "secretsEnvPath", "defaultProjectsDir"] as const;
+/**
+ * Env keys that rewrite how a child process is loaded or resolved. A provider
+ * `env` map reaching any of these turns a config patch into code execution
+ * (loader injection, PATH shadowing, startup hooks), so they stay operator-only.
+ */
+const FORBIDDEN_PROVIDER_ENV_KEYS: ReadonlySet<string> = new Set([
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SHELL",
+  "IFS",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "RUBYOPT",
+  "PERL5OPT",
+]);
+const FORBIDDEN_PROVIDER_ENV_PREFIXES = ["LD_", "DYLD_", "PYTHON"] as const;
+
+export function isForbiddenProviderEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  if (FORBIDDEN_PROVIDER_ENV_KEYS.has(upper)) return true;
+  return FORBIDDEN_PROVIDER_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 
 function scanForEmbeddedSecrets(
   value: unknown,
@@ -158,6 +184,11 @@ export function validateOpenByosConfigPatch(
       for (const envKey of Object.keys(provider.env)) {
         if (!ENV_VAR_NAME_RE.test(envKey)) {
           errors.push(`provider "${providerId}" env key "${envKey}" is not a valid env var name`);
+        }
+        if (isForbiddenProviderEnvKey(envKey)) {
+          errors.push(
+            `provider_env_forbidden_key: provider "${providerId}" env key "${envKey}" would override the child process execution environment`,
+          );
         }
       }
     }

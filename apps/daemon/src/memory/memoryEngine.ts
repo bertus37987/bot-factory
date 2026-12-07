@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { HubConfig, MemoryFactRecord, MemoryKind } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
 import type { StateDatabase } from "../db/database";
@@ -59,6 +59,30 @@ export interface HybridSearchResult {
 
 const VALID_MEMORY_KINDS = new Set<MemoryKind>(["fact", "preference", "decision", "episode"]);
 
+// A zero, negative, or non-finite cap must never become Infinity: clamp it to the
+// smallest usable budget so every read gauge and write check stays finite.
+export function normalizeL1MaxChars(maxChars: number): number {
+  return Number.isFinite(maxChars) ? Math.max(1, Math.floor(maxChars)) : 1;
+}
+
+function writeFileAtomicSync(filePath: string, content: string): void {
+  const tmpPath = join(
+    dirname(filePath),
+    `.${basename(filePath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  try {
+    writeFileSync(tmpPath, content, "utf8");
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // best-effort temp cleanup
+    }
+    throw error;
+  }
+}
+
 function normalizeMemoryKind(kind: unknown, fallback: MemoryKind = "fact"): MemoryKind {
   return typeof kind === "string" && VALID_MEMORY_KINDS.has(kind as MemoryKind) ? (kind as MemoryKind) : fallback;
 }
@@ -97,7 +121,12 @@ export interface MemoryProvider {
   queuePrefetch(namespace: string, queryHint: string): void;
   prefetch(namespace: string): string;
   readL1File(filePath: string, maxChars: number): { content: string; usedChars: number; maxChars: number; gaugeHeader: string };
-  writeL1File(filePath: string, content: string, maxChars: number): { usedChars: number; maxChars: number };
+  writeL1File(
+    filePath: string,
+    content: string,
+    maxChars: number,
+    target?: L1TargetName,
+  ): { usedChars: number; maxChars: number };
   ingestDocument(params: { docId: string; namespace: string; content: string; metadata?: Record<string, unknown>; instant?: boolean }): Promise<void>;
   search(namespace: string, query: string, limit?: number): { facts: MemoryFactRecord[]; messages: Array<{ id: string; agentId: string; content: string; createdAt: number }> };
   sweepExpired(): number;
@@ -163,33 +192,47 @@ export class LocalSuperHermesMemory implements MemoryProvider {
     const userPath = join(this.memoryDir, this.config.memory.l1Files.globalUser.file);
     const globalPath = join(this.memoryDir, this.config.memory.l1Files.globalMemory.file);
     if (!existsSync(userPath)) {
-      writeFileSync(userPath, "# User Profile\n- Prefers concise, clean-room, anti-bloat TypeScript architectures.\n- Local-first workflow under ~/bot-factory/.\n", "utf8");
+      writeFileAtomicSync(
+        userPath,
+        "# User Profile\n- Prefers concise, clean-room, anti-bloat TypeScript architectures.\n- Local-first workflow under ~/bot-factory/.\n",
+      );
     }
     if (!existsSync(globalPath)) {
-      writeFileSync(globalPath, "# Global Memory\n- Bot-Factory Hub initialized on localhost (127.0.0.1).\n", "utf8");
+      writeFileAtomicSync(
+        globalPath,
+        "# Global Memory\n- Bot-Factory Hub initialized on localhost (127.0.0.1).\n",
+      );
     }
   }
 
   public readL1File(filePath: string, maxChars: number): { content: string; usedChars: number; maxChars: number; gaugeHeader: string } {
+    const limit = normalizeL1MaxChars(maxChars);
     const content = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
     const usedChars = content.length;
-    const pct = Math.min(100, Math.round((usedChars / maxChars) * 100));
+    const pct = Math.min(100, Math.round((usedChars / limit) * 100));
     return {
       content,
       usedChars,
-      maxChars,
-      gaugeHeader: `[${pct}% — ${usedChars}/${maxChars} chars]`,
+      maxChars: limit,
+      gaugeHeader: `[${pct}% — ${usedChars}/${limit} chars]`,
     };
   }
 
-  public writeL1File(filePath: string, content: string, maxChars: number): { usedChars: number; maxChars: number } {
+  public writeL1File(
+    filePath: string,
+    content: string,
+    maxChars: number,
+    target?: L1TargetName,
+  ): { usedChars: number; maxChars: number } {
     const clean = this.scrubber.scrub(content);
-    if (clean.length > maxChars) {
-      throw new Error(`l1_capacity_exceeded: ${clean.length}/${maxChars} chars in ${filePath}. Consolidate before saving.`);
+    const limit = normalizeL1MaxChars(maxChars);
+    if (clean.length > limit) {
+      const label = target ?? "l1";
+      throw new Error(`l1_capacity_exceeded: ${clean.length}/${limit} chars in ${label}. Consolidate before saving.`);
     }
     mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, clean, "utf8");
-    return { usedChars: clean.length, maxChars };
+    writeFileAtomicSync(filePath, clean);
+    return { usedChars: clean.length, maxChars: limit };
   }
 
   /**
@@ -690,7 +733,7 @@ export class LocalSuperHermesMemory implements MemoryProvider {
 
   public updateL1Target(target: L1TargetName, content: string, projectRoot?: string): L1TargetSnapshot {
     const { filePath, maxChars } = this.resolveL1Spec(target, projectRoot);
-    this.writeL1File(filePath, content, maxChars);
+    this.writeL1File(filePath, content, maxChars, target);
     return this.getL1Target(target, projectRoot);
   }
 

@@ -37,6 +37,17 @@ function gitEnv(extra?: Record<string, string>): Record<string, string | undefin
   return { ...process.env, GIT_TERMINAL_PROMPT: "0", ...extra };
 }
 
+/**
+ * `-c` overrides every managed git call goes through.
+ *
+ * - `core.longpaths=true` keeps deep worktree paths addressable on Windows.
+ * - `core.quotePath=false` stops git octal-escaping non-ASCII paths, which the sync helpers
+ *   then hand back as `"/346/227/247name.txt"` after their `\` -> `/` normalization.
+ * - `core.fsmonitor=false` stops a stale fsmonitor daemon from answering `status` inside a
+ *   half-removed worktree.
+ */
+const GIT_CONFIG_FLAGS = ["-c", "core.longpaths=true", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false"];
+
 function finishGitResult(result: GitRunResult, args: string[], allowFail?: boolean): GitRunResult {
   if (result.code !== 0 && !allowFail) {
     throw new Error(`git_${args[0]}_failed(${result.code}): ${result.stderr || result.stdout}`);
@@ -51,7 +62,7 @@ function runGitSync(
 ): GitRunResult {
   let proc;
   try {
-    proc = Bun.spawnSync(["git", "-c", "core.longpaths=true", ...args], {
+    proc = Bun.spawnSync(["git", ...GIT_CONFIG_FLAGS, ...args], {
       cwd,
       env: gitEnv(opts?.env),
       stdin: "ignore",
@@ -77,7 +88,7 @@ async function runGitRaw(
 ): Promise<GitRunResult> {
   let proc;
   try {
-    proc = Bun.spawn(["git", "-c", "core.longpaths=true", "-c", "core.quotePath=false", ...args], {
+    proc = Bun.spawn(["git", ...GIT_CONFIG_FLAGS, ...args], {
       cwd,
       env: gitEnv(opts?.env),
       stdin: "ignore",
@@ -249,6 +260,7 @@ function ensureProjectRepo(repoPath: string, name: string): void {
   }
   runGitSync(["config", "core.longpaths", "true"], repoPath);
   runGitSync(["config", "core.autocrlf", "false"], repoPath);
+  runGitSync(["config", "core.fsmonitor", "false"], repoPath);
   runGitSync(["config", "user.name", "Bot Factory"], repoPath);
   runGitSync(["config", "user.email", "bot-factory@local"], repoPath);
   runGitSync(["config", "commit.gpgsign", "false"], repoPath);
@@ -515,6 +527,18 @@ function subagentBaseRefName(branch: string): string {
   return `refs/bot-factory/subagent-base/${hash}`;
 }
 
+const WORKTREE_LOCK_REASON = "bf-managed";
+
+/**
+ * Managed worktrees are created with `--lock`, which marks them as bf-owned but also makes
+ * `git worktree remove --force` exit 128 ("cannot remove a locked working tree"). Call this
+ * immediately before every remove so locked trees go away with exit 0. Unlocking a tree that
+ * has no lock entry also exits non-zero, which is why this is best-effort.
+ */
+function unlockWorktree(repoPath: string, worktreePath: string): void {
+  runGitSync(["worktree", "unlock", worktreePath], repoPath, { allowFail: true });
+}
+
 export function createBotWorktree(params: {
   projectRoot: string;
   repoPath: string;
@@ -530,13 +554,17 @@ export function createBotWorktree(params: {
     worktreePath = join(worktreesRoot, `wt-${shortId}`);
   }
   const branch = `bf/${shortId}`;
-  runGitSync(["worktree", "add", "-b", branch, worktreePath, "HEAD"], params.repoPath);
+  runGitSync(
+    ["worktree", "add", "--lock", "--reason", WORKTREE_LOCK_REASON, "-b", branch, worktreePath, "HEAD"],
+    params.repoPath,
+  );
   return { worktreePath, branch };
 }
 
 export function removeBotWorktree(repoPath: string, worktreePath: string): void {
   let removeError: Error | null = null;
   if (existsSync(worktreePath)) {
+    unlockWorktree(repoPath, worktreePath);
     const sab = process.platform === "win32" ? new Int32Array(new SharedArrayBuffer(4)) : null;
     const maxAttempts = process.platform === "win32" ? 5 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -713,7 +741,10 @@ export async function createSubagentWorktree(params: {
   }
 
   const startPoint = await captureParentSnapshotCommit(params.parentWorktreePath, parentHeadSha);
-  await runGit(["worktree", "add", "-b", branch, worktreePath, startPoint], params.parentWorktreePath);
+  await runGit(
+    ["worktree", "add", "--lock", "--reason", WORKTREE_LOCK_REASON, "-b", branch, worktreePath, startPoint],
+    params.parentWorktreePath,
+  );
   const baseCommitSha = (await runGit(["rev-parse", "HEAD"], worktreePath)).stdout;
   await runGit(["update-ref", subagentBaseRefName(branch), baseCommitSha], worktreePath, { allowFail: true });
 
@@ -729,6 +760,8 @@ export async function cleanupSubagentWorktree(params: {
   branch?: string | null;
 }): Promise<void> {
   if (params.worktreePath) {
+    // Paired with the `--lock` on `worktree add`: a locked tree cannot be removed.
+    unlockWorktree(params.repoPath, params.worktreePath);
     removeBotWorktree(params.repoPath, params.worktreePath);
   }
   if (params.branch) {
@@ -1505,6 +1538,7 @@ export function listSafeRepoFiles(targetRoot: string, maxFiles = 500): RepoFileE
   if (!targetRoot || !existsSync(targetRoot) || maxFiles <= 0) return out;
 
   const walk = (dir: string): void => {
+    if (out.length >= maxFiles) return;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -1512,6 +1546,8 @@ export function listSafeRepoFiles(targetRoot: string, maxFiles = 500): RepoFileE
       return;
     }
     for (const entry of entries) {
+      // Stop walking/statting the moment the cap is reached instead of scanning the whole repo.
+      if (out.length >= maxFiles) return;
       if (entry.isDirectory()) {
         if (SAFE_REPO_SKIP_DIRS.has(entry.name.toLowerCase()) || isSensitiveRepoBasename(entry.name)) continue;
         walk(join(dir, entry.name));
@@ -1620,29 +1656,31 @@ function parsePorcelainStatusZ(stdout: string): GitStatusEntry[] {
   return out;
 }
 
-function parseNumstatPath(raw: string): string {
-  let p = raw.trim();
-  const braceRename = /^(.*)\{(.*?) => (.*?)\}(.*)$/.exec(p);
-  if (braceRename) {
-    p = `${braceRename[1]}${braceRename[3]}${braceRename[4]}`;
-  } else if (p.includes("=>")) {
-    p = p.slice(p.lastIndexOf("=>") + 2).trim();
-  }
-  return p.replace(/^"|"$/g, "").replace(/\\/g, "/");
-}
-
-async function readNumstatAsync(targetRoot: string): Promise<Map<string, { added: number; removed: number }>> {
+/**
+ * Parse `git diff --numstat -z`. With `-z` records are NUL-terminated and unquoted:
+ * `added\tremoved\t<path>\0`, and for a rename or copy `added\tremoved\t\0<oldPath>\0<newPath>\0`.
+ * The absence of quoting is what makes non-ASCII paths survive; the old newline parser needed a
+ * `" => "` heuristic that a legitimate POSIX filename can defeat.
+ */
+function parseNumstatZ(stdout: string): Map<string, { added: number; removed: number }> {
   const map = new Map<string, { added: number; removed: number }>();
-  let res = await runGit(["diff", "--numstat", "HEAD"], targetRoot, { allowFail: true });
-  if (res.code !== 0) {
-    res = await runGit(["diff", "--numstat"], targetRoot, { allowFail: true });
-  }
-  if (res.code !== 0) return map;
-  for (const line of res.stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const [rawAdded, rawRemoved, ...rest] = line.split("\t");
-    if (!rawAdded || !rawRemoved || rest.length === 0) continue;
-    const filePath = parseNumstatPath(rest.join("\t"));
+  if (!stdout) return map;
+  const fields = stdout.split("\0");
+  for (let i = 0; i < fields.length; i += 1) {
+    const head = fields[i] ?? "";
+    const firstTab = head.indexOf("\t");
+    if (firstTab < 0) continue;
+    const secondTab = head.indexOf("\t", firstTab + 1);
+    if (secondTab < 0) continue;
+    const rawAdded = head.slice(0, firstTab);
+    const rawRemoved = head.slice(firstTab + 1, secondTab);
+    let rawPath = head.slice(secondTab + 1);
+    if (!rawPath) {
+      // Rename/copy: the old path is the next field, the new path the one after it.
+      rawPath = fields[i + 2] ?? "";
+      i += 2;
+    }
+    const filePath = rawPath.replace(/\\/g, "/");
     if (!filePath || isSensitiveRepoRelPath(filePath)) continue;
     map.set(filePath, {
       added: rawAdded === "-" ? 0 : Number.parseInt(rawAdded, 10) || 0,
@@ -1650,6 +1688,17 @@ async function readNumstatAsync(targetRoot: string): Promise<Map<string, { added
     });
   }
   return map;
+}
+
+async function readNumstatAsync(targetRoot: string): Promise<Map<string, { added: number; removed: number }>> {
+  let res = await runGitRaw(["--no-optional-locks", "diff", "--numstat", "-z", "HEAD"], targetRoot, {
+    allowFail: true,
+  });
+  if (res.code !== 0) {
+    res = await runGitRaw(["--no-optional-locks", "diff", "--numstat", "-z"], targetRoot, { allowFail: true });
+  }
+  if (res.code !== 0) return new Map();
+  return parseNumstatZ(res.stdout);
 }
 
 function parseUnifiedDiffMap(stdout: string): Map<string, string> {
@@ -1687,9 +1736,9 @@ function parseUnifiedDiffMap(stdout: string): Map<string, string> {
 }
 
 async function readUnifiedDiffMapAsync(targetRoot: string): Promise<Map<string, string>> {
-  let res = await runGitRaw(["diff", "--unified=3", "HEAD"], targetRoot, { allowFail: true });
+  let res = await runGitRaw(["--no-optional-locks", "diff", "--unified=3", "HEAD"], targetRoot, { allowFail: true });
   if (res.code !== 0) {
-    res = await runGitRaw(["diff", "--unified=3"], targetRoot, { allowFail: true });
+    res = await runGitRaw(["--no-optional-locks", "diff", "--unified=3"], targetRoot, { allowFail: true });
   }
   if (res.code !== 0) return new Map();
   return parseUnifiedDiffMap(res.stdout);
@@ -1749,7 +1798,11 @@ export async function computeWorkspaceGitDiff(
 
   const files: GitDiffFileSummary[] = [];
   let untrackedInsertions = 0;
-  for (const entry of entries.sort((a, b) => a.path.localeCompare(b.path)).slice(0, DIFF_MAX_FILES)) {
+  const sortedEntries = entries.sort((a, b) => a.path.localeCompare(b.path));
+  // `files` is capped at DIFF_MAX_FILES so one giant run cannot blow up the response, but the
+  // reported count is the real number of changed paths, not the number that fit in the list.
+  const filesChanged = sortedEntries.length;
+  for (const entry of sortedEntries.slice(0, DIFF_MAX_FILES)) {
     const counts = numstat.get(entry.path) ?? { added: 0, removed: 0 };
     let patch = "";
     let added = counts.added;
@@ -1778,5 +1831,5 @@ export async function computeWorkspaceGitDiff(
     deletions += counts.removed;
   }
 
-  return { branch, filesChanged: files.length, insertions, deletions, files };
+  return { branch, filesChanged, insertions, deletions, files };
 }

@@ -55,6 +55,7 @@ import {
   type SelfReviewSeverity,
   type TaskRecord,
   type TaskStatus,
+  type TeamGoalStatus,
   type TeamTemplateMember,
   type TeamTemplateRecord,
   type TimelineItem,
@@ -101,6 +102,17 @@ export interface AdmissionRow {
   updatedAt: number;
 }
 
+export interface TeamGoalRow {
+  goalId: string;
+  projectId: string;
+  goal: string;
+  status: TeamGoalStatus;
+  taskIds: string[];
+  reported: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 function escapeLikePattern(input: string): string {
   return input.replace(/[\\%_]/g, "\\$&");
 }
@@ -119,6 +131,17 @@ export interface DatabaseRecoveryInfo {
 
 const BACKUP_FILE_PATTERN = /^db-\d+-\d+\.sqlite$/;
 let backupSequenceCounter = 0;
+
+// Bounded `SQLITE_BUSY` retry for `runAtomicWrite`. `busy_timeout` already waits out short
+// contention; these retries cover a competing writer that outlives it (a stale-lock takeover,
+// an operator running `sqlite3 state.db`, a doctor pass).
+const WRITE_BUSY_MAX_RETRIES = 4;
+const WRITE_BUSY_BACKOFF_MS = 25;
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMsSync(ms: number): void {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
 
 function isFtsOnlyIntegrityError(details: string[]): boolean {
   const lines = details
@@ -768,6 +791,18 @@ export class StateDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 
+      CREATE TABLE IF NOT EXISTS team_goals (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        status TEXT NOT NULL,
+        task_ids_json TEXT NOT NULL,
+        reported INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_goals_project_status ON team_goals(project_id, status, updated_at);
+
       CREATE TABLE IF NOT EXISTS annotations (
         id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1100,6 +1135,7 @@ export class StateDatabase {
     this.ensureColumn("agents", "subagent_mode", "TEXT");
     this.ensureColumn("tasks", "depends_on_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("tasks", "auto_retry_count", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("tasks", "is_autonomous", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("tasks", "pm_approved_at", "INTEGER");
     this.ensureColumn("tasks", "pm_approved_by", "TEXT");
 
@@ -1317,11 +1353,49 @@ export class StateDatabase {
     );
   }
 
+  private isSqliteBusyError(err: unknown): boolean {
+    const code = (err as { code?: unknown })?.code;
+    if (code === "SQLITE_BUSY" || code === "SQLITE_BUSY_SNAPSHOT" || code === "SQLITE_LOCKED") {
+      return true;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return /SQLITE_BUSY|database (?:table )?is locked/i.test(msg);
+  }
+
+  /**
+   * Run `fn` inside one explicit `BEGIN IMMEDIATE` transaction.
+   *
+   * A deferred `BEGIN` takes the write lock only at the first write statement, so a
+   * read-then-write upgrade against a competing writer fails with `SQLITE_BUSY_SNAPSHOT`,
+   * which `busy_timeout` never retries and which reaches the caller as a command failure.
+   * `BEGIN IMMEDIATE` takes the write lock up front, so a competitor shows up as a plain
+   * `SQLITE_BUSY` that `runAtomicWrite` retries a bounded number of times.
+   */
   public runAtomicWrite<T>(fn: () => T): T {
     this.assertWritable();
-    const tx = this.db.transaction(() => fn());
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return this.runImmediateWrite(fn);
+      } catch (err) {
+        if (attempt >= WRITE_BUSY_MAX_RETRIES || !this.isSqliteBusyError(err)) {
+          throw err;
+        }
+        sleepMsSync(WRITE_BUSY_BACKOFF_MS * (attempt + 1));
+      }
+    }
+  }
+
+  private runImmediateWrite<T>(fn: () => T): T {
+    let result: T | undefined;
+    const tx = this.db.transaction(() => {
+      result = fn();
+    });
+    const exec = (): T => {
+      tx.immediate();
+      return result as T;
+    };
     try {
-      return tx();
+      return exec();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const code = (err as { code?: unknown })?.code;
@@ -1334,7 +1408,7 @@ export class StateDatabase {
       if (ftsError || (corruptError && !this.ftsStale)) {
         this.detachFtsTriggers();
         try {
-          return tx();
+          return exec();
         } catch (retryErr) {
           const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
           const retryCode = (retryErr as { code?: unknown })?.code;
@@ -1357,6 +1431,7 @@ export class StateDatabase {
     unknownAdmissions: number;
     resetAgents: number;
     resetSelfMods: number;
+    requeuedTasks: number;
   } {
     return this.runAtomicWrite(() => {
       const now = Date.now();
@@ -1372,11 +1447,20 @@ export class StateDatabase {
       const sm = this.db
         .query("UPDATE self_mod_proposals SET status = 'staged', updated_at = ? WHERE status = 'verifying'")
         .run(now);
+      // A crash mid-task leaves tasks 'claimed' while the agent that owned them was just
+      // reset to 'idle' above. Requeue those tasks so they are never stranded; the
+      // assigned agent is preserved so the same peer resumes its own work.
+      const tq = this.db
+        .query(
+          "UPDATE tasks SET status = 'ready', updated_at = ? WHERE status = 'claimed' AND (assigned_agent_id IS NULL OR assigned_agent_id IN (SELECT id FROM agents WHERE status = 'idle'))",
+        )
+        .run(now);
       return {
         retiredEffects: eff.changes,
         unknownAdmissions: adm.changes,
         resetAgents: ag.changes,
         resetSelfMods: sm.changes,
+        requeuedTasks: tq.changes,
       };
     });
   }
@@ -2158,6 +2242,97 @@ export class StateDatabase {
     this.db
       .query("UPDATE tasks SET pm_approved_at = NULL, pm_approved_by = NULL WHERE id = ? AND pm_approved_at IS NOT NULL")
       .run(taskId);
+  }
+
+  public markTaskAutonomousDb(taskId: string): void {
+    this.assertWritable();
+    this.db.query("UPDATE tasks SET is_autonomous = 1 WHERE id = ?").run(taskId);
+  }
+
+  public listAutonomousTaskIds(projectId?: string): string[] {
+    const rows = (
+      projectId
+        ? (this.db
+            .query("SELECT id FROM tasks WHERE is_autonomous = 1 AND project_id = ? ORDER BY created_at ASC")
+            .all(projectId) as Array<{ id: string }>)
+        : (this.db.query("SELECT id FROM tasks WHERE is_autonomous = 1 ORDER BY created_at ASC").all() as Array<{
+            id: string;
+          }>)
+    );
+    return rows.map((r) => String(r.id));
+  }
+
+  // --- Team Goals (durable across daemon restarts) ---
+
+  public upsertTeamGoal(goal: TeamGoalRow): void {
+    this.assertWritable();
+    this.db
+      .query(
+        `INSERT INTO team_goals (id, project_id, goal, status, task_ids_json, reported, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           task_ids_json = excluded.task_ids_json,
+           reported = excluded.reported,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        goal.goalId,
+        goal.projectId,
+        goal.goal,
+        goal.status,
+        JSON.stringify(goal.taskIds),
+        goal.reported ? 1 : 0,
+        goal.createdAt,
+        goal.updatedAt,
+      );
+  }
+
+  public listTeamGoals(projectId?: string): TeamGoalRow[] {
+    const rows = (
+      projectId
+        ? (this.db
+            .query("SELECT * FROM team_goals WHERE project_id = ? ORDER BY updated_at DESC")
+            .all(projectId) as Array<Record<string, unknown>>)
+        : (this.db.query("SELECT * FROM team_goals ORDER BY updated_at DESC").all() as Array<Record<string, unknown>>)
+    );
+    return rows.map((r) => this.mapTeamGoal(r));
+  }
+
+  public getActiveTeamGoal(projectId: string): TeamGoalRow | null {
+    const row = this.db
+      .query(
+        "SELECT * FROM team_goals WHERE project_id = ? AND status = 'active' ORDER BY updated_at DESC LIMIT 1",
+      )
+      .get(projectId) as Record<string, unknown> | null;
+    return row ? this.mapTeamGoal(row) : null;
+  }
+
+  public listUnreportedTeamGoals(): TeamGoalRow[] {
+    const rows = this.db
+      .query("SELECT * FROM team_goals WHERE reported = 0 ORDER BY updated_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTeamGoal(r));
+  }
+
+  private mapTeamGoal(r: Record<string, unknown>): TeamGoalRow {
+    let taskIds: string[] = [];
+    try {
+      const parsed = JSON.parse(String(r.task_ids_json ?? "[]"));
+      if (Array.isArray(parsed)) taskIds = parsed.map((v) => String(v));
+    } catch {
+      taskIds = [];
+    }
+    return {
+      goalId: String(r.id),
+      projectId: String(r.project_id),
+      goal: String(r.goal),
+      status: String(r.status) as TeamGoalStatus,
+      taskIds,
+      reported: Number(r.reported ?? 0) === 1,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
   }
 
   public hasInFlightTaskMergeEffect(taskId: string): boolean {
@@ -3361,6 +3536,32 @@ export class StateDatabase {
     const rows = this.db
       .query("SELECT * FROM choice_cards ORDER BY created_at DESC, rowid DESC LIMIT ?")
       .all(limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((r) => this.mapChoiceCard(r));
+  }
+
+  /**
+   * Project-scoped choice-card history for REST routes. `status` filters to a single card
+   * state, or `"all"` for every state. Returned oldest-first, like `listChoiceCards`.
+   */
+  public listProjectChoiceCards(
+    projectId: string,
+    status: ChoiceCardRecord["status"] | "all" = "all",
+    limit = 200,
+  ): ChoiceCardRecord[] {
+    const cappedLimit = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 200;
+    const rows = (
+      status === "all"
+        ? this.db
+            .query(
+              "SELECT * FROM choice_cards WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            )
+            .all(projectId, cappedLimit)
+        : this.db
+            .query(
+              "SELECT * FROM choice_cards WHERE project_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            )
+            .all(projectId, status, cappedLimit)
+    ) as Array<Record<string, unknown>>;
     return rows.reverse().map((r) => this.mapChoiceCard(r));
   }
 

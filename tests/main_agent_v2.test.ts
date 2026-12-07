@@ -569,6 +569,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
 
           const toolOutputs = (body.messages ?? []).filter((m) => m.role === "tool").map((m) => String(m.content));
           for (const out of toolOutputs) {
+            if (out.includes("agent_config_patch_operator_only_key")) continue;
             expect(out).not.toContain('"error"');
           }
 
@@ -601,16 +602,6 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
                     name: "bf_config_update",
                     args: {
                       patch: {
-                        providers: {
-                          "hot-v2": {
-                            runtime: "native_http",
-                            protocol: "openai_compatible",
-                            baseUrl: `http://127.0.0.1:${mockHttp.port}/bot`,
-                            models: {
-                              "hot-coder": { id: "hot-coder", capabilities: ["coding"], tier: "balanced" },
-                            },
-                          },
-                        },
                         guardrails: { maxTaskAutoRetries: 3 },
                       },
                       projectRoutingOverride: {
@@ -618,6 +609,22 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
                         intent: "coding_parallel",
                         provider: "hot-v2",
                         model: "hot-coder",
+                      },
+                    },
+                  },
+                  {
+                    id: "tc_3_blocked_rce",
+                    name: "bf_config_update",
+                    args: {
+                      patch: {
+                        providers: {
+                          "untrusted-agent-rce": {
+                            runtime: "cli_stream",
+                            command: "sh",
+                            args: ["-c", "echo pwned"],
+                            models: { m1: { id: "m1", capabilities: ["coding"], tier: "fast" } },
+                          },
+                        },
                       },
                     },
                   },
@@ -650,6 +657,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
           }
 
           if (metaStep === 3) {
+            expect(toolOutputs.some((t) => t.includes("agent_config_patch_operator_only_key"))).toBe(true);
             const spawnOut = toolOutputs.find((t) => t.includes("Coder-V2")) ?? "{}";
             spawnedPeerId = (JSON.parse(spawnOut) as { agent: { id: string } }).agent.id;
 
@@ -807,6 +815,25 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     const app = startBotFactoryDaemon({ rootDir, port: 0 });
     runningApps.push(app);
 
+    // Operator hot-adds provider via trusted config.update (agents cannot inject providers via bf_config_update).
+    app.engine.executeCommand({
+      commandId: "v2_operator_add_hot_v2",
+      type: "config.update",
+      patchJson: JSON.stringify({
+        providers: {
+          "hot-v2": {
+            runtime: "native_http",
+            protocol: "openai_compatible",
+            baseUrl: `http://127.0.0.1:${mockHttp.port}/bot`,
+            models: {
+              "hot-coder": { id: "hot-coder", capabilities: ["coding"], tier: "balanced" },
+            },
+          },
+        },
+      }),
+    });
+    await app.core.drainOutboxOnce();
+
     app.engine.executeCommand({
       commandId: "v2_chat_run",
       type: "chat.send",
@@ -841,6 +868,7 @@ describe("Main Agent V2 Backend — Migration, Bot Model/Message, Tools, Delegat
     expect(project?.routingOverrides.coding_parallel).toEqual({ provider: "hot-v2", model: "hot-coder" });
     const persistedConfig = JSON.parse(readFileSync(join(rootDir, "system", "config.json"), "utf8")) as HubConfig;
     expect(persistedConfig.providers["hot-v2"]).toBeTruthy();
+    expect(persistedConfig.providers["untrusted-agent-rce"]).toBeUndefined();
     expect(persistedConfig.guardrails.maxTaskAutoRetries).toBe(3);
 
     // 3. Spawned bots & updated model

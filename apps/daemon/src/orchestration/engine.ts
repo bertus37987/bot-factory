@@ -70,6 +70,7 @@ import { PersonaSelfReviewLoop } from "../memory/selfReviewLoop";
 import { runCodeModeEval } from "../mcp/codeModeSandbox";
 import { probeMachineProfile } from "../system/machineProfile";
 import { BoundaryTracer } from "../tracing/boundaryTracer";
+import { globalProviderQuotaStore } from "../runtimes/quotaTelemetry";
 import { runDynamicIdeaBrainstorm } from "./ideaPipeline";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
 import {
@@ -208,6 +209,7 @@ export class OrchestrationEngine {
           pmApproved: Boolean(freshTask.pmApprovedAt),
           pmApprovedAt: freshTask.pmApprovedAt ?? null,
           expectedTaskId: taskId,
+          openConflictForTask: this.hasOpenDecisionConflictForTask(projectId, taskId),
         });
         if (!decision.authorized) return;
         try {
@@ -269,6 +271,8 @@ export class OrchestrationEngine {
         }
       },
     });
+    // Restore persisted team goals & autonomous task flags before any dispatch happens.
+    this.autonomyLoop.rehydrate();
     this.acpRuntime.setOnSessionExit?.((sessionId) => {
       this.handleAcpSessionExit(sessionId);
     });
@@ -332,6 +336,13 @@ export class OrchestrationEngine {
     this.cliRuntime?.setConfig(newConfig);
     this.memory.setConfig(newConfig);
     this.reloadSecrets();
+    const quotaStore = globalProviderQuotaStore as typeof globalProviderQuotaStore & {
+      pruneRemovedProviders?: (providerNames: string[]) => void;
+    };
+    const prune = quotaStore.pruneRemovedProviders;
+    if (typeof prune === "function") {
+      prune.call(quotaStore, Object.keys(newConfig.providers));
+    }
   }
 
   public setBoundPort(port: number): void {
@@ -1018,9 +1029,14 @@ export class OrchestrationEngine {
 
   public executeCommand(cmd: RpcCommand): unknown {
     // Receipt short-circuit BEFORE any pre-commit I/O (T3 idempotency invariant)
-    const existingReceipt = this.db.getCommandReceipt(cmd.commandId);
-    if (existingReceipt !== null) {
-      return existingReceipt;
+    const existingReceipt = this.db.getCommandReceiptRecord(cmd.commandId);
+    if (existingReceipt.found) {
+      if (existingReceipt.commandType !== cmd.type) {
+        throw new Error(
+          `command_id_type_mismatch:${cmd.commandId}:${existingReceipt.commandType}!=${cmd.type}`,
+        );
+      }
+      return existingReceipt.result;
     }
 
     switch (cmd.type) {
@@ -3833,7 +3849,32 @@ export class OrchestrationEngine {
     }));
   }
 
-  private listProjectCheckpoints(projectId: string, agentId?: string): CheckpointRecord[] {
+  public listProjectChoiceCards(
+    projectId: string,
+    status?: "open" | "answered" | "dismissed" | "all",
+    limit = 100,
+  ): ChoiceCardRecord[] {
+    const wanted = status && status !== "all" ? status : null;
+    const rows = (
+      wanted
+        ? this.db.db
+            .query(
+              "SELECT id FROM choice_cards WHERE project_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            )
+            .all(projectId, wanted, limit)
+        : this.db.db
+            .query("SELECT id FROM choice_cards WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?")
+            .all(projectId, limit)
+    ) as Array<{ id: string }>;
+    const cards: ChoiceCardRecord[] = [];
+    for (const row of rows.reverse()) {
+      const card = this.db.getChoiceCard(String(row.id));
+      if (card) cards.push(card);
+    }
+    return cards;
+  }
+
+  public listProjectCheckpoints(projectId: string, agentId?: string): CheckpointRecord[] {
     const rows = agentId
       ? (this.db.db
           .query(
@@ -4241,7 +4282,8 @@ export class OrchestrationEngine {
     }
 
     const cleanComments: Record<string, string> = {};
-    for (const [optId, rawText] of Object.entries(cmd.commentsByOption ?? {})) {
+    for (const [rawOptId, rawText] of Object.entries(cmd.commentsByOption ?? {})) {
+      const optId = String(rawOptId).trim();
       if (!optionById.has(optId)) continue;
       const scrubbed = this.scrubber.scrub(String(rawText ?? "").trim());
       if (scrubbed.length > 0) {
@@ -4264,7 +4306,8 @@ export class OrchestrationEngine {
     }
 
     const cleanSnapshots: Record<string, string> = {};
-    for (const [optId, snap] of Object.entries(cmd.frozenSnapshots ?? {})) {
+    for (const [rawOptId, snap] of Object.entries(cmd.frozenSnapshots ?? {})) {
+      const optId = String(rawOptId).trim();
       if (!optionById.has(optId)) continue;
       const text = this.scrubber.scrub(String(snap ?? "").trim());
       if (text.length > 0) {
@@ -4467,6 +4510,15 @@ export class OrchestrationEngine {
     const projectId = cmd.projectId ? (this.db.getProject(cmd.projectId)?.id ?? null) : null;
     if (cmd.projectId && !projectId) {
       throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+    // Only one sprint may be in flight per project: an open sprint card blocks a new sprint.
+    if (projectId) {
+      const activeSprintCard = this.db
+        .listProjectChoiceCards(projectId, "open")
+        .find((card) => Boolean(card.sprintId));
+      if (activeSprintCard?.sprintId) {
+        throw new Error(`design_sprint_already_active:${activeSprintCard.sprintId}`);
+      }
     }
     const tpl = getDesignSprintRoundTemplate(0);
     if (!tpl) {
@@ -5532,6 +5584,16 @@ export class OrchestrationEngine {
     return this.db.getProjectMergePolicy(projectId) ?? defaultProjectMergePolicy(projectId);
   }
 
+  /**
+   * True when the project has an unresolved decision conflict that covers this task
+   * (or is project-wide). Auto-merge fails closed while the ledger is in flux.
+   */
+  public hasOpenDecisionConflictForTask(projectId: string, taskId: string): boolean {
+    return this.db
+      .listDecisionConflicts({ projectId, status: "open" })
+      .some((conflict) => conflict.taskId === null || conflict.taskId === taskId);
+  }
+
   public listProjectSelfReviews(
     projectId: string,
     opts?: { agentId?: string; status?: "active" | "pruned" },
@@ -5668,6 +5730,7 @@ export class OrchestrationEngine {
           pmApproved: true,
           pmApprovedAt: now,
           expectedTaskId: task.id,
+          openConflictForTask: this.hasOpenDecisionConflictForTask(project.id, task.id),
         }).authorized;
 
       if (canAutoMerge && branch) {

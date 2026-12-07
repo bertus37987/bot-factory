@@ -5,6 +5,8 @@ import type { Server, ServerWebSocket } from "bun";
 import {
   newId,
   RpcCommandSchema,
+  SubscriptionTopicSchema,
+  type ChoiceCardRecord,
   type DecisionRecord,
   type ProjectRecord,
   type SubscriptionTopic,
@@ -41,6 +43,8 @@ import type { OrchestrationEngine } from "../orchestration/engine";
 import { BrowserSessionPlane } from "../browser/sessionPlane";
 import {
   buildVariantMixDecisionSummary,
+  proxyVariantRequest,
+  VariantSlotRegistry,
   type VariantMixSelection,
   type VariantPinNote,
 } from "../browser/variantRouter";
@@ -49,6 +53,8 @@ import { globalProviderQuotaStore } from "../runtimes/quotaTelemetry";
 import { probeMachineProfile } from "../system/machineProfile";
 import { PtySessionManager } from "../terminal/ptySessionManager";
 import { runScopedTerminalCommand } from "../terminal/scopedTerminal";
+import { TopicEventRingBuffer, type BufferedTopicEvent } from "./eventBuffer";
+import { buildEndpointsCatalog, buildOpenApiSpec } from "./openapi";
 
 interface WsClientData {
   id: string;
@@ -197,22 +203,83 @@ export function resolveSafeProjectFile(projectRoot: string, relPath: string): st
   return topCheck.absTarget;
 }
 
-function isAllowedLocalOrigin(req: Request, boundPort: number): boolean {
-  const hostHeader = (req.headers.get("host") ?? "").toLowerCase();
-  if (hostHeader && !/^((127\.0\.0\.1|localhost|\[::1\])(:\d+)?)$/.test(hostHeader)) {
-    return false;
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const LOOPBACK_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const SAME_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/i;
+const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{4,64}$/;
+const WS_TICKET_TTL_MS = 30_000;
+const WS_TICKET_MAX_ACTIVE = 256;
+const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
+const WS_MAX_TOPICS_PER_CLIENT = 32;
+
+/**
+ * Loopback `Origin`, or `null` when the request carries no usable one. A present-but-foreign
+ * origin (`https://evil.com`, `null`, `localhost.evil.com`, `http://user@localhost`) never
+ * matches, so it can neither pass the gate nor receive CORS headers.
+ */
+function loopbackOrigin(req: Request): string | null {
+  const origin = req.headers.get("origin")?.trim() ?? "";
+  return origin && LOOPBACK_ORIGIN_RE.test(origin) ? origin : null;
+}
+
+/**
+ * True when the request carries no `Origin` at all (a navigation, a `fetch` from the UI the daemon
+ * itself serves, or a non-browser client) or an `Origin` naming the daemon's own bound port.
+ *
+ * Only such a request may authenticate with the ambient `bf_session` cookie: the browser attaches
+ * a loopback-scoped cookie to *every* loopback request, so a custom UI on `http://localhost:3000`
+ * is cross-origin here and must present `Authorization: Bearer` / `x-bf-token` (or `?ticket=` on
+ * `/ws`) explicitly instead of riding the daemon UI's cookie.
+ */
+function isSameOrigin(req: Request, boundPort: number): boolean {
+  const origin = req.headers.get("origin")?.trim() ?? "";
+  if (!origin) return true;
+  const match = SAME_ORIGIN_RE.exec(origin);
+  if (!match) return false;
+  return Number(match[2]) === boundPort;
+}
+
+/** Host + Origin gate, evaluated before auth: only the local machine may talk to the daemon. */
+function isLoopbackRequest(req: Request): boolean {
+  const hostHeader = req.headers.get("host")?.trim() ?? "";
+  if (hostHeader && !LOOPBACK_HOST_RE.test(hostHeader)) return false;
+  const origin = req.headers.get("origin")?.trim() ?? "";
+  return !origin || LOOPBACK_ORIGIN_RE.test(origin);
+}
+
+/**
+ * Response headers every reply carries: a request id, plus CORS for a loopback origin so a
+ * custom frontend on `http://localhost:3000` (or any dev port) can read the response and the
+ * streaming headers. A foreign origin gets no CORS headers at all.
+ *
+ * `access-control-allow-credentials` is emitted only for the daemon's own origin. Echoing it for a
+ * cross-origin loopback port would let that page read authenticated replies off the ambient
+ * cookie; without it the browser withholds the cookie and the page must send a token header.
+ */
+function applyResponseHeaders(req: Request, res: Response | undefined, boundPort: number): void {
+  if (!res) return;
+  const inboundRequestId = req.headers.get("x-request-id")?.trim() ?? "";
+  res.headers.set("x-request-id", REQUEST_ID_RE.test(inboundRequestId) ? inboundRequestId : newId("req"));
+
+  const origin = loopbackOrigin(req);
+  if (!origin) return;
+  res.headers.set("access-control-allow-origin", origin);
+  res.headers.set("vary", "Origin");
+  if (isSameOrigin(req, boundPort)) {
+    res.headers.set("access-control-allow-credentials", "true");
+  } else {
+    res.headers.delete("access-control-allow-credentials");
   }
-  const origin = req.headers.get("origin");
-  if (!origin) return true; // Non-browser local clients (CLI/tests)
-  const allowed = new Set([
-    `http://127.0.0.1:${boundPort}`,
-    `http://localhost:${boundPort}`,
-    `http://[::1]:${boundPort}`,
-    "http://127.0.0.1:5173",
-    "http://localhost:5173",
-    "http://[::1]:5173",
-  ]);
-  return allowed.has(origin.toLowerCase());
+  res.headers.set("access-control-allow-methods", "GET, POST, PUT, DELETE, HEAD, OPTIONS");
+  res.headers.set(
+    "access-control-allow-headers",
+    "Content-Type, Authorization, x-bf-token, Last-Event-ID, Range, If-Range, X-Request-Id",
+  );
+  res.headers.set("access-control-expose-headers", "Content-Range, Accept-Ranges, ETag, X-Request-Id");
+}
+
+function unauthorizedResponse(message = "Unauthorized"): Response {
+  return new Response(message, { status: 401, headers: { "www-authenticate": "Bearer" } });
 }
 
 export class DaemonServer {
@@ -225,6 +292,11 @@ export class DaemonServer {
   private readonly desktopAdapter: AgentDesktopAdapter;
   private readonly ptyManager: PtySessionManager;
   private readonly profileExistedOnBoot: boolean;
+  private readonly variantSlotRegistry = new VariantSlotRegistry();
+  /** Bounded per-topic replay window behind the WS `afterSeq` cursor and `GET /api/events/replay`. */
+  private readonly eventBuffer = new TopicEventRingBuffer(500);
+  /** Single-use WebSocket tickets: `ticket -> expiresAt`. */
+  private readonly wsTickets = new Map<string, number>();
 
   constructor(
     private readonly runtimeCfg: LoadedRuntimeConfig,
@@ -246,10 +318,18 @@ export class DaemonServer {
     this.profileExistedOnBoot = existsSync(join(runtimeCfg.rootDir, "system", "profile.json"));
   }
 
-  private isAuthenticated(req: Request): boolean {
+  /**
+   * Bearer token / `x-bf-token` anywhere, but the ambient `bf_session` cookie only on a
+   * same-origin request. A cross-origin loopback page still passes the host gate, so the cookie
+   * has to be refused there or it would be a silent cross-origin credential.
+   */
+  private isAuthenticated(req: Request, boundPort: number): boolean {
     const token = extractAuthToken(req);
     if (token && timingSafeStringEqual(token, this.runtimeCfg.sessionToken)) {
       return true;
+    }
+    if (!isSameOrigin(req, boundPort)) {
+      return false;
     }
     const cookies = parseCookieHeader(req.headers.get("cookie"));
     const sessionCookie = cookies.get(SESSION_COOKIE_NAME);
@@ -260,9 +340,44 @@ export class DaemonServer {
     return `${SESSION_COOKIE_NAME}=${signSessionCookie(this.runtimeCfg.sessionToken)}; HttpOnly; SameSite=Strict; Path=/`;
   }
 
+  /**
+   * Mint a single-use WS ticket. Expired tickets are pruned first; if the map is still full the
+   * caller gets `null` and answers `429` rather than evicting a live ticket, because evicting
+   * would let one client starve every other client's pending upgrade.
+   */
+  private issueWsTicket(): { ticket: string; expiresAt: number } | null {
+    const now = Date.now();
+    this.pruneWsTickets(now);
+    if (this.wsTickets.size >= WS_TICKET_MAX_ACTIVE) {
+      return null;
+    }
+    const ticket = newId("wst");
+    const expiresAt = now + WS_TICKET_TTL_MS;
+    this.wsTickets.set(ticket, expiresAt);
+    return { ticket, expiresAt };
+  }
+
+  private pruneWsTickets(now: number): void {
+    for (const [ticket, expiresAt] of this.wsTickets) {
+      if (expiresAt <= now) this.wsTickets.delete(ticket);
+    }
+  }
+
+  /** Single-use: the ticket is deleted on the first lookup, so a replay can never upgrade. */
+  private consumeWsTicket(ticket: string): boolean {
+    if (!ticket) return false;
+    const expiresAt = this.wsTickets.get(ticket);
+    if (expiresAt === undefined) return false;
+    this.wsTickets.delete(ticket);
+    return expiresAt > Date.now();
+  }
+
   public start(): { port: number; url: string } {
     this.unsubscribeCore = this.core.onPostCommit((topic, eventType, payload, seq) => {
-      this.broadcast(topic, { kind: "event", topic, eventType, data: payload, seq });
+      // Record before broadcasting: the ring buffer must hold every event even when nobody is
+      // subscribed right now, otherwise a reconnecting client's `afterSeq` cursor has no history.
+      const entry = this.eventBuffer.record(topic, { eventType, data: payload }, seq);
+      this.broadcast(topic, { kind: "event", topic, eventType, data: payload, seq: entry.seq });
     });
 
     const host = this.runtimeCfg.config.hub.host;
@@ -272,1188 +387,22 @@ export class DaemonServer {
       hostname: host,
       port,
       fetch: async (req, server) => {
-        const url = new URL(req.url);
         const boundPort = server.port ?? port;
-
-        if (!isAllowedLocalOrigin(req, boundPort)) {
-          return new Response("Forbidden origin/host", { status: 403 });
+        let response: Response | undefined;
+        try {
+          response = await this.handleHttpRequest(req, server);
+        } catch {
+          // Nothing escapes to Bun's default handler: no stack trace, no internal path, and a
+          // malformed percent-escape in the URL yields a plain 500 instead of a crash.
+          response = Response.json({ ok: false, error: "internal_error" }, { status: 500 });
         }
-
-        if (url.pathname === "/" && req.method === "GET" && url.searchParams.has("token")) {
-          const tokenParam = url.searchParams.get("token") ?? "";
-          if (!timingSafeStringEqual(tokenParam, this.runtimeCfg.sessionToken)) {
-            return new Response("Unauthorized", { status: 401 });
-          }
-          return new Response(null, {
-            status: 302,
-            headers: {
-              "set-cookie": this.sessionCookieHeader(),
-              location: "/",
-            },
-          });
-        }
-
-        if (url.pathname === "/api/auth/status" && req.method === "GET") {
-          return Response.json({ authenticated: this.isAuthenticated(req) });
-        }
-
-        if (url.pathname === "/api/auth/session" && req.method === "POST") {
-          let body: { token?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ ok: false, error: "invalid_auth_body" }, { status: 400 });
-            }
-            body = raw as { token?: unknown };
-          } catch {
-            return Response.json({ ok: false, error: "invalid_auth_json" }, { status: 400 });
-          }
-          if (typeof body.token !== "string" || !timingSafeStringEqual(body.token, this.runtimeCfg.sessionToken)) {
-            return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-          }
-          return Response.json(
-            { ok: true, authenticated: true },
-            {
-              status: 200,
-              headers: {
-                "set-cookie": this.sessionCookieHeader(),
-              },
-            },
-          );
-        }
-
-        if (url.pathname === "/api/health" && req.method === "GET") {
-          if (!this.isAuthenticated(req)) {
-            return Response.json({
-              ok: true,
-              host,
-              port: boundPort,
-              authRequired: true,
-            });
-          }
-          return Response.json({
-            ok: true,
-            epoch: this.db.epoch,
-            ftsStale: this.db.isFtsStale(),
-            host,
-            port: boundPort,
-            authRequired: false,
-            status: this.engine.getQuietStatusProjection(),
-          });
-        }
-
-        if (url.pathname === "/ws") {
-          if (!this.isAuthenticated(req)) {
-            return new Response("Unauthorized", { status: 401 });
-          }
-          const upgraded = server.upgrade(req, {
-            data: { id: crypto.randomUUID(), topics: new Set<SubscriptionTopic>() },
-          });
-          if (upgraded) return undefined;
-          return new Response("WebSocket upgrade failed", { status: 400 });
-        }
-
-        if (url.pathname.startsWith("/api/mcp/") && req.method === "POST") {
-          const token = extractAuthToken(req);
-          const bound = token ? this.engine.resolveMcpToken(token) : null;
-          const isMasterToken = Boolean(token) && timingSafeStringEqual(token, this.runtimeCfg.sessionToken);
-          if (!bound && !isMasterToken) {
-            return Response.json({ error: "unauthorized_mcp_token" }, { status: 401 });
-          }
-          const toolName = safeDecodeParam(url.pathname.slice("/api/mcp/".length));
-          if (toolName === null || !toolName || toolName.includes("/")) {
-            return Response.json({ error: "invalid_mcp_tool" }, { status: 400 });
-          }
-          let body: { projectId?: unknown; agentId?: unknown; args?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ error: "invalid_mcp_body" }, { status: 400 });
-            }
-            body = raw as { projectId?: unknown; agentId?: unknown; args?: unknown };
-          } catch {
-            return Response.json({ error: "invalid_mcp_json" }, { status: 400 });
-          }
-
-          let projectId: string;
-          let agentId: string;
-          let scoped: boolean;
-          if (bound) {
-            if (
-              (body.projectId !== undefined && typeof body.projectId !== "string") ||
-              (body.agentId !== undefined && typeof body.agentId !== "string")
-            ) {
-              return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
-            }
-            if (typeof body.projectId === "string" && body.projectId !== "" && body.projectId !== bound.projectId) {
-              return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
-            }
-            if (typeof body.agentId === "string" && body.agentId !== "" && body.agentId !== bound.agentId) {
-              return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
-            }
-            projectId = bound.projectId;
-            agentId = bound.agentId;
-            scoped = true;
-          } else {
-            if (typeof body.projectId !== "string" || typeof body.agentId !== "string") {
-              return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
-            }
-            projectId = body.projectId;
-            agentId = body.agentId;
-            scoped = false;
-          }
-
-          const args =
-            body.args && typeof body.args === "object" && !Array.isArray(body.args)
-              ? (body.args as Record<string, unknown>)
-              : undefined;
-          try {
-            const result = await this.engine.handleMcpToolCall(toolName, {
-              projectId,
-              agentId,
-              args,
-              scoped,
-            });
-            return Response.json(result);
-          } catch (err) {
-            return Response.json(
-              { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        if (url.pathname.startsWith("/api/")) {
-          if (!this.isAuthenticated(req)) {
-            return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-          }
-        }
-
-        if (url.pathname === "/api/snapshot" && req.method === "GET") {
-          return Response.json(this.engine.getGlobalSnapshot());
-        }
-
-        if (url.pathname === "/api/command" && req.method === "POST") {
-          try {
-            const raw = await req.json();
-            const cmd = RpcCommandSchema.parse(raw);
-            const result = this.engine.executeCommand(cmd);
-            return Response.json({ ok: true, result });
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        if (url.pathname === "/api/config" && req.method === "GET") {
-          return Response.json({ config: this.runtimeCfg.config });
-        }
-
-        if (url.pathname === "/api/system/profile" && req.method === "GET") {
-          const forceRefresh = url.searchParams.get("refresh") === "1";
-          const profile = probeMachineProfile({
-            rootDir: this.runtimeCfg.rootDir,
-            config: this.runtimeCfg.config,
-            forceRefresh,
-          });
-          return Response.json({ profile, firstRun: !this.profileExistedOnBoot });
-        }
-
-        if (url.pathname === "/api/system/quotas" && req.method === "GET") {
-          const quotas = globalProviderQuotaStore.listSnapshots(Object.keys(this.runtimeCfg.config.providers));
-          return Response.json({ quotas });
-        }
-
-        // --- Phase P12: Surveillance Grid Sessions ---
-        if (url.pathname === "/api/browser/sessions" && req.method === "GET") {
-          return Response.json({ sessions: this.sessionPlane.listSessions() });
-        }
-        if (url.pathname === "/api/browser/sessions" && req.method === "POST") {
-          try {
-            const body = (await req.json()) as {
-              projectId?: unknown;
-              label?: unknown;
-              url?: unknown;
-              fps?: unknown;
-            };
-            const session = this.sessionPlane.createSession({
-              projectId: typeof body.projectId === "string" ? body.projectId : null,
-              label: typeof body.label === "string" ? body.label : "Preview Tile",
-              url: typeof body.url === "string" ? body.url : "",
-              fps: typeof body.fps === "number" ? body.fps : 1,
-            });
-            return Response.json({ ok: true, session });
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-        const survActionMatch = /^\/api\/browser\/sessions\/([^/]+)(?:\/(focus|probe))?$/.exec(url.pathname);
-        if (survActionMatch) {
-          const sid = safeDecodeParam(survActionMatch[1] ?? "");
-          if (!sid) {
-            return Response.json({ ok: false, error: "invalid_session_id" }, { status: 400 });
-          }
-          const action = survActionMatch[2];
-          try {
-            if (!action && req.method === "DELETE") {
-              return Response.json({ ok: true, deleted: this.sessionPlane.deleteSession(sid) });
-            }
-            if (action === "focus" && req.method === "POST") {
-              const session = this.sessionPlane.focusSession(sid);
-              return Response.json({ ok: true, session });
-            }
-            if (action === "probe" && req.method === "POST") {
-              const session = await this.sessionPlane.probeFrame(sid);
-              return Response.json({ ok: true, session });
-            }
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        // --- Phase P12: Multi-Tab Variant Mix & Lock -> Decision Ledger ---
-        const variantLockMatch = /^\/api\/projects\/([^/]+)\/variants\/lock$/.exec(url.pathname);
-        if (variantLockMatch && req.method === "POST") {
-          const projectId = decodeURIComponent(variantLockMatch[1] ?? "");
-          const project = this.db.getProject(projectId);
-          if (!project) {
-            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-          }
-          try {
-            const body = (await req.json()) as {
-              title?: unknown;
-              winningVariant?: unknown;
-              mixSelections?: unknown;
-              pins?: unknown;
-              summaryNote?: unknown;
-            };
-            const mixSelections = Array.isArray(body.mixSelections) ? (body.mixSelections as VariantMixSelection[]) : [];
-            const pins = Array.isArray(body.pins) ? (body.pins as VariantPinNote[]) : [];
-            const title =
-              typeof body.title === "string" && body.title.trim() ? body.title.trim() : "UI Variant Mix & Lock";
-            const summary = buildVariantMixDecisionSummary({
-              winningVariant: typeof body.winningVariant === "number" ? body.winningVariant : null,
-              mixSelections,
-              pins,
-              summaryNote: typeof body.summaryNote === "string" ? body.summaryNote : undefined,
-            });
-            const locked = this.engine.executeCommand({
-              commandId: newId("cmd"),
-              type: "decision.lock",
-              projectId: project.id,
-              title,
-              summary,
-              category: "design",
-              tags: ["variant-picker"],
-              sourceKind: "variant_picker",
-              createdBy: "user",
-            }) as { decision: DecisionRecord; ledgerPath: string; planPath: string };
-            return Response.json({
-              ok: true,
-              decisionId: locked.decision.id,
-              ledgerPath: locked.ledgerPath,
-              planPath: locked.planPath,
-              decision: locked.decision,
-            });
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        // --- Persistent Interactive PTY Terminal Sessions ---
-        const ptyListMatch = /^\/api\/projects\/([^/]+)\/terminal\/sessions$/.exec(url.pathname);
-        if (ptyListMatch) {
-          const projectId = safeDecodeParam(ptyListMatch[1]!);
-          if (projectId === null) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
-          const project = this.db.getProject(projectId);
-          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-          if (req.method === "GET") {
-            return Response.json({ ok: true, sessions: this.ptyManager.listSessions(project.id) });
-          }
-          if (req.method === "POST") {
-            try {
-              const raw = await req.json().catch(() => ({}));
-              const body = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as {
-                cwdRel?: unknown;
-                cols?: unknown;
-                rows?: unknown;
-              };
-              const session = this.ptyManager.openSession({
-                projectId: project.id,
-                repoPath: project.repoPath,
-                cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
-                cols: typeof body.cols === "number" ? body.cols : undefined,
-                rows: typeof body.rows === "number" ? body.rows : undefined,
-              });
-              this.engine.recordBoundaryTrace({
-                projectId: project.id,
-                agentId: null,
-                boundary: "cli",
-                action: "pty.open",
-                status: "ok",
-                durationMs: 1,
-                detail: { sessionId: session.id, shell: session.shell },
-              });
-              return Response.json({ ok: true, session });
-            } catch (err) {
-              return Response.json(
-                { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-                { status: 400 },
-              );
-            }
-          }
-        }
-
-        const ptyItemMatch =
-          /^\/api\/projects\/([^/]+)\/terminal\/sessions\/([^/]+)(?:\/(write|resize|output|stream))?$/.exec(
-            url.pathname,
-          );
-        if (ptyItemMatch) {
-          const projectId = safeDecodeParam(ptyItemMatch[1]!);
-          const sid = safeDecodeParam(ptyItemMatch[2]!);
-          const action = ptyItemMatch[3];
-          if (projectId === null || sid === null) {
-            return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
-          }
-          const existing = this.ptyManager.getSession(sid);
-          if (!existing || existing.projectId !== projectId) {
-            return Response.json({ ok: false, error: "pty_session_not_found" }, { status: 404 });
-          }
-          try {
-            if (!action && req.method === "DELETE") {
-              const closed = this.ptyManager.closeSession(sid);
-              return Response.json({ ok: true, closed });
-            }
-            if (action === "output" && req.method === "GET") {
-              const afterSeq = Number(url.searchParams.get("afterSeq") ?? "0");
-              const data = this.ptyManager.readSince(sid, Number.isFinite(afterSeq) ? Math.trunc(afterSeq) : 0);
-              return Response.json({ ok: true, ...data });
-            }
-            if (action === "write" && req.method === "POST") {
-              const body = (await req.json()) as { data?: unknown };
-              if (typeof body?.data !== "string") {
-                return Response.json({ ok: false, error: "pty_write_data_required" }, { status: 400 });
-              }
-              const session = this.ptyManager.writeInput(sid, body.data);
-              return Response.json({ ok: true, session });
-            }
-            if (action === "resize" && req.method === "POST") {
-              const body = (await req.json()) as { cols?: unknown; rows?: unknown };
-              const session = this.ptyManager.resizeSession(
-                sid,
-                typeof body?.cols === "number" ? body.cols : existing.cols,
-                typeof body?.rows === "number" ? body.rows : existing.rows,
-              );
-              return Response.json({ ok: true, session });
-            }
-            if (action === "stream" && req.method === "GET") {
-              const afterSeq = Number(url.searchParams.get("afterSeq") ?? "0");
-              const initial = this.ptyManager.readSince(sid, Number.isFinite(afterSeq) ? Math.trunc(afterSeq) : 0);
-              const encoder = new TextEncoder();
-              let unsub: (() => void) | null = null;
-              let hb: ReturnType<typeof setInterval> | null = null;
-              let cleaned = false;
-              let onAbort: (() => void) | null = null;
-              const stream = new ReadableStream<Uint8Array>({
-                start: (controller) => {
-                  const cleanup = () => {
-                    if (cleaned) return;
-                    cleaned = true;
-                    if (hb) {
-                      clearInterval(hb);
-                      hb = null;
-                    }
-                    if (onAbort) {
-                      req.signal.removeEventListener("abort", onAbort);
-                      onAbort = null;
-                    }
-                    unsub?.();
-                    unsub = null;
-                    try {
-                      controller.close();
-                    } catch {
-                      // already closed
-                    }
-                  };
-                  const sendFrame = (payload: unknown) => {
-                    if (cleaned) return;
-                    try {
-                      controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-                    } catch {
-                      cleanup();
-                    }
-                  };
-                  if (req.signal.aborted) {
-                    cleanup();
-                    return;
-                  }
-                  sendFrame({ kind: "snapshot", session: initial.session, chunks: initial.chunks });
-                  try {
-                    unsub = this.ptyManager.subscribe(
-                      sid,
-                      (chunk, session) => {
-                        sendFrame({ kind: "chunk", chunk, session });
-                      },
-                      () => cleanup(),
-                    );
-                  } catch {
-                    cleanup();
-                    return;
-                  }
-                  hb = setInterval(() => {
-                    if (cleaned) return;
-                    try {
-                      controller.enqueue(encoder.encode(": ping\n\n"));
-                    } catch {
-                      cleanup();
-                    }
-                  }, 20_000);
-                  hb.unref?.();
-                  onAbort = () => cleanup();
-                  req.signal.addEventListener("abort", onAbort, { once: true });
-                },
-                cancel: () => {
-                  cleaned = true;
-                  if (hb) {
-                    clearInterval(hb);
-                    hb = null;
-                  }
-                  if (onAbort) {
-                    req.signal.removeEventListener("abort", onAbort);
-                    onAbort = null;
-                  }
-                  unsub?.();
-                  unsub = null;
-                },
-              });
-              return new Response(stream, {
-                headers: {
-                  "content-type": "text/event-stream; charset=utf-8",
-                  "cache-control": "no-cache, no-transform",
-                  connection: "keep-alive",
-                },
-              });
-            }
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        // --- Phase P12: Scoped Integrated Terminal Execution ---
-        const termExecMatch = /^\/api\/projects\/([^/]+)\/terminal\/exec$/.exec(url.pathname);
-        if (termExecMatch && req.method === "POST") {
-          const projectId = safeDecodeParam(termExecMatch[1] ?? "");
-          if (!projectId) {
-            return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
-          }
-          const project = this.db.getProject(projectId);
-          if (!project) {
-            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-          }
-          const startedAt = Date.now();
-          try {
-            const body = (await req.json()) as { command?: unknown; cwdRel?: unknown; timeoutMs?: unknown };
-            const cmdStr = typeof body.command === "string" ? body.command : "";
-            const result = await runScopedTerminalCommand({
-              repoPath: project.repoPath,
-              command: cmdStr,
-              cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
-              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
-              scrubber: this.scrubber,
-            });
-            this.engine.recordBoundaryTrace({
-              projectId: project.id,
-              agentId: null,
-              boundary: "cli",
-              action: "terminal.exec",
-              status: result.ok ? "ok" : "error",
-              durationMs: Date.now() - startedAt,
-              detail: { exitCode: result.exitCode, timedOut: result.timedOut },
-            });
-            return Response.json(result);
-          } catch (err) {
-            this.engine.recordBoundaryTrace({
-              projectId: project.id,
-              agentId: null,
-              boundary: "cli",
-              action: "terminal.exec",
-              status: "error",
-              durationMs: Date.now() - startedAt,
-              detail: { error: err instanceof Error ? err.message : String(err) },
-            });
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        if (url.pathname === "/api/traces" && req.method === "GET") {
-          const projectId = url.searchParams.get("projectId") || undefined;
-          const boundary = url.searchParams.get("boundary") || undefined;
-          const limitParam = Number(url.searchParams.get("limit") ?? "60");
-          const limit = Number.isFinite(limitParam) ? limitParam : 60;
-          const traces = this.db.listBoundaryTraces({ projectId, boundary, limit });
-          return Response.json({ traces });
-        }
-
-        if (url.pathname === "/api/team-templates" && req.method === "GET") {
-          const templates = this.db.listTeamTemplates(50);
-          return Response.json({ templates });
-        }
-
-        if (url.pathname === "/api/desktop/status" && req.method === "GET") {
-          return Response.json(this.desktopAdapter.getStatus());
-        }
-
-        if (url.pathname === "/api/desktop/consent" && req.method === "POST") {
-          let body: { enabled?: unknown; reason?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ ok: false, error: "invalid_desktop_consent_body" }, { status: 400 });
-            }
-            body = raw as { enabled?: unknown; reason?: unknown };
-          } catch {
-            return Response.json({ ok: false, error: "invalid_desktop_consent_json" }, { status: 400 });
-          }
-          if (typeof body.enabled !== "boolean") {
-            return Response.json({ ok: false, error: "invalid_desktop_consent_enabled" }, { status: 400 });
-          }
-          const reason = typeof body.reason === "string" ? body.reason : undefined;
-          const consent = this.desktopAdapter.setConsent(body.enabled, reason);
-          return Response.json({ ok: true, consent, status: this.desktopAdapter.getStatus() });
-        }
-
-        if (url.pathname === "/api/desktop/snapshot" && req.method === "GET") {
-          const targetApp = url.searchParams.get("targetApp")?.trim() || undefined;
-          const startedAt = Date.now();
-          try {
-            const snapshot = await this.desktopAdapter.captureSnapshot(targetApp);
-            this.engine.recordBoundaryTrace({
-              projectId: null,
-              agentId: null,
-              boundary: "desktop",
-              action: "desktop.snapshot",
-              status: "ok",
-              durationMs: Date.now() - startedAt,
-              detail: { targetApp: targetApp ?? null, mode: snapshot.mode },
-            });
-            return Response.json({ ok: true, snapshot });
-          } catch (err) {
-            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
-            this.engine.recordBoundaryTrace({
-              projectId: null,
-              agentId: null,
-              boundary: "desktop",
-              action: "desktop.snapshot",
-              status: "error",
-              durationMs: Date.now() - startedAt,
-              detail: { targetApp: targetApp ?? null, error: message },
-            });
-            const status = message === "desktop_computer_use_consent_required" ? 403 : 400;
-            return Response.json({ ok: false, error: message }, { status });
-          }
-        }
-
-        if (url.pathname === "/api/desktop/action" && req.method === "POST") {
-          let raw: unknown;
-          try {
-            raw = await req.json();
-          } catch {
-            return Response.json({ ok: false, error: "invalid_desktop_action_json" }, { status: 400 });
-          }
-          const startedAt = Date.now();
-          try {
-            const result = await this.desktopAdapter.executeAction(raw);
-            this.engine.recordBoundaryTrace({
-              projectId: null,
-              agentId: null,
-              boundary: "desktop",
-              action: `desktop.action:${result.action}`,
-              status: result.ok ? "ok" : "error",
-              durationMs: Date.now() - startedAt,
-              detail: { executedAt: result.executedAt },
-            });
-            return Response.json(result);
-          } catch (err) {
-            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
-            this.engine.recordBoundaryTrace({
-              projectId: null,
-              agentId: null,
-              boundary: "desktop",
-              action: "desktop.action",
-              status: "error",
-              durationMs: Date.now() - startedAt,
-              detail: { error: message },
-            });
-            const status =
-              message === "desktop_computer_use_consent_required"
-                ? 403
-                : message === "agent_desktop_not_installed"
-                  ? 503
-                  : 400;
-            return Response.json({ ok: false, error: message }, { status });
-          }
-        }
-
-        if (url.pathname === "/api/browser/runtime-status" && req.method === "GET") {
-          const runtime = detectBrowserRuntime();
-          const browserUse = detectBrowserUseRuntime();
-          return Response.json({
-            ok: true,
-            runtime: {
-              ...runtime,
-              browserUseInstalled: runtime.browserUseInstalled || browserUse.installed,
-              browserUsePath: runtime.browserUsePath ?? browserUse.cliPath ?? browserUse.pythonPath,
-              cdpBridgeReady: runtime.cdpBridgeReady || browserUse.installed,
-            },
-            browserUse,
-          });
-        }
-
-        if (url.pathname === "/api/browser/browser-use/inspect" && req.method === "POST") {
-          let body: { url?: unknown; timeoutMs?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ ok: false, error: "invalid_browser_use_body" }, { status: 400 });
-            }
-            body = raw as { url?: unknown; timeoutMs?: unknown };
-          } catch {
-            return Response.json({ ok: false, error: "invalid_browser_use_json" }, { status: 400 });
-          }
-          if (typeof body.url !== "string" || !body.url.trim()) {
-            return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
-          }
-          const startedAt = Date.now();
-          try {
-            const report = await runBrowserUseLoopbackInspect({
-              url: body.url,
-              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
-              scrubber: this.scrubber,
-            });
-            this.engine.recordBoundaryTrace({
-              projectId: null,
-              agentId: null,
-              boundary: "browser",
-              action: "browser.browser_use_inspect",
-              status: report.ok ? "ok" : "error",
-              durationMs: Date.now() - startedAt,
-              detail: { engine: report.engine, interactiveCount: report.interactiveCount },
-            });
-            return Response.json({ ok: report.ok, report });
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        if (url.pathname === "/api/browser/cdp-probe" && req.method === "POST") {
-          let body: { url?: unknown; timeoutMs?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ ok: false, error: "invalid_cdp_probe_body" }, { status: 400 });
-            }
-            body = raw as { url?: unknown; timeoutMs?: unknown };
-          } catch {
-            return Response.json({ ok: false, error: "invalid_cdp_probe_json" }, { status: 400 });
-          }
-          if (typeof body.url !== "string" || !body.url.trim()) {
-            return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
-          }
-          const startedAt = Date.now();
-          try {
-            const report = await runAutonomousBrowserProbe({
-              url: body.url,
-              timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
-              scrubber: this.scrubber,
-            });
-            this.engine.recordBoundaryTrace({
-              projectId: null,
-              agentId: null,
-              boundary: "browser",
-              action: "browser.cdp_probe",
-              status: report.ok ? "ok" : "error",
-              durationMs: Date.now() - startedAt,
-              detail: { verdict: report.verdict, engine: report.engine, consoleErrors: report.consoleErrors.length },
-            });
-            return Response.json({ ok: true, report, checks: toVerificationChecks(report) });
-          } catch (err) {
-            const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
-            this.engine.recordBoundaryTrace({
-              projectId: null,
-              agentId: null,
-              boundary: "browser",
-              action: "browser.cdp_probe",
-              status: "error",
-              durationMs: Date.now() - startedAt,
-              detail: { error: message },
-            });
-            return Response.json({ ok: false, error: message }, { status: 400 });
-          }
-        }
-
-        if (url.pathname === "/api/secrets" && req.method === "GET") {
-          const keys = listSecretPresence(this.runtimeCfg.secretsPath, this.runtimeCfg.config).filter(
-            (entry) => entry.key !== "BOT_FACTORY_TOKEN",
-          );
-          return Response.json({ keys });
-        }
-
-        if (url.pathname === "/api/secrets" && req.method === "POST") {
-          let body: { key?: unknown; value?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ ok: false, error: "invalid_secret_body" }, { status: 400 });
-            }
-            body = raw as { key?: unknown; value?: unknown };
-          } catch {
-            return Response.json({ ok: false, error: "invalid_secret_json" }, { status: 400 });
-          }
-          const key = typeof body.key === "string" ? body.key.trim() : "";
-          if (!SECRET_KEY_RE.test(key) || key === "BOT_FACTORY_TOKEN") {
-            return Response.json({ ok: false, error: "invalid_secret_key" }, { status: 400 });
-          }
-          if (typeof body.value !== "string" || /[\r\n\0]/.test(body.value) || body.value.trim().length === 0) {
-            return Response.json({ ok: false, error: "invalid_secret_value" }, { status: 400 });
-          }
-          try {
-            writeSecretToEnvFile(this.runtimeCfg.secretsPath, key, body.value, this.runtimeCfg.secrets);
-            this.scrubber.updateSecrets(this.runtimeCfg.secrets);
-            (this.engine as unknown as { reloadSecrets?: () => void }).reloadSecrets?.();
-            return Response.json({ ok: true, key, present: true });
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 400 },
-            );
-          }
-        }
-
-        if (url.pathname === "/api/secrets/test" && req.method === "POST") {
-          let body: { provider?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ ok: false, detail: "invalid_test_body" }, { status: 400 });
-            }
-            body = raw as { provider?: unknown };
-          } catch {
-            return Response.json({ ok: false, detail: "invalid_test_json" }, { status: 400 });
-          }
-          const provider = typeof body.provider === "string" ? body.provider.trim() : "";
-          if (!provider) {
-            return Response.json({ ok: false, detail: "missing_provider" }, { status: 400 });
-          }
-          if (!this.runtimeCfg.config.providers[provider]) {
-            return Response.json({ ok: false, detail: `Unknown provider: ${provider}` }, { status: 404 });
-          }
-          const result = await this.testProviderConnectivity(provider);
-          return Response.json(result);
-        }
-
-        const secretDeleteMatch = /^\/api\/secrets\/([^/]+)$/.exec(url.pathname);
-        if (secretDeleteMatch && req.method === "DELETE") {
-          const key = safeDecodeParam(secretDeleteMatch[1]!);
-          if (key === null || !SECRET_KEY_RE.test(key) || key === "BOT_FACTORY_TOKEN") {
-            return Response.json({ ok: false, error: "invalid_secret_key" }, { status: 400 });
-          }
-          const removed = deleteSecretFromEnvFile(this.runtimeCfg.secretsPath, key, this.runtimeCfg.secrets);
-          this.scrubber.updateSecrets(this.runtimeCfg.secrets);
-          (this.engine as unknown as { reloadSecrets?: () => void }).reloadSecrets?.();
-          return Response.json({ ok: true, key, removed });
-        }
-
-        if (url.pathname === "/api/memory/l1" && req.method === "GET") {
-          const projectId = url.searchParams.get("projectId")?.trim() || undefined;
-          let project: ProjectRecord | null = null;
-          if (projectId) {
-            project = this.db.getProject(projectId);
-            if (!project) {
-              return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-            }
-          }
-          const user = this.readL1SnapshotSafe("user");
-          const global = this.readL1SnapshotSafe("global");
-          const projectSnap = project
-            ? { ...this.readL1SnapshotSafe("project", project.rootPath), projectId: project.id }
-            : null;
-          return Response.json({
-            user,
-            global,
-            project: projectSnap,
-            targets: [user, global, ...(projectSnap ? [projectSnap] : [])],
-          });
-        }
-
-        if (url.pathname === "/api/memory/facts" && req.method === "GET") {
-          let namespace = url.searchParams.get("namespace")?.trim() || undefined;
-          const projectId = url.searchParams.get("projectId")?.trim() || undefined;
-          if (!namespace && projectId) {
-            const project = this.db.getProject(projectId);
-            if (!project) {
-              return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-            }
-            namespace = `project:${project.slug}`;
-          }
-          const query = url.searchParams.get("query")?.trim() || undefined;
-          const rawLimit = Number(url.searchParams.get("limit") ?? 100);
-          const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, Math.trunc(rawLimit))) : 100;
-          const facts = this.db.listAllLiveFacts({ namespace, query, limit }).map((f) => ({
-            ...f,
-            factText: this.scrubber.scrub(f.factText),
-            forgetReason: f.forgetReason ? this.scrubber.scrub(f.forgetReason) : null,
-          }));
-          return Response.json({ facts, total: facts.length });
-        }
-
-        const decisionsMatch = /^\/api\/projects\/([^/]+)\/decisions$/.exec(url.pathname);
-        if (decisionsMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(decisionsMatch[1]!);
-          if (projectId === null) {
-            return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
-          }
-          const project = this.db.getProject(projectId);
-          if (!project) {
-            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-          }
-          const statusParam = url.searchParams.get("status");
-          const status = statusParam === "locked" || statusParam === "superseded" ? statusParam : "all";
-          const decisions = this.db.listDecisions(project.id, { status });
-          return Response.json({
-            projectId: project.id,
-            decisions,
-            ledgerPath: ".botfactory/decisions.json",
-            planPath: "Plan.md",
-          });
-        }
-
-        const mergeAuthMatch = /^\/api\/projects\/([^/]+)\/merge-authority$/.exec(url.pathname);
-        if (mergeAuthMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(mergeAuthMatch[1]!);
-          if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
-          const project = this.db.getProject(projectId);
-          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-          return Response.json({ ok: true, policy: this.engine.getProjectMergePolicy(projectId) });
-        }
-
-        const selfReviewsMatch = /^\/api\/projects\/([^/]+)\/self-reviews$/.exec(url.pathname);
-        if (selfReviewsMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(selfReviewsMatch[1]!);
-          if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
-          const project = this.db.getProject(projectId);
-          if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-          const agentId = url.searchParams.get("agentId")?.trim() || undefined;
-          const rawStatus = url.searchParams.get("status")?.trim();
-          const status = rawStatus === "active" || rawStatus === "pruned" ? rawStatus : undefined;
-          const reviews = this.engine.listProjectSelfReviews(projectId, { agentId, status });
-          return Response.json({ ok: true, reviews });
-        }
-
-        const artifactVersionsMatch = /^\/api\/projects\/([^/]+)\/artifact\/versions$/.exec(url.pathname);
-        if (artifactVersionsMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(artifactVersionsMatch[1]!);
-          if (projectId === null) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
-          const relPath = url.searchParams.get("path") ?? "";
-          const project = this.db.getProject(projectId);
-          if (!project || !relPath) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
-          try {
-            const abs = resolveSafeProjectFile(project.rootPath, relPath);
-            const normalized = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
-            const versions = listArtifactVersions(project.rootPath, normalized);
-            return Response.json({ ok: true, relativePath: normalized, versions });
-          } catch {
-            return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
-          }
-        }
-
-        const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);
-        if (artifactMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(artifactMatch[1]!);
-          if (projectId === null) return new Response("Bad Request", { status: 400 });
-          const relPath = url.searchParams.get("path") ?? "";
-          const versionParam = url.searchParams.get("version")?.trim() || null;
-          const project = this.db.getProject(projectId);
-          if (!project || !relPath) return new Response("Not found", { status: 404 });
-          try {
-            const abs = resolveSafeProjectFile(project.rootPath, relPath);
-            const normalized = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
-            const ext = extname(abs).toLowerCase();
-            const contentType = CONTENT_TYPES[ext] ?? "application/octet-stream";
-            const baseHeaders: Record<string, string> = {
-              "content-type": contentType,
-              "cache-control": "no-cache",
-              "accept-ranges": "bytes",
-              "content-security-policy":
-                "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'",
-              "x-content-type-options": "nosniff",
-            };
-
-            let bytes: Uint8Array | null = null;
-            if (versionParam) {
-              bytes = readArtifactVersionBytes(project.rootPath, normalized, versionParam);
-              if (!bytes) return new Response("Version not found", { status: 404 });
-            } else {
-              if (!existsSync(abs) || !statSync(abs).isFile()) return new Response("Not found", { status: 404 });
-            }
-
-            const rangeHeader = req.headers.get("range");
-            if (rangeHeader) {
-              const trimmedRange = rangeHeader.trim();
-              // RFC 7233 / RFC 9110: ignore unknown units, multi-range lists, or syntactically invalid specs (serve 200)
-              const rangeMatch = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/i.exec(trimmedRange);
-              if (rangeMatch && !trimmedRange.includes(",")) {
-                const fileHandle = bytes ? null : Bun.file(abs);
-                const total = bytes ? bytes.byteLength : fileHandle!.size;
-                let start = 0;
-                let end = total - 1;
-                let unsatisfiable = total === 0;
-
-                if (!unsatisfiable) {
-                  if (rangeMatch[3] !== undefined) {
-                    const suffixLen = Number(rangeMatch[3]);
-                    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) {
-                      unsatisfiable = true;
-                    } else {
-                      start = Math.max(0, total - suffixLen);
-                      end = total - 1;
-                    }
-                  } else {
-                    const parsedStart = Number(rangeMatch[1]);
-                    const parsedEnd = rangeMatch[2] ? Number(rangeMatch[2]) : total - 1;
-                    if (
-                      !Number.isSafeInteger(parsedStart) ||
-                      !Number.isSafeInteger(parsedEnd) ||
-                      parsedStart < 0 ||
-                      parsedStart >= total ||
-                      parsedStart > parsedEnd
-                    ) {
-                      unsatisfiable = true;
-                    } else {
-                      start = parsedStart;
-                      // Clamp last-byte-pos >= total to total - 1 per RFC 7233 §2.1
-                      end = Math.min(parsedEnd, total - 1);
-                    }
-                  }
-                }
-
-                if (unsatisfiable) {
-                  return new Response("Range Not Satisfiable", {
-                    status: 416,
-                    headers: { "content-range": `bytes */${total}` },
-                  });
-                }
-                const slice = bytes ? bytes.subarray(start, end + 1) : fileHandle!.slice(start, end + 1);
-                return new Response(slice, {
-                  status: 206,
-                  headers: {
-                    ...baseHeaders,
-                    "content-range": `bytes ${start}-${end}/${total}`,
-                    "content-length": String(end - start + 1),
-                  },
-                });
-              }
-            }
-
-            if (bytes) {
-              return new Response(bytes, {
-                headers: {
-                  ...baseHeaders,
-                  "content-length": String(bytes.byteLength),
-                },
-              });
-            }
-
-            return new Response(Bun.file(abs), { headers: baseHeaders });
-          } catch {
-            return new Response("Forbidden", { status: 403 });
-          }
-        }
-
-        if (artifactMatch && req.method === "PUT") {
-          const projectId = safeDecodeParam(artifactMatch[1]!);
-          if (projectId === null) {
-            return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
-          }
-          const project = this.db.getProject(projectId);
-          if (!project) {
-            return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
-          }
-          let body: { path?: unknown; content?: unknown; encoding?: unknown };
-          try {
-            const raw = await req.json();
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-              return Response.json({ ok: false, error: "invalid_artifact_body" }, { status: 400 });
-            }
-            body = raw as { path?: unknown; content?: unknown; encoding?: unknown };
-          } catch {
-            return Response.json({ ok: false, error: "invalid_artifact_json" }, { status: 400 });
-          }
-
-          const relPath = (url.searchParams.get("path") ?? (typeof body.path === "string" ? body.path : "")).trim();
-          if (!relPath) {
-            return Response.json({ ok: false, error: "missing_artifact_path" }, { status: 400 });
-          }
-          if (typeof body.content !== "string") {
-            return Response.json({ ok: false, error: "missing_artifact_content" }, { status: 400 });
-          }
-
-          let abs: string;
-          try {
-            abs = resolveSafeProjectFile(project.rootPath, relPath);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : "forbidden";
-            return Response.json({ ok: false, error: msg }, { status: 403 });
-          }
-
-          const ext = extname(abs).toLowerCase();
-          const isUtf8 = UTF8_ARTIFACT_EXTS.has(ext);
-          const isImage = IMAGE_ARTIFACT_EXTS.has(ext);
-          if (!isUtf8 && !isImage) {
-            return Response.json({ ok: false, error: "unsupported_artifact_extension" }, { status: 415 });
-          }
-
-          let payloadBuf: Buffer;
-          if (isUtf8) {
-            if (body.encoding !== undefined && body.encoding !== "utf8") {
-              return Response.json({ ok: false, error: "invalid_encoding_for_text_artifact" }, { status: 400 });
-            }
-            payloadBuf = Buffer.from(body.content, "utf8");
-            if (payloadBuf.byteLength > MAX_UTF8_ARTIFACT_BYTES) {
-              return Response.json({ ok: false, error: "artifact_too_large" }, { status: 413 });
-            }
-          } else {
-            if (body.encoding !== undefined && body.encoding !== "base64") {
-              return Response.json({ ok: false, error: "invalid_encoding_for_image_artifact" }, { status: 400 });
-            }
-            const stripped = body.content.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "").replace(/\s+/g, "");
-            if (!stripped || stripped.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(stripped)) {
-              return Response.json({ ok: false, error: "invalid_base64_image" }, { status: 400 });
-            }
-            payloadBuf = Buffer.from(stripped, "base64");
-            if (payloadBuf.byteLength === 0 || payloadBuf.byteLength > MAX_IMAGE_ARTIFACT_BYTES) {
-              return Response.json(
-                { ok: false, error: payloadBuf.byteLength === 0 ? "empty_image" : "artifact_too_large" },
-                { status: payloadBuf.byteLength === 0 ? 400 : 413 },
-              );
-            }
-          }
-
-          try {
-            const relativePath = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
-            // Preserve prior on-disk revision as v1 before overwriting when version history is empty
-            if (existsSync(abs) && statSync(abs).isFile() && listArtifactVersions(project.rootPath, relativePath).length === 0) {
-              try {
-                recordArtifactVersion(project.rootPath, relativePath, new Uint8Array(readFileSync(abs)), "Previous revision");
-              } catch {
-                // Best-effort snapshot of pre-existing artifact
-              }
-            }
-            writeArtifactAtomically(abs, payloadBuf);
-            const version = recordArtifactVersion(project.rootPath, relativePath, new Uint8Array(payloadBuf), "Saved revision");
-            const st = statSync(abs);
-            const updatedAt = Math.floor(st.mtimeMs) || Date.now();
-            this.core.emitDirectEvent(`project:${project.id}:previews`, "artifact.updated", {
-              projectId: project.id,
-              relativePath,
-              updatedAt,
-              versionId: version.versionId,
-            });
-            return Response.json({
-              ok: true,
-              relativePath,
-              sizeBytes: st.size,
-              updatedAt,
-              version,
-            });
-          } catch (err) {
-            return Response.json(
-              { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
-              { status: 500 },
-            );
-          }
-        }
-
-        // Read-only in-app browser API (repo files + workspace diff)
-        const filesMatch = /^\/api\/projects\/([^/]+)\/files$/.exec(url.pathname);
-        if (filesMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(filesMatch[1]!);
-          if (projectId === null) return new Response("Bad Request", { status: 400 });
-          const project = this.db.getProject(projectId);
-          if (!project) return new Response("Not found", { status: 404 });
-          const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
-          return Response.json({ files: listSafeRepoFiles(codeRoot) });
-        }
-
-        const fileMatch = /^\/api\/projects\/([^/]+)\/file$/.exec(url.pathname);
-        if (fileMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(fileMatch[1]!);
-          if (projectId === null) return new Response("Bad Request", { status: 400 });
-          const project = this.db.getProject(projectId);
-          const relPath = url.searchParams.get("path") ?? "";
-          if (!project || !relPath) return new Response("Not found", { status: 404 });
-          const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
-          const normalizedRel = relPath.replace(/\\/g, "/");
-          const isManagedLedger = normalizedRel === "Plan.md" || normalizedRel === ".botfactory/decisions.json";
-          try {
-            const effectiveRoot = isManagedLedger ? project.repoPath : codeRoot;
-            const result = readSafeRepoFile(effectiveRoot, relPath, (text) => this.scrubber.scrub(text));
-            return Response.json({
-              path: result.relativePath,
-              content: result.content,
-              sizeBytes: result.sizeBytes,
-              truncated: result.truncated,
-            });
-          } catch (err) {
-            const code = err instanceof Error ? err.message : String(err);
-            if (code === "path_traversal_blocked" || code === "sensitive_path_blocked") {
-              return new Response("Forbidden", { status: 403 });
-            }
-            if (code === "file_not_found") return new Response("Not found", { status: 404 });
-            if (code === "file_too_large") return new Response("Payload too large", { status: 413 });
-            if (code === "binary_file_not_previewable") {
-              return new Response("Unsupported media type", { status: 415 });
-            }
-            return new Response(this.scrubber.scrub(code), { status: 400 });
-          }
-        }
-
-        const diffMatch = /^\/api\/projects\/([^/]+)\/diff$/.exec(url.pathname);
-        if (diffMatch && req.method === "GET") {
-          const projectId = safeDecodeParam(diffMatch[1]!);
-          if (projectId === null) return new Response("Bad Request", { status: 400 });
-          const project = this.db.getProject(projectId);
-          if (!project) return new Response("Not found", { status: 404 });
-          const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
-          return Response.json(await computeWorkspaceGitDiff(codeRoot, (text) => this.scrubber.scrub(text)));
-        }
-
-        if (url.pathname.startsWith("/api/")) {
-          return Response.json({ ok: false, error: "not_found" }, { status: 404 });
-        }
-
-        return this.serveStaticUi(url.pathname);
+        applyResponseHeaders(req, response, boundPort);
+        return response;
       },
       websocket: {
+        // A subscribe frame is a topic name plus a cursor; 64 KiB is far above any legal frame and
+        // keeps a hostile client from parking megabytes of JSON in the socket buffer.
+        maxPayloadLength: WS_MAX_PAYLOAD_BYTES,
         open: () => {},
         message: (ws, raw) => {
           this.handleWsMessage(ws, String(raw));
@@ -1471,6 +420,1418 @@ export class DaemonServer {
 
     const boundPort = this.server.port ?? port;
     return { port: boundPort, url: `http://${host}:${boundPort}` };
+  }
+
+  private async handleHttpRequest(req: Request, server: Server): Promise<Response | undefined> {
+    const host = this.runtimeCfg.config.hub.host;
+    const port = this.runtimeCfg.config.hub.port;
+    const url = new URL(req.url);
+    const baseUrl = url.origin;
+    const boundPort = server.port ?? port;
+
+    if (!isLoopbackRequest(req)) {
+      return new Response("Forbidden origin/host", { status: 403 });
+    }
+
+    // CORS preflight is answered before the `/api/*` auth gate: browsers never send credentials
+    // on a preflight, and a foreign origin was already refused above.
+    if (req.method === "OPTIONS") {
+      const preflight = new Response(null, { status: 204 });
+      applyResponseHeaders(req, preflight, boundPort);
+      return preflight;
+    }
+
+    if (url.pathname === "/" && req.method === "GET" && url.searchParams.has("token")) {
+      const tokenParam = url.searchParams.get("token") ?? "";
+      if (!timingSafeStringEqual(tokenParam, this.runtimeCfg.sessionToken)) {
+        return unauthorizedResponse();
+      }
+      return new Response(null, {
+        status: 302,
+        headers: {
+          "set-cookie": this.sessionCookieHeader(),
+          location: "/",
+          // The token rides in the query string: keep the redirect out of any cache and stop the
+          // browser from sending the full URL on as a `Referer` to whatever `/` then loads.
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
+
+    if (url.pathname === "/api/auth/status" && req.method === "GET") {
+      return Response.json({ authenticated: this.isAuthenticated(req, boundPort) });
+    }
+
+    if (url.pathname === "/api/auth/session" && req.method === "POST") {
+      let body: { token?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, error: "invalid_auth_body" }, { status: 400 });
+        }
+        body = raw as { token?: unknown };
+      } catch {
+        return Response.json({ ok: false, error: "invalid_auth_json" }, { status: 400 });
+      }
+      if (typeof body.token !== "string" || !timingSafeStringEqual(body.token, this.runtimeCfg.sessionToken)) {
+        return Response.json(
+          { ok: false, error: "unauthorized" },
+          { status: 401, headers: { "www-authenticate": "Bearer" } },
+        );
+      }
+      return Response.json(
+        { ok: true, authenticated: true },
+        {
+          status: 200,
+          headers: {
+            "set-cookie": this.sessionCookieHeader(),
+          },
+        },
+      );
+    }
+
+    if (url.pathname === "/api/health" && req.method === "GET") {
+      if (!this.isAuthenticated(req, boundPort)) {
+        return Response.json({
+          ok: true,
+          host,
+          port: boundPort,
+          authRequired: true,
+        });
+      }
+      return Response.json({
+        ok: true,
+        epoch: this.db.epoch,
+        ftsStale: this.db.isFtsStale(),
+        host,
+        port: boundPort,
+        authRequired: false,
+        status: this.engine.getQuietStatusProjection(),
+      });
+    }
+
+    if (url.pathname === "/ws") {
+      // A browser cannot set headers on `WebSocket`, so a minted ticket is accepted here too.
+      // Tickets are single-use: the winning upgrade deletes it, a replay gets 401.
+      const ticket = url.searchParams.get("ticket") ?? "";
+      const authenticated = this.isAuthenticated(req, boundPort) || this.consumeWsTicket(ticket);
+      if (!authenticated) {
+        return unauthorizedResponse();
+      }
+      const upgraded = server.upgrade(req, {
+        data: { id: crypto.randomUUID(), topics: new Set<SubscriptionTopic>() },
+      });
+      if (upgraded) return undefined;
+      return new Response("WebSocket upgrade failed", { status: 400 });
+    }
+
+    if (url.pathname.startsWith("/api/mcp/") && req.method === "POST") {
+      const token = extractAuthToken(req);
+      const bound = token ? this.engine.resolveMcpToken(token) : null;
+      const isMasterToken = Boolean(token) && timingSafeStringEqual(token, this.runtimeCfg.sessionToken);
+      if (!bound && !isMasterToken) {
+        return Response.json(
+          { error: "unauthorized_mcp_token" },
+          { status: 401, headers: { "www-authenticate": "Bearer" } },
+        );
+      }
+      const toolName = safeDecodeParam(url.pathname.slice("/api/mcp/".length));
+      if (toolName === null || !toolName || toolName.includes("/")) {
+        return Response.json({ error: "invalid_mcp_tool" }, { status: 400 });
+      }
+      let body: { projectId?: unknown; agentId?: unknown; args?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ error: "invalid_mcp_body" }, { status: 400 });
+        }
+        body = raw as { projectId?: unknown; agentId?: unknown; args?: unknown };
+      } catch {
+        return Response.json({ error: "invalid_mcp_json" }, { status: 400 });
+      }
+
+      let projectId: string;
+      let agentId: string;
+      let scoped: boolean;
+      if (bound) {
+        if (
+          (body.projectId !== undefined && typeof body.projectId !== "string") ||
+          (body.agentId !== undefined && typeof body.agentId !== "string")
+        ) {
+          return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
+        }
+        if (typeof body.projectId === "string" && body.projectId !== "" && body.projectId !== bound.projectId) {
+          return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
+        }
+        if (typeof body.agentId === "string" && body.agentId !== "" && body.agentId !== bound.agentId) {
+          return Response.json({ error: "mcp_scope_forbidden" }, { status: 403 });
+        }
+        projectId = bound.projectId;
+        agentId = bound.agentId;
+        scoped = true;
+      } else {
+        if (typeof body.projectId !== "string" || typeof body.agentId !== "string") {
+          return Response.json({ error: "invalid_mcp_identity" }, { status: 400 });
+        }
+        projectId = body.projectId;
+        agentId = body.agentId;
+        scoped = false;
+      }
+
+      const args =
+        body.args && typeof body.args === "object" && !Array.isArray(body.args)
+          ? (body.args as Record<string, unknown>)
+          : undefined;
+      try {
+        const result = await this.engine.handleMcpToolCall(toolName, {
+          projectId,
+          agentId,
+          args,
+          scoped,
+        });
+        return Response.json(result);
+      } catch (err) {
+        return Response.json(
+          { error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      if (!this.isAuthenticated(req, boundPort)) {
+        return Response.json(
+          { ok: false, error: "unauthorized" },
+          { status: 401, headers: { "www-authenticate": "Bearer" } },
+        );
+      }
+    }
+
+    if (url.pathname === "/api/auth/ws-ticket" && req.method === "POST") {
+      const minted = this.issueWsTicket();
+      if (!minted) {
+        return Response.json({ ok: false, error: "ws_ticket_rate_limit" }, { status: 429 });
+      }
+      return Response.json({
+        ok: true,
+        ticket: minted.ticket,
+        expiresAt: minted.expiresAt,
+        wsPath: `/ws?ticket=${minted.ticket}`,
+      });
+    }
+
+    if (url.pathname === "/api/openapi.json" && req.method === "GET") {
+      return Response.json(buildOpenApiSpec(baseUrl));
+    }
+
+    if (url.pathname === "/api/endpoints" && req.method === "GET") {
+      return Response.json(buildEndpointsCatalog(baseUrl));
+    }
+
+    if (url.pathname === "/api/quotas" && req.method === "GET") {
+      // Short client-facing alias of `/api/system/quotas`; `?provider=` narrows to one provider.
+      const providerFilter = url.searchParams.get("provider")?.trim() ?? "";
+      const configured = Object.keys(this.runtimeCfg.config.providers).filter(
+        (name) => !providerFilter || name === providerFilter,
+      );
+      const quotas = configured.length > 0 ? globalProviderQuotaStore.listSnapshots(configured) : [];
+      return Response.json({ ok: true, quotas });
+    }
+
+    if (url.pathname === "/api/events/replay" && req.method === "GET") {
+      const parsedTopic = SubscriptionTopicSchema.safeParse(url.searchParams.get("topic") ?? "");
+      if (!parsedTopic.success) {
+        return Response.json({ ok: false, error: "event_buffer_topic_required" }, { status: 400 });
+      }
+      const rawCursor = Number(url.searchParams.get("afterSeq") ?? "0");
+      const afterSeq = Number.isFinite(rawCursor) ? Math.max(0, Math.trunc(rawCursor)) : 0;
+      const replay = this.eventBuffer.replay(parsedTopic.data, afterSeq);
+      return Response.json({
+        ok: true,
+        topic: parsedTopic.data,
+        afterSeq,
+        currentSeq: replay.currentSeq,
+        events: replay.events.map((event) => {
+          const frame = this.toTopicEventFrame(parsedTopic.data, event);
+          return {
+            seq: frame.seq,
+            topic: frame.topic,
+            eventType: frame.eventType,
+            data: frame.data,
+            recordedAt: event.recordedAt,
+          };
+        }),
+        gap: replay.gap,
+      });
+    }
+
+    const variantProxyMatch = /^\/__bf-variant\/([^/]+)(?:\/(.*))?$/.exec(url.pathname);
+    if (variantProxyMatch && (req.method === "GET" || req.method === "HEAD")) {
+      if (!this.isAuthenticated(req, boundPort)) {
+        return unauthorizedResponse();
+      }
+      const slot = Number(safeDecodeParam(variantProxyMatch[1] ?? ""));
+      if (!Number.isInteger(slot)) {
+        return Response.json({ ok: false, error: "variant_slot_out_of_range" }, { status: 400 });
+      }
+      const subPath = safeDecodeParam(variantProxyMatch[2] ?? "") ?? "";
+      const proxied = await proxyVariantRequest(
+        this.variantSlotRegistry,
+        slot,
+        subPath,
+        url.search,
+        req.method,
+        req.headers,
+      );
+      // The proxied document is arbitrary local HTML. A `sandbox` CSP with no `allow-same-origin`
+      // gives it an opaque origin, so even opened as a top-level tab it cannot read the daemon's
+      // origin, cookie or storage — it only gets to run its own scripts and submit forms.
+      proxied.headers.set("content-security-policy", "sandbox allow-scripts allow-forms");
+      proxied.headers.set("x-content-type-options", "nosniff");
+      return proxied;
+    }
+
+    if (url.pathname === "/api/snapshot" && req.method === "GET") {
+      return Response.json(this.engine.getGlobalSnapshot());
+    }
+
+    if (url.pathname === "/api/command" && req.method === "POST") {
+      try {
+        const raw = await req.json();
+        const cmd = RpcCommandSchema.parse(raw);
+        const result = this.engine.executeCommand(cmd);
+        return Response.json({ ok: true, result });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === "/api/config" && req.method === "GET") {
+      return Response.json({ config: this.runtimeCfg.config });
+    }
+
+    if (url.pathname === "/api/system/profile" && req.method === "GET") {
+      const forceRefresh = url.searchParams.get("refresh") === "1";
+      const profile = probeMachineProfile({
+        rootDir: this.runtimeCfg.rootDir,
+        config: this.runtimeCfg.config,
+        forceRefresh,
+      });
+      return Response.json({ profile, firstRun: !this.profileExistedOnBoot });
+    }
+
+    if (url.pathname === "/api/system/quotas" && req.method === "GET") {
+      const quotas = globalProviderQuotaStore.listSnapshots(Object.keys(this.runtimeCfg.config.providers));
+      return Response.json({ quotas });
+    }
+
+    // --- Phase P12: Surveillance Grid Sessions ---
+    if (url.pathname === "/api/browser/sessions" && req.method === "GET") {
+      return Response.json({ sessions: this.sessionPlane.listSessions() });
+    }
+    if (url.pathname === "/api/browser/sessions" && req.method === "POST") {
+      try {
+        const body = (await req.json()) as {
+          projectId?: unknown;
+          agentId?: unknown;
+          label?: unknown;
+          url?: unknown;
+          fps?: unknown;
+        };
+        const session = this.sessionPlane.createSession({
+          projectId: typeof body.projectId === "string" ? body.projectId : null,
+          agentId: typeof body.agentId === "string" ? body.agentId : null,
+          label: typeof body.label === "string" ? body.label : "Preview Tile",
+          url: typeof body.url === "string" ? body.url : "",
+          fps: typeof body.fps === "number" ? body.fps : 1,
+        });
+        return Response.json({ ok: true, session });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+    const survActionMatch = /^\/api\/browser\/sessions\/([^/]+)(?:\/(focus|probe|capture|frame))?$/.exec(url.pathname);
+    if (survActionMatch) {
+      const sid = safeDecodeParam(survActionMatch[1] ?? "");
+      if (!sid) {
+        return Response.json({ ok: false, error: "invalid_session_id" }, { status: 400 });
+      }
+      const action = survActionMatch[2];
+      try {
+        if (!action && req.method === "DELETE") {
+          return Response.json({ ok: true, deleted: this.sessionPlane.deleteSession(sid) });
+        }
+        if (action === "focus" && req.method === "POST") {
+          const session = this.sessionPlane.focusSession(sid);
+          return Response.json({ ok: true, session });
+        }
+        if (action === "probe" && req.method === "POST") {
+          const session = await this.sessionPlane.probeFrame(sid);
+          return Response.json({ ok: true, session });
+        }
+        if (action === "capture" && req.method === "POST") {
+          if (!this.sessionPlane.getSession(sid)) {
+            return Response.json({ ok: false, error: "surveillance_session_not_found" }, { status: 404 });
+          }
+          const session = await this.sessionPlane.captureLiveFrame(sid);
+          return Response.json({ ok: true, frame: session.latestFrame, session });
+        }
+        if (action === "frame" && req.method === "GET") {
+          if (!this.sessionPlane.getSession(sid)) {
+            return Response.json({ ok: false, error: "surveillance_session_not_found" }, { status: 404 });
+          }
+          return Response.json({ ok: true, frame: this.sessionPlane.getLatestFrame(sid) });
+        }
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === "/api/browser/variants/slots" && req.method === "GET") {
+      return Response.json({ ok: true, slots: this.variantSlotRegistry.listSlots() });
+    }
+
+    if (url.pathname === "/api/browser/variants/slots" && req.method === "POST") {
+      let body: { slot?: unknown; baseUrl?: unknown; url?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, error: "invalid_variant_slot_body" }, { status: 400 });
+        }
+        body = raw as { slot?: unknown; baseUrl?: unknown; url?: unknown };
+      } catch {
+        return Response.json({ ok: false, error: "invalid_variant_slot_json" }, { status: 400 });
+      }
+      // `apiClient.setVariantSlot` sends `{ slot, url }`; the daemon contract is `{ slot, baseUrl }`.
+      const rawSlot = typeof body.slot === "number" ? body.slot : Number(String(body.slot ?? "").trim());
+      const targetUrl =
+        typeof body.baseUrl === "string" ? body.baseUrl : typeof body.url === "string" ? body.url : "";
+      try {
+        const record = this.variantSlotRegistry.setSlot(rawSlot, targetUrl);
+        return Response.json({ ok: true, slot: { ...record, url: record.baseUrl } });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    const variantSlotMatch = /^\/api\/browser\/variants\/slots\/([^/]+)$/.exec(url.pathname);
+    if (variantSlotMatch && req.method === "DELETE") {
+      const rawSlot = safeDecodeParam(variantSlotMatch[1] ?? "");
+      if (rawSlot === null) {
+        return Response.json({ ok: false, error: "variant_slot_out_of_range" }, { status: 400 });
+      }
+      try {
+        return Response.json({ ok: true, removed: this.variantSlotRegistry.clearSlot(Number(rawSlot)) });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    // --- Phase P12: Multi-Tab Variant Mix & Lock -> Decision Ledger ---
+    const variantLockMatch = /^\/api\/projects\/([^/]+)\/variants\/lock$/.exec(url.pathname);
+    if (variantLockMatch && req.method === "POST") {
+      const projectId = safeDecodeParam(variantLockMatch[1] ?? "");
+      if (projectId === null) {
+        return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+      }
+      const project = this.db.getProject(projectId);
+      if (!project) {
+        return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      }
+      try {
+        const body = (await req.json()) as {
+          title?: unknown;
+          winningVariant?: unknown;
+          mixSelections?: unknown;
+          pins?: unknown;
+          summaryNote?: unknown;
+        };
+        const mixSelections = Array.isArray(body.mixSelections) ? (body.mixSelections as VariantMixSelection[]) : [];
+        const pins = Array.isArray(body.pins) ? (body.pins as VariantPinNote[]) : [];
+        const winningVariant = typeof body.winningVariant === "number" ? body.winningVariant : null;
+        const title =
+          typeof body.title === "string" && body.title.trim() ? body.title.trim() : "UI Variant Mix & Lock";
+        const summary = buildVariantMixDecisionSummary({
+          winningVariant,
+          mixSelections,
+          pins,
+          summaryNote: typeof body.summaryNote === "string" ? body.summaryNote : undefined,
+        });
+        // The summary is prose; the structured mix and pins only survive a reload if they are
+        // stored as `artifactSnippet` (schema max 12000, hence the 11_500 slice).
+        const artifactSnippet = JSON.stringify({ winningVariant, mixSelections, pins }).slice(0, 11_500);
+        const locked = this.engine.executeCommand({
+          commandId: newId("cmd"),
+          type: "decision.lock",
+          projectId: project.id,
+          title,
+          summary,
+          category: "design",
+          tags: ["variant-picker"],
+          sourceKind: "variant_picker",
+          artifactSnippet,
+          createdBy: "user",
+        }) as { decision: DecisionRecord; ledgerPath: string; planPath: string };
+        return Response.json({
+          ok: true,
+          decisionId: locked.decision.id,
+          ledgerPath: locked.ledgerPath,
+          planPath: locked.planPath,
+          decision: locked.decision,
+        });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    // --- Persistent Interactive PTY Terminal Sessions ---
+    const ptyListMatch = /^\/api\/projects\/([^/]+)\/terminal\/sessions$/.exec(url.pathname);
+    if (ptyListMatch) {
+      const projectId = safeDecodeParam(ptyListMatch[1]!);
+      if (projectId === null) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+      const project = this.db.getProject(projectId);
+      if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      if (req.method === "GET") {
+        return Response.json({ ok: true, sessions: this.ptyManager.listSessions(project.id) });
+      }
+      if (req.method === "POST") {
+        try {
+          const raw = await req.json().catch(() => ({}));
+          const body = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as {
+            cwdRel?: unknown;
+            cols?: unknown;
+            rows?: unknown;
+          };
+          const session = this.ptyManager.openSession({
+            projectId: project.id,
+            repoPath: project.repoPath,
+            cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
+            cols: typeof body.cols === "number" ? body.cols : undefined,
+            rows: typeof body.rows === "number" ? body.rows : undefined,
+          });
+          this.engine.recordBoundaryTrace({
+            projectId: project.id,
+            agentId: null,
+            boundary: "cli",
+            action: "pty.open",
+            status: "ok",
+            durationMs: 1,
+            detail: { sessionId: session.id, shell: session.shell },
+          });
+          return Response.json({ ok: true, session });
+        } catch (err) {
+          return Response.json(
+            { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+            { status: 400 },
+          );
+        }
+      }
+    }
+
+    const ptyItemMatch =
+      /^\/api\/projects\/([^/]+)\/terminal\/sessions\/([^/]+)(?:\/(write|resize|output|stream))?$/.exec(
+        url.pathname,
+      );
+    if (ptyItemMatch) {
+      const projectId = safeDecodeParam(ptyItemMatch[1]!);
+      const sid = safeDecodeParam(ptyItemMatch[2]!);
+      const action = ptyItemMatch[3];
+      if (projectId === null || sid === null) {
+        return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+      }
+      const existing = this.ptyManager.getSession(sid);
+      if (!existing || existing.projectId !== projectId) {
+        return Response.json({ ok: false, error: "pty_session_not_found" }, { status: 404 });
+      }
+      try {
+        if (!action && req.method === "DELETE") {
+          const closed = this.ptyManager.closeSession(sid);
+          return Response.json({ ok: true, closed });
+        }
+        if (action === "output" && req.method === "GET") {
+          const afterSeq = Number(url.searchParams.get("afterSeq") ?? "0");
+          const data = this.ptyManager.readSince(sid, Number.isFinite(afterSeq) ? Math.trunc(afterSeq) : 0);
+          return Response.json({ ok: true, ...data });
+        }
+        if (action === "write" && req.method === "POST") {
+          const body = (await req.json()) as { data?: unknown };
+          if (typeof body?.data !== "string") {
+            return Response.json({ ok: false, error: "pty_write_data_required" }, { status: 400 });
+          }
+          const session = this.ptyManager.writeInput(sid, body.data);
+          return Response.json({ ok: true, session });
+        }
+        if (action === "resize" && req.method === "POST") {
+          const body = (await req.json()) as { cols?: unknown; rows?: unknown };
+          const session = this.ptyManager.resizeSession(
+            sid,
+            typeof body?.cols === "number" ? body.cols : existing.cols,
+            typeof body?.rows === "number" ? body.rows : existing.rows,
+          );
+          return Response.json({ ok: true, session });
+        }
+        if (action === "stream" && req.method === "GET") {
+          // `Last-Event-ID` is the SSE-native resume cursor; `?afterSeq=` still wins when both are set.
+          const cursorParam = url.searchParams.get("afterSeq") ?? req.headers.get("last-event-id") ?? "0";
+          const parsedCursor = Number(cursorParam);
+          const cursor = Number.isFinite(parsedCursor) ? Math.max(0, Math.trunc(parsedCursor)) : 0;
+          const initial = this.ptyManager.readSince(sid, cursor);
+          const encoder = new TextEncoder();
+          let unsub: (() => void) | null = null;
+          let hb: ReturnType<typeof setInterval> | null = null;
+          let cleaned = false;
+          let onAbort: (() => void) | null = null;
+          const stream = new ReadableStream<Uint8Array>({
+            start: (controller) => {
+              const cleanup = () => {
+                if (cleaned) return;
+                cleaned = true;
+                if (hb) {
+                  clearInterval(hb);
+                  hb = null;
+                }
+                if (onAbort) {
+                  req.signal.removeEventListener("abort", onAbort);
+                  onAbort = null;
+                }
+                unsub?.();
+                unsub = null;
+                try {
+                  controller.close();
+                } catch {
+                  // already closed
+                }
+              };
+              const sendFrame = (payload: unknown, eventId?: number) => {
+                if (cleaned) return;
+                try {
+                  // `id:` makes each chunk resumable through `Last-Event-ID` after a reconnect.
+                  const idLine = typeof eventId === "number" ? `id: ${eventId}\n` : "";
+                  controller.enqueue(encoder.encode(`${idLine}data: ${JSON.stringify(payload)}\n\n`));
+                } catch {
+                  cleanup();
+                }
+              };
+              if (req.signal.aborted) {
+                cleanup();
+                return;
+              }
+              sendFrame({ kind: "snapshot", session: initial.session, chunks: initial.chunks });
+              try {
+                unsub = this.ptyManager.subscribe(
+                  sid,
+                  (chunk, session) => {
+                    sendFrame({ kind: "chunk", chunk, session }, chunk.seq);
+                  },
+                  () => cleanup(),
+                );
+              } catch {
+                cleanup();
+                return;
+              }
+              hb = setInterval(() => {
+                if (cleaned) return;
+                try {
+                  controller.enqueue(encoder.encode(": ping\n\n"));
+                } catch {
+                  cleanup();
+                }
+              }, 20_000);
+              hb.unref?.();
+              onAbort = () => cleanup();
+              req.signal.addEventListener("abort", onAbort, { once: true });
+            },
+            cancel: () => {
+              cleaned = true;
+              if (hb) {
+                clearInterval(hb);
+                hb = null;
+              }
+              if (onAbort) {
+                req.signal.removeEventListener("abort", onAbort);
+                onAbort = null;
+              }
+              unsub?.();
+              unsub = null;
+            },
+          });
+          return new Response(stream, {
+            headers: {
+              "content-type": "text/event-stream; charset=utf-8",
+              "cache-control": "no-cache, no-transform",
+              connection: "keep-alive",
+            },
+          });
+        }
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    // --- Phase P12: Scoped Integrated Terminal Execution ---
+    const termExecMatch = /^\/api\/projects\/([^/]+)\/terminal\/exec$/.exec(url.pathname);
+    if (termExecMatch && req.method === "POST") {
+      const projectId = safeDecodeParam(termExecMatch[1] ?? "");
+      if (!projectId) {
+        return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+      }
+      const project = this.db.getProject(projectId);
+      if (!project) {
+        return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      }
+      const startedAt = Date.now();
+      try {
+        const body = (await req.json()) as { command?: unknown; cwdRel?: unknown; timeoutMs?: unknown };
+        const cmdStr = typeof body.command === "string" ? body.command : "";
+        const result = await runScopedTerminalCommand({
+          repoPath: project.repoPath,
+          command: cmdStr,
+          cwdRel: typeof body.cwdRel === "string" ? body.cwdRel : undefined,
+          timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+          scrubber: this.scrubber,
+        });
+        this.engine.recordBoundaryTrace({
+          projectId: project.id,
+          agentId: null,
+          boundary: "cli",
+          action: "terminal.exec",
+          status: result.ok ? "ok" : "error",
+          durationMs: Date.now() - startedAt,
+          detail: { exitCode: result.exitCode, timedOut: result.timedOut },
+        });
+        return Response.json(result);
+      } catch (err) {
+        this.engine.recordBoundaryTrace({
+          projectId: project.id,
+          agentId: null,
+          boundary: "cli",
+          action: "terminal.exec",
+          status: "error",
+          durationMs: Date.now() - startedAt,
+          detail: { error: err instanceof Error ? err.message : String(err) },
+        });
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === "/api/traces" && req.method === "GET") {
+      const projectId = url.searchParams.get("projectId") || undefined;
+      const boundary = url.searchParams.get("boundary") || undefined;
+      const limitParam = Number(url.searchParams.get("limit") ?? "60");
+      const limit = Number.isFinite(limitParam) ? Math.max(1, Math.trunc(limitParam)) : 60;
+      const traces = this.db.listBoundaryTraces({ projectId, boundary, limit });
+      return Response.json({ traces });
+    }
+
+    if (url.pathname === "/api/team-templates" && req.method === "GET") {
+      const templates = this.db.listTeamTemplates(50);
+      return Response.json({ templates });
+    }
+
+    if (url.pathname === "/api/desktop/status" && req.method === "GET") {
+      return Response.json(this.desktopAdapter.getStatus());
+    }
+
+    if (url.pathname === "/api/desktop/consent" && req.method === "POST") {
+      let body: { enabled?: unknown; reason?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, error: "invalid_desktop_consent_body" }, { status: 400 });
+        }
+        body = raw as { enabled?: unknown; reason?: unknown };
+      } catch {
+        return Response.json({ ok: false, error: "invalid_desktop_consent_json" }, { status: 400 });
+      }
+      if (typeof body.enabled !== "boolean") {
+        return Response.json({ ok: false, error: "invalid_desktop_consent_enabled" }, { status: 400 });
+      }
+      const reason = typeof body.reason === "string" ? body.reason : undefined;
+      const consent = this.desktopAdapter.setConsent(body.enabled, reason);
+      return Response.json({ ok: true, consent, status: this.desktopAdapter.getStatus() });
+    }
+
+    if (url.pathname === "/api/desktop/snapshot" && req.method === "GET") {
+      const targetApp = url.searchParams.get("targetApp")?.trim() || undefined;
+      const startedAt = Date.now();
+      try {
+        const snapshot = await this.desktopAdapter.captureSnapshot(targetApp);
+        this.engine.recordBoundaryTrace({
+          projectId: null,
+          agentId: null,
+          boundary: "desktop",
+          action: "desktop.snapshot",
+          status: "ok",
+          durationMs: Date.now() - startedAt,
+          detail: { targetApp: targetApp ?? null, mode: snapshot.mode },
+        });
+        return Response.json({ ok: true, snapshot });
+      } catch (err) {
+        const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+        this.engine.recordBoundaryTrace({
+          projectId: null,
+          agentId: null,
+          boundary: "desktop",
+          action: "desktop.snapshot",
+          status: "error",
+          durationMs: Date.now() - startedAt,
+          detail: { targetApp: targetApp ?? null, error: message },
+        });
+        const status = message === "desktop_computer_use_consent_required" ? 403 : 400;
+        return Response.json({ ok: false, error: message }, { status });
+      }
+    }
+
+    if (url.pathname === "/api/desktop/action" && req.method === "POST") {
+      let raw: unknown;
+      try {
+        raw = await req.json();
+      } catch {
+        return Response.json({ ok: false, error: "invalid_desktop_action_json" }, { status: 400 });
+      }
+      const startedAt = Date.now();
+      try {
+        const result = await this.desktopAdapter.executeAction(raw);
+        this.engine.recordBoundaryTrace({
+          projectId: null,
+          agentId: null,
+          boundary: "desktop",
+          action: `desktop.action:${result.action}`,
+          status: result.ok ? "ok" : "error",
+          durationMs: Date.now() - startedAt,
+          detail: { executedAt: result.executedAt },
+        });
+        return Response.json(result);
+      } catch (err) {
+        const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+        this.engine.recordBoundaryTrace({
+          projectId: null,
+          agentId: null,
+          boundary: "desktop",
+          action: "desktop.action",
+          status: "error",
+          durationMs: Date.now() - startedAt,
+          detail: { error: message },
+        });
+        const status =
+          message === "desktop_computer_use_consent_required"
+            ? 403
+            : message === "agent_desktop_not_installed"
+              ? 503
+              : 400;
+        return Response.json({ ok: false, error: message }, { status });
+      }
+    }
+
+    if (url.pathname === "/api/browser/runtime-status" && req.method === "GET") {
+      const runtime = detectBrowserRuntime();
+      const browserUse = detectBrowserUseRuntime();
+      return Response.json({
+        ok: true,
+        runtime: {
+          ...runtime,
+          browserUseInstalled: runtime.browserUseInstalled || browserUse.installed,
+          browserUsePath: runtime.browserUsePath ?? browserUse.cliPath ?? browserUse.pythonPath,
+          cdpBridgeReady: runtime.cdpBridgeReady || browserUse.installed,
+        },
+        browserUse,
+      });
+    }
+
+    if (url.pathname === "/api/browser/browser-use/inspect" && req.method === "POST") {
+      let body: { url?: unknown; timeoutMs?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, error: "invalid_browser_use_body" }, { status: 400 });
+        }
+        body = raw as { url?: unknown; timeoutMs?: unknown };
+      } catch {
+        return Response.json({ ok: false, error: "invalid_browser_use_json" }, { status: 400 });
+      }
+      if (typeof body.url !== "string" || !body.url.trim()) {
+        return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
+      }
+      const startedAt = Date.now();
+      try {
+        const report = await runBrowserUseLoopbackInspect({
+          url: body.url,
+          timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+          scrubber: this.scrubber,
+        });
+        this.engine.recordBoundaryTrace({
+          projectId: null,
+          agentId: null,
+          boundary: "browser",
+          action: "browser.browser_use_inspect",
+          status: report.ok ? "ok" : "error",
+          durationMs: Date.now() - startedAt,
+          detail: { engine: report.engine, interactiveCount: report.interactiveCount },
+        });
+        return Response.json({ ok: report.ok, report });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === "/api/browser/cdp-probe" && req.method === "POST") {
+      let body: { url?: unknown; timeoutMs?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, error: "invalid_cdp_probe_body" }, { status: 400 });
+        }
+        body = raw as { url?: unknown; timeoutMs?: unknown };
+      } catch {
+        return Response.json({ ok: false, error: "invalid_cdp_probe_json" }, { status: 400 });
+      }
+      if (typeof body.url !== "string" || !body.url.trim()) {
+        return Response.json({ ok: false, error: "browser_probe_url_invalid" }, { status: 400 });
+      }
+      const startedAt = Date.now();
+      try {
+        const report = await runAutonomousBrowserProbe({
+          url: body.url,
+          timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+          scrubber: this.scrubber,
+        });
+        this.engine.recordBoundaryTrace({
+          projectId: null,
+          agentId: null,
+          boundary: "browser",
+          action: "browser.cdp_probe",
+          status: report.ok ? "ok" : "error",
+          durationMs: Date.now() - startedAt,
+          detail: { verdict: report.verdict, engine: report.engine, consoleErrors: report.consoleErrors.length },
+        });
+        return Response.json({ ok: true, report, checks: toVerificationChecks(report) });
+      } catch (err) {
+        const message = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+        this.engine.recordBoundaryTrace({
+          projectId: null,
+          agentId: null,
+          boundary: "browser",
+          action: "browser.cdp_probe",
+          status: "error",
+          durationMs: Date.now() - startedAt,
+          detail: { error: message },
+        });
+        return Response.json({ ok: false, error: message }, { status: 400 });
+      }
+    }
+
+    if (url.pathname === "/api/secrets" && req.method === "GET") {
+      const keys = listSecretPresence(this.runtimeCfg.secretsPath, this.runtimeCfg.config).filter(
+        (entry) => entry.key !== "BOT_FACTORY_TOKEN",
+      );
+      return Response.json({ keys });
+    }
+
+    if (url.pathname === "/api/secrets" && req.method === "POST") {
+      let body: { key?: unknown; value?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, error: "invalid_secret_body" }, { status: 400 });
+        }
+        body = raw as { key?: unknown; value?: unknown };
+      } catch {
+        return Response.json({ ok: false, error: "invalid_secret_json" }, { status: 400 });
+      }
+      const key = typeof body.key === "string" ? body.key.trim() : "";
+      if (!SECRET_KEY_RE.test(key) || key === "BOT_FACTORY_TOKEN") {
+        return Response.json({ ok: false, error: "invalid_secret_key" }, { status: 400 });
+      }
+      if (typeof body.value !== "string" || /[\r\n\0]/.test(body.value) || body.value.trim().length === 0) {
+        return Response.json({ ok: false, error: "invalid_secret_value" }, { status: 400 });
+      }
+      try {
+        writeSecretToEnvFile(this.runtimeCfg.secretsPath, key, body.value, this.runtimeCfg.secrets);
+        this.scrubber.updateSecrets(this.runtimeCfg.secrets);
+        (this.engine as unknown as { reloadSecrets?: () => void }).reloadSecrets?.();
+        return Response.json({ ok: true, key, present: true });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === "/api/secrets/test" && req.method === "POST") {
+      let body: { provider?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, detail: "invalid_test_body" }, { status: 400 });
+        }
+        body = raw as { provider?: unknown };
+      } catch {
+        return Response.json({ ok: false, detail: "invalid_test_json" }, { status: 400 });
+      }
+      const provider = typeof body.provider === "string" ? body.provider.trim() : "";
+      if (!provider) {
+        return Response.json({ ok: false, detail: "missing_provider" }, { status: 400 });
+      }
+      if (!this.runtimeCfg.config.providers[provider]) {
+        return Response.json({ ok: false, detail: `Unknown provider: ${provider}` }, { status: 404 });
+      }
+      const result = await this.testProviderConnectivity(provider);
+      return Response.json(result);
+    }
+
+    const secretDeleteMatch = /^\/api\/secrets\/([^/]+)$/.exec(url.pathname);
+    if (secretDeleteMatch && req.method === "DELETE") {
+      const key = safeDecodeParam(secretDeleteMatch[1]!);
+      if (key === null || !SECRET_KEY_RE.test(key) || key === "BOT_FACTORY_TOKEN") {
+        return Response.json({ ok: false, error: "invalid_secret_key" }, { status: 400 });
+      }
+      const removed = deleteSecretFromEnvFile(this.runtimeCfg.secretsPath, key, this.runtimeCfg.secrets);
+      this.scrubber.updateSecrets(this.runtimeCfg.secrets);
+      (this.engine as unknown as { reloadSecrets?: () => void }).reloadSecrets?.();
+      return Response.json({ ok: true, key, removed });
+    }
+
+    if (url.pathname === "/api/memory/l1" && req.method === "GET") {
+      const projectId = url.searchParams.get("projectId")?.trim() || undefined;
+      let project: ProjectRecord | null = null;
+      if (projectId) {
+        project = this.db.getProject(projectId);
+        if (!project) {
+          return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+        }
+      }
+      const user = this.readL1SnapshotSafe("user");
+      const global = this.readL1SnapshotSafe("global");
+      const projectSnap = project
+        ? { ...this.readL1SnapshotSafe("project", project.rootPath), projectId: project.id }
+        : null;
+      return Response.json({
+        user,
+        global,
+        project: projectSnap,
+        targets: [user, global, ...(projectSnap ? [projectSnap] : [])],
+      });
+    }
+
+    if (url.pathname === "/api/memory/facts" && req.method === "GET") {
+      let namespace = url.searchParams.get("namespace")?.trim() || undefined;
+      const projectId = url.searchParams.get("projectId")?.trim() || undefined;
+      if (!namespace && projectId) {
+        const project = this.db.getProject(projectId);
+        if (!project) {
+          return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+        }
+        namespace = `project:${project.slug}`;
+      }
+      const query = url.searchParams.get("query")?.trim() || undefined;
+      const rawLimit = Number(url.searchParams.get("limit") ?? 100);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, Math.trunc(rawLimit))) : 100;
+      const facts = this.db.listAllLiveFacts({ namespace, query, limit }).map((f) => ({
+        ...f,
+        factText: this.scrubber.scrub(f.factText),
+        forgetReason: f.forgetReason ? this.scrubber.scrub(f.forgetReason) : null,
+      }));
+      return Response.json({ facts, total: facts.length });
+    }
+
+    const decisionsMatch = /^\/api\/projects\/([^/]+)\/decisions$/.exec(url.pathname);
+    if (decisionsMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(decisionsMatch[1]!);
+      if (projectId === null) {
+        return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+      }
+      const project = this.db.getProject(projectId);
+      if (!project) {
+        return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      }
+      const statusParam = url.searchParams.get("status");
+      const status = statusParam === "locked" || statusParam === "superseded" ? statusParam : "all";
+      const decisions = this.db.listDecisions(project.id, { status });
+      return Response.json({
+        projectId: project.id,
+        decisions,
+        ledgerPath: ".botfactory/decisions.json",
+        planPath: "Plan.md",
+      });
+    }
+
+    const choiceCardsMatch = /^\/api\/projects\/([^/]+)\/choice-cards$/.exec(url.pathname);
+    if (choiceCardsMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(choiceCardsMatch[1]!);
+      if (projectId === null) {
+        return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+      }
+      const project = this.db.getProject(projectId);
+      if (!project) {
+        return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      }
+      const statusParam = url.searchParams.get("status")?.trim();
+      const status: ChoiceCardRecord["status"] | "all" =
+        statusParam === "open" || statusParam === "answered" || statusParam === "dismissed" ? statusParam : "all";
+      const choiceCards = this.db.listProjectChoiceCards(project.id, status);
+      return Response.json({ ok: true, projectId: project.id, choiceCards, cards: choiceCards });
+    }
+
+    const checkpointsMatch = /^\/api\/projects\/([^/]+)\/checkpoints$/.exec(url.pathname);
+    if (checkpointsMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(checkpointsMatch[1]!);
+      if (projectId === null) {
+        return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+      }
+      const project = this.db.getProject(projectId);
+      if (!project) {
+        return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      }
+      const agentId = url.searchParams.get("agentId")?.trim() || undefined;
+      const checkpoints = this.engine.listProjectCheckpoints(project.id, agentId);
+      return Response.json({ ok: true, projectId: project.id, checkpoints });
+    }
+
+    const mergeAuthMatch = /^\/api\/projects\/([^/]+)\/merge-authority$/.exec(url.pathname);
+    if (mergeAuthMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(mergeAuthMatch[1]!);
+      if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+      const project = this.db.getProject(projectId);
+      if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      return Response.json({ ok: true, policy: this.engine.getProjectMergePolicy(projectId) });
+    }
+
+    const selfReviewsMatch = /^\/api\/projects\/([^/]+)\/self-reviews$/.exec(url.pathname);
+    if (selfReviewsMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(selfReviewsMatch[1]!);
+      if (projectId === null) return Response.json({ ok: false, error: "invalid_project_id" }, { status: 400 });
+      const project = this.db.getProject(projectId);
+      if (!project) return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      const agentId = url.searchParams.get("agentId")?.trim() || undefined;
+      const rawStatus = url.searchParams.get("status")?.trim();
+      const status = rawStatus === "active" || rawStatus === "pruned" ? rawStatus : undefined;
+      const reviews = this.engine.listProjectSelfReviews(projectId, { agentId, status });
+      return Response.json({ ok: true, reviews });
+    }
+
+    const artifactVersionsMatch = /^\/api\/projects\/([^/]+)\/artifact\/versions$/.exec(url.pathname);
+    if (artifactVersionsMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(artifactVersionsMatch[1]!);
+      if (projectId === null) return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+      const relPath = url.searchParams.get("path") ?? "";
+      const project = this.db.getProject(projectId);
+      if (!project || !relPath) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+      try {
+        const abs = resolveSafeProjectFile(project.rootPath, relPath);
+        const normalized = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
+        const versions = listArtifactVersions(project.rootPath, normalized);
+        return Response.json({ ok: true, relativePath: normalized, versions });
+      } catch {
+        return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
+      }
+    }
+
+    const artifactMatch = /^\/api\/projects\/([^/]+)\/artifact$/.exec(url.pathname);
+    if (artifactMatch && (req.method === "GET" || req.method === "HEAD")) {
+      const headOnly = req.method === "HEAD";
+      const projectId = safeDecodeParam(artifactMatch[1]!);
+      if (projectId === null) return new Response("Bad Request", { status: 400 });
+      const relPath = url.searchParams.get("path") ?? "";
+      const versionParam = url.searchParams.get("version")?.trim() || null;
+      const project = this.db.getProject(projectId);
+      if (!project || !relPath) return new Response("Not found", { status: 404 });
+      try {
+        const abs = resolveSafeProjectFile(project.rootPath, relPath);
+        const normalized = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
+        const ext = extname(abs).toLowerCase();
+        const contentType = CONTENT_TYPES[ext] ?? "application/octet-stream";
+        const baseHeaders: Record<string, string> = {
+          "content-type": contentType,
+          "cache-control": "no-cache",
+          "accept-ranges": "bytes",
+          "content-security-policy":
+            "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'",
+          "x-content-type-options": "nosniff",
+        };
+
+        let bytes: Uint8Array | null = null;
+        if (versionParam) {
+          bytes = readArtifactVersionBytes(project.rootPath, normalized, versionParam);
+          if (!bytes) return new Response("Version not found", { status: 404 });
+        } else {
+          if (!existsSync(abs) || !statSync(abs).isFile()) return new Response("Not found", { status: 404 });
+        }
+
+        const fileStats = bytes ? null : statSync(abs);
+        const totalBytes = bytes ? bytes.byteLength : fileStats!.size;
+        const etag = `W/"${totalBytes}-${fileStats ? Math.trunc(fileStats.mtimeMs) : 0}"`;
+        const fullHeaders: Record<string, string> = {
+          ...baseHeaders,
+          etag,
+          "content-length": String(totalBytes),
+        };
+        // RFC 9110 §13.1.5: a mismatched `If-Range` validator means the representation changed,
+        // so the whole file is served instead of a partial slice of a different revision.
+        const ifRange = req.headers.get("if-range")?.trim() ?? "";
+        const rangeHeader = ifRange && ifRange !== etag ? null : req.headers.get("range");
+        if (rangeHeader) {
+          const trimmedRange = rangeHeader.trim();
+          // RFC 7233 / RFC 9110: ignore unknown units, multi-range lists, or syntactically invalid specs (serve 200)
+          const rangeMatch = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/i.exec(trimmedRange);
+          if (rangeMatch && !trimmedRange.includes(",")) {
+            const fileHandle = bytes ? null : Bun.file(abs);
+            const total = totalBytes;
+            let start = 0;
+            let end = total - 1;
+            let unsatisfiable = total === 0;
+
+            if (!unsatisfiable) {
+              if (rangeMatch[3] !== undefined) {
+                const suffixLen = Number(rangeMatch[3]);
+                if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) {
+                  unsatisfiable = true;
+                } else {
+                  start = Math.max(0, total - suffixLen);
+                  end = total - 1;
+                }
+              } else {
+                const parsedStart = Number(rangeMatch[1]);
+                const parsedEnd = rangeMatch[2] ? Number(rangeMatch[2]) : total - 1;
+                if (
+                  !Number.isSafeInteger(parsedStart) ||
+                  !Number.isSafeInteger(parsedEnd) ||
+                  parsedStart < 0 ||
+                  parsedStart >= total ||
+                  parsedStart > parsedEnd
+                ) {
+                  unsatisfiable = true;
+                } else {
+                  start = parsedStart;
+                  // Clamp last-byte-pos >= total to total - 1 per RFC 7233 §2.1
+                  end = Math.min(parsedEnd, total - 1);
+                }
+              }
+            }
+
+            if (unsatisfiable) {
+              return new Response(headOnly ? null : "Range Not Satisfiable", {
+                status: 416,
+                headers: { "content-range": `bytes */${total}`, etag },
+              });
+            }
+            const slice = bytes ? bytes.subarray(start, end + 1) : fileHandle!.slice(start, end + 1);
+            return new Response(headOnly ? null : slice, {
+              status: 206,
+              headers: {
+                ...baseHeaders,
+                etag,
+                "content-range": `bytes ${start}-${end}/${total}`,
+                "content-length": String(end - start + 1),
+              },
+            });
+          }
+        }
+
+        if (headOnly) {
+          return new Response(null, { headers: fullHeaders });
+        }
+        if (bytes) {
+          return new Response(bytes, { headers: fullHeaders });
+        }
+
+        return new Response(Bun.file(abs), { headers: fullHeaders });
+      } catch {
+        return new Response("Forbidden", { status: 403 });
+      }
+    }
+
+    if (artifactMatch && req.method === "PUT") {
+      const projectId = safeDecodeParam(artifactMatch[1]!);
+      if (projectId === null) {
+        return Response.json({ ok: false, error: "bad_request" }, { status: 400 });
+      }
+      const project = this.db.getProject(projectId);
+      if (!project) {
+        return Response.json({ ok: false, error: "project_not_found" }, { status: 404 });
+      }
+      let body: { path?: unknown; content?: unknown; encoding?: unknown };
+      try {
+        const raw = await req.json();
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return Response.json({ ok: false, error: "invalid_artifact_body" }, { status: 400 });
+        }
+        body = raw as { path?: unknown; content?: unknown; encoding?: unknown };
+      } catch {
+        return Response.json({ ok: false, error: "invalid_artifact_json" }, { status: 400 });
+      }
+
+      const relPath = (url.searchParams.get("path") ?? (typeof body.path === "string" ? body.path : "")).trim();
+      if (!relPath) {
+        return Response.json({ ok: false, error: "missing_artifact_path" }, { status: 400 });
+      }
+      if (typeof body.content !== "string") {
+        return Response.json({ ok: false, error: "missing_artifact_content" }, { status: 400 });
+      }
+
+      let abs: string;
+      try {
+        abs = resolveSafeProjectFile(project.rootPath, relPath);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "forbidden";
+        return Response.json({ ok: false, error: msg }, { status: 403 });
+      }
+
+      const ext = extname(abs).toLowerCase();
+      const isUtf8 = UTF8_ARTIFACT_EXTS.has(ext);
+      const isImage = IMAGE_ARTIFACT_EXTS.has(ext);
+      if (!isUtf8 && !isImage) {
+        return Response.json({ ok: false, error: "unsupported_artifact_extension" }, { status: 415 });
+      }
+
+      let payloadBuf: Buffer;
+      if (isUtf8) {
+        if (body.encoding !== undefined && body.encoding !== "utf8") {
+          return Response.json({ ok: false, error: "invalid_encoding_for_text_artifact" }, { status: 400 });
+        }
+        payloadBuf = Buffer.from(body.content, "utf8");
+        if (payloadBuf.byteLength > MAX_UTF8_ARTIFACT_BYTES) {
+          return Response.json({ ok: false, error: "artifact_too_large" }, { status: 413 });
+        }
+      } else {
+        if (body.encoding !== undefined && body.encoding !== "base64") {
+          return Response.json({ ok: false, error: "invalid_encoding_for_image_artifact" }, { status: 400 });
+        }
+        const stripped = body.content.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "").replace(/\s+/g, "");
+        if (!stripped || stripped.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(stripped)) {
+          return Response.json({ ok: false, error: "invalid_base64_image" }, { status: 400 });
+        }
+        payloadBuf = Buffer.from(stripped, "base64");
+        if (payloadBuf.byteLength === 0 || payloadBuf.byteLength > MAX_IMAGE_ARTIFACT_BYTES) {
+          return Response.json(
+            { ok: false, error: payloadBuf.byteLength === 0 ? "empty_image" : "artifact_too_large" },
+            { status: payloadBuf.byteLength === 0 ? 400 : 413 },
+          );
+        }
+      }
+
+      try {
+        const relativePath = relative(resolve(project.rootPath), abs).replace(/\\/g, "/");
+        // Preserve prior on-disk revision as v1 before overwriting when version history is empty
+        if (existsSync(abs) && statSync(abs).isFile() && listArtifactVersions(project.rootPath, relativePath).length === 0) {
+          try {
+            recordArtifactVersion(project.rootPath, relativePath, new Uint8Array(readFileSync(abs)), "Previous revision");
+          } catch {
+            // Best-effort snapshot of pre-existing artifact
+          }
+        }
+        writeArtifactAtomically(abs, payloadBuf);
+        const version = recordArtifactVersion(project.rootPath, relativePath, new Uint8Array(payloadBuf), "Saved revision");
+        const st = statSync(abs);
+        const updatedAt = Math.floor(st.mtimeMs) || Date.now();
+        this.core.emitDirectEvent(`project:${project.id}:previews`, "artifact.updated", {
+          projectId: project.id,
+          relativePath,
+          updatedAt,
+          versionId: version.versionId,
+        });
+        return Response.json({
+          ok: true,
+          relativePath,
+          sizeBytes: st.size,
+          updatedAt,
+          version,
+        });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: this.scrubber.scrub(err instanceof Error ? err.message : String(err)) },
+          { status: 500 },
+        );
+      }
+    }
+
+    // Read-only in-app browser API (repo files + workspace diff)
+    const filesMatch = /^\/api\/projects\/([^/]+)\/files$/.exec(url.pathname);
+    if (filesMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(filesMatch[1]!);
+      if (projectId === null) return new Response("Bad Request", { status: 400 });
+      const project = this.db.getProject(projectId);
+      if (!project) return new Response("Not found", { status: 404 });
+      const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
+      return Response.json({ files: listSafeRepoFiles(codeRoot) });
+    }
+
+    const fileMatch = /^\/api\/projects\/([^/]+)\/file$/.exec(url.pathname);
+    if (fileMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(fileMatch[1]!);
+      if (projectId === null) return new Response("Bad Request", { status: 400 });
+      const project = this.db.getProject(projectId);
+      const relPath = url.searchParams.get("path") ?? "";
+      if (!project || !relPath) return new Response("Not found", { status: 404 });
+      const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
+      const normalizedRel = relPath.replace(/\\/g, "/");
+      const isManagedLedger = normalizedRel === "Plan.md" || normalizedRel === ".botfactory/decisions.json";
+      try {
+        const effectiveRoot = isManagedLedger ? project.repoPath : codeRoot;
+        const result = readSafeRepoFile(effectiveRoot, relPath, (text) => this.scrubber.scrub(text));
+        return Response.json({
+          path: result.relativePath,
+          content: result.content,
+          sizeBytes: result.sizeBytes,
+          truncated: result.truncated,
+        });
+      } catch (err) {
+        const code = err instanceof Error ? err.message : String(err);
+        if (code === "path_traversal_blocked" || code === "sensitive_path_blocked") {
+          return new Response("Forbidden", { status: 403 });
+        }
+        if (code === "file_not_found") return new Response("Not found", { status: 404 });
+        if (code === "file_too_large") return new Response("Payload too large", { status: 413 });
+        if (code === "binary_file_not_previewable") {
+          return new Response("Unsupported media type", { status: 415 });
+        }
+        return new Response(this.scrubber.scrub(code), { status: 400 });
+      }
+    }
+
+    const diffMatch = /^\/api\/projects\/([^/]+)\/diff$/.exec(url.pathname);
+    if (diffMatch && req.method === "GET") {
+      const projectId = safeDecodeParam(diffMatch[1]!);
+      if (projectId === null) return new Response("Bad Request", { status: 400 });
+      const project = this.db.getProject(projectId);
+      if (!project) return new Response("Not found", { status: 404 });
+      const codeRoot = this.resolveProjectCodeRoot(project, url.searchParams.get("agentId"));
+      return Response.json(await computeWorkspaceGitDiff(codeRoot, (text) => this.scrubber.scrub(text)));
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+    }
+
+    return this.serveStaticUi(url.pathname);
   }
 
   private resolveProjectCodeRoot(project: ProjectRecord, agentId: string | null): string {
@@ -1674,20 +2035,82 @@ export class DaemonServer {
     }
 
     if (msg.kind === "subscribe") {
-      let set = this.topicSubscribers.get(msg.topic);
+      // `msg` is parsed JSON, not a validated frame: an arbitrary topic string would otherwise
+      // land in `topicSubscribers` forever and inflate every snapshot lookup.
+      const parsedTopic = SubscriptionTopicSchema.safeParse(msg.topic);
+      if (!parsedTopic.success) {
+        this.send(ws, {
+          kind: "ack",
+          commandId: `subscribe:${typeof msg.topic === "string" ? msg.topic.slice(0, 64) : "invalid"}`,
+          ok: false,
+          error: "invalid_subscription_topic",
+        });
+        return;
+      }
+      const topic = parsedTopic.data;
+      if (!ws.data.topics.has(topic) && ws.data.topics.size >= WS_MAX_TOPICS_PER_CLIENT) {
+        this.send(ws, {
+          kind: "ack",
+          commandId: `subscribe:${topic}`,
+          ok: false,
+          error: "ws_topic_limit",
+        });
+        return;
+      }
+
+      let set = this.topicSubscribers.get(topic);
       if (!set) {
         set = new Set();
-        this.topicSubscribers.set(msg.topic, set);
+        this.topicSubscribers.set(topic, set);
       }
       set.add(ws);
-      ws.data.topics.add(msg.topic);
+      ws.data.topics.add(topic);
 
-      try {
-        const snapshot = this.buildTopicSnapshot(msg.topic);
-        this.send(ws, { kind: "snapshot", topic: msg.topic, data: snapshot, seq: 0 });
-      } catch {
-        this.send(ws, { kind: "snapshot", topic: msg.topic, data: null, seq: 0 });
+      const afterSeq =
+        typeof msg.afterSeq === "number" && Number.isFinite(msg.afterSeq) ? Math.max(0, Math.trunc(msg.afterSeq)) : 0;
+
+      if (afterSeq > 0) {
+        const replay = this.eventBuffer.replay(topic, afterSeq);
+        if (replay.gap) {
+          // The client's cursor fell behind the retained window: say what is missing, then
+          // resync from a full snapshot instead of a partial event stream.
+          this.send(ws, { kind: "gap", topic, fromSeq: replay.gap.fromSeq, toSeq: replay.gap.toSeq });
+          this.send(ws, {
+            kind: "snapshot",
+            topic,
+            data: this.buildTopicSnapshotSafe(topic),
+            seq: replay.currentSeq,
+          });
+          return;
+        }
+        if (replay.events.length === 0 && replay.currentSeq === 0) {
+          // Nothing retained for this topic (fresh daemon): the cursor predates everything here.
+          this.send(ws, {
+            kind: "snapshot",
+            topic,
+            data: this.buildTopicSnapshotSafe(topic),
+            seq: 0,
+          });
+          return;
+        }
+        for (const event of replay.events) {
+          this.send(ws, this.toTopicEventFrame(topic, event));
+        }
+        this.send(ws, {
+          kind: "ack",
+          commandId: `subscribe:${topic}`,
+          ok: true,
+          result: { topic, replayed: replay.events.length, currentSeq: replay.currentSeq },
+        });
+        return;
       }
+
+      this.send(ws, {
+        kind: "snapshot",
+        topic,
+        data: this.buildTopicSnapshotSafe(topic),
+        seq: this.eventBuffer.getCurrentSeq(topic),
+      });
       return;
     }
 
@@ -1737,6 +2160,31 @@ export class DaemonServer {
     const botMatch = /^bot:([^:]+):timeline$/.exec(topic);
     if (botMatch) return this.engine.getBotTimelineSnapshot(botMatch[1]!);
     return null;
+  }
+
+  /** Snapshot that never throws: a broken projection degrades to `null` on the wire. */
+  private buildTopicSnapshotSafe(topic: SubscriptionTopic): unknown {
+    try {
+      return this.buildTopicSnapshot(topic);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Buffered entries wrap `{ eventType, data }`; unwrap them back into a WS `event` frame. */
+  private toTopicEventFrame(
+    topic: SubscriptionTopic,
+    event: BufferedTopicEvent,
+  ): Extract<WsServerMessage, { kind: "event" }> {
+    const wrapped = event.data as { eventType?: unknown; data?: unknown } | null;
+    const isWrapper = Boolean(wrapped) && typeof wrapped === "object" && "eventType" in (wrapped as object);
+    return {
+      kind: "event",
+      topic,
+      eventType: isWrapper && typeof wrapped!.eventType === "string" ? wrapped!.eventType : "event",
+      data: isWrapper ? wrapped!.data : event.data,
+      seq: event.seq,
+    };
   }
 
   private broadcast(topic: SubscriptionTopic, msg: WsServerMessage): void {

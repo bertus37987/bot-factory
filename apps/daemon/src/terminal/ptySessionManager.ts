@@ -19,6 +19,8 @@ export const MAX_PTY_LISTENERS_PER_SESSION = 8;
 export const MAX_PTY_WRITE_BYTES = 65_536;
 export const MAX_PTY_HISTORY_CHUNKS = 240;
 export const MAX_PTY_HISTORY_CHARS = 128_000;
+export const PTY_COALESCE_MS = 10;
+export const PTY_COALESCE_MAX_CHARS = 16_384;
 
 export interface PtyOutputChunk {
   seq: number;
@@ -44,6 +46,12 @@ export interface PtySessionSnapshot {
 
 type PtyListener = (chunk: PtyOutputChunk, snapshot: PtySessionSnapshot) => void;
 type PtyCloseListener = () => void;
+type PtyStreamKind = "stdout" | "stderr";
+
+interface PendingSegment {
+  stream: PtyStreamKind;
+  data: string;
+}
 
 interface ManagedPtySession {
   snapshot: PtySessionSnapshot;
@@ -54,6 +62,9 @@ interface ManagedPtySession {
   listeners: Set<PtyListener>;
   closeListeners: Set<PtyCloseListener>;
   killRequested: boolean;
+  pending: PendingSegment[];
+  pendingChars: number;
+  pendingTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const SAFE_ENV_KEYS = new Set([
@@ -154,11 +165,14 @@ function pickInteractiveShell(): { cmd: string[]; label: string } {
 function killProcessTreeBestEffort(pid: number | null, proc: ReturnType<typeof Bun.spawn>): void {
   if (process.platform === "win32" && pid && pid > 0) {
     try {
-      Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(pid)], {
+      // Non-blocking: a synchronous taskkill freezes the event loop, which stalls
+      // every other request behind DELETE /terminal/sessions/:id.
+      const killer = Bun.spawn(["taskkill", "/F", "/T", "/PID", String(pid)], {
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
       });
+      killer.unref();
     } catch {
       // fall through
     }
@@ -241,15 +255,15 @@ export class PtySessionManager {
       listeners: new Set(),
       closeListeners: new Set(),
       killRequested: false,
+      pending: [],
+      pendingChars: 0,
+      pendingTimer: null,
     };
     this.sessions.set(id, managed);
     this.evictExcessExitedSessions();
 
     // Pre-subscribe stdout/stderr pumps BEFORE writing UTF-8 init or exit latch
-    const pump = async (
-      stream: ReadableStream<Uint8Array> | number | null | undefined,
-      kind: "stdout" | "stderr",
-    ) => {
+    const pump = async (stream: ReadableStream<Uint8Array> | number | null | undefined, kind: PtyStreamKind) => {
       if (!stream || typeof stream === "number") return;
       const reader = stream.getReader();
       const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -259,10 +273,10 @@ export class PtySessionManager {
           if (done) break;
           if (!value || value.byteLength === 0) continue;
           const text = decoder.decode(value, { stream: true });
-          if (text) this.appendChunk(managed, kind, text);
+          if (text) this.enqueueStreamText(managed, kind, text);
         }
         const tail = decoder.decode();
-        if (tail) this.appendChunk(managed, kind, tail);
+        if (tail) this.enqueueStreamText(managed, kind, tail);
       } catch {
         // stream closed
       }
@@ -272,6 +286,8 @@ export class PtySessionManager {
     const stderrDone = pump(proc.stderr, "stderr");
 
     void Promise.all([proc.exited, stdoutDone, stderrDone]).then(([code]) => {
+      // Drain any coalescing buffer before the exit latch so byte order is kept
+      this.flushPending(managed);
       if (managed.snapshot.status === "running") {
         managed.snapshot.status = managed.killRequested ? "closed" : "exited";
         managed.snapshot.exitCode = typeof code === "number" ? code : null;
@@ -312,6 +328,48 @@ export class PtySessionManager {
         oldest.closeListeners.clear();
         this.sessions.delete(oldest.snapshot.id);
       }
+    }
+  }
+
+  /**
+   * Buffers stream text for up to `PTY_COALESCE_MS` so a burst of reads becomes
+   * one chunk instead of hundreds. Segments keep their arrival order and are
+   * only merged with an adjacent segment of the same stream, so interleaved
+   * stdout/stderr ordering survives the window.
+   */
+  private enqueueStreamText(managed: ManagedPtySession, stream: PtyStreamKind, text: string): void {
+    if (!text) return;
+    const last = managed.pending[managed.pending.length - 1];
+    if (last && last.stream === stream) {
+      last.data += text;
+    } else {
+      managed.pending.push({ stream, data: text });
+    }
+    managed.pendingChars += text.length;
+
+    if (managed.pendingChars >= PTY_COALESCE_MAX_CHARS) {
+      this.flushPending(managed);
+      return;
+    }
+    if (managed.pendingTimer) return;
+    managed.pendingTimer = setTimeout(() => {
+      managed.pendingTimer = null;
+      this.flushPending(managed);
+    }, PTY_COALESCE_MS);
+    managed.pendingTimer.unref?.();
+  }
+
+  private flushPending(managed: ManagedPtySession): void {
+    if (managed.pendingTimer) {
+      clearTimeout(managed.pendingTimer);
+      managed.pendingTimer = null;
+    }
+    if (managed.pending.length === 0) return;
+    const batch = managed.pending;
+    managed.pending = [];
+    managed.pendingChars = 0;
+    for (const segment of batch) {
+      this.appendChunk(managed, segment.stream, segment.data);
     }
   }
 
@@ -360,6 +418,8 @@ export class PtySessionManager {
   public readSince(sessionId: string, afterSeq = 0): { session: PtySessionSnapshot; chunks: PtyOutputChunk[] } {
     const managed = this.sessions.get(sessionId);
     if (!managed) throw new Error(`pty_session_not_found:${sessionId}`);
+    // A read must never miss buffered bytes that the window has not flushed yet
+    this.flushPending(managed);
     const chunks = managed.history.filter((c) => c.seq > afterSeq);
     return { session: { ...managed.snapshot }, chunks };
   }
@@ -381,12 +441,15 @@ export class PtySessionManager {
       void (writeRes as Promise<number>).catch(() => {});
     }
     managed.stdinWriter.flush?.();
+    // Emit everything the child produced before this keystroke, in order
+    this.flushPending(managed);
     return { ...managed.snapshot };
   }
 
   public resizeSession(sessionId: string, cols: number, rows: number): PtySessionSnapshot {
     const managed = this.sessions.get(sessionId);
     if (!managed) throw new Error(`pty_session_not_found:${sessionId}`);
+    this.flushPending(managed);
     const clamped = clampGrid(cols, rows);
     managed.snapshot.cols = clamped.cols;
     managed.snapshot.rows = clamped.rows;
@@ -410,6 +473,12 @@ export class PtySessionManager {
   public closeSession(sessionId: string): boolean {
     const managed = this.sessions.get(sessionId);
     if (!managed) return false;
+    // Deliver anything still inside the coalescing window before tearing down
+    this.flushPending(managed);
+    if (managed.pendingTimer) {
+      clearTimeout(managed.pendingTimer);
+      managed.pendingTimer = null;
+    }
     managed.killRequested = true;
     try {
       managed.stdinWriter?.end?.();

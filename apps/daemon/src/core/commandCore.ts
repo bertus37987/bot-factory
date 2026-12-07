@@ -54,12 +54,18 @@ export class CommandCore {
   public commitCommand<TResult>(commandId: string, commandType: string, decide: () => DecidedAction<TResult>): TResult {
     const pre = this.db.getCommandReceiptRecord(commandId);
     if (pre.found) {
+      if (pre.commandType !== commandType) {
+        throw new Error(`command_id_type_mismatch:${commandId}:${pre.commandType}!=${commandType}`);
+      }
       return pre.result as TResult;
     }
 
     const committed = this.db.runAtomicWrite(() => {
       const existing = this.db.getCommandReceiptRecord(commandId);
       if (existing.found) {
+        if (existing.commandType !== commandType) {
+          throw new Error(`command_id_type_mismatch:${commandId}:${existing.commandType}!=${commandType}`);
+        }
         return {
           deduplicated: true as const,
           result: existing.result as TResult,

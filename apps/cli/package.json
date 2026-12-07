@@ -1,0 +1,18 @@
+{
+  "name": "@bot-factory/cli",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "bot-factory": "./src/bin.ts",
+    "bf": "./src/bin.ts"
+  },
+  "scripts": {
+    "start": "bun run src/bin.ts",
+    "tui": "bun run src/bin.ts tui",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@bot-factory/shared": "workspace:*"
+  }
+}

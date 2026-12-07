@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
+import { isForbiddenProviderEnvKey } from "../phase3/selfMod";
 import { isPathStrictlyWithinRoot } from "./nativeHttpRuntime";
 import type {
   AgentRuntime,
@@ -409,6 +410,35 @@ interface PendingPermissionWaiter {
   resolve: (decision: "allow_once" | "allow_session" | "deny", reason?: string) => void;
 }
 
+/** A single NDJSON frame larger than this is treated as a runaway stream, not a message. */
+const MAX_NDJSON_LINE_BYTES = 4 * 1024 * 1024;
+/** Three unparseable frames in a row means the stream is corrupt, not chatty. */
+const MAX_CONSECUTIVE_MALFORMED_LINES = 3;
+
+/**
+ * Rebuilds frames fused together by a dropped newline (`{...}{...}`). Returns
+ * every frame on success, or null when the line cannot be fully recovered.
+ */
+function splitConcatenatedFrames(line: string): Record<string, unknown>[] | null {
+  if (!line.includes("}{")) return null;
+  const parts = line.split("}{");
+  if (parts.length < 2) return null;
+  const frames: Record<string, unknown>[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const head = i === 0 ? parts[i] : `{${parts[i]}`;
+    const candidate = i === parts.length - 1 ? head : `${head}}`;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    frames.push(parsed as Record<string, unknown>);
+  }
+  return frames;
+}
+
 interface ActiveAcpProcess {
   spec: RuntimeSessionSpec;
   proc: ReturnType<typeof Bun.spawn>;
@@ -427,6 +457,9 @@ interface ActiveAcpProcess {
   handshakeComplete: boolean;
   stopping: boolean;
   closed: boolean;
+  stderrLogPath: string;
+  malformedLineCount: number;
+  consecutiveMalformedLines: number;
 }
 
 function buildSpawnCommand(command: string, args: string[]): string[] {
@@ -551,7 +584,7 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     const childEnv = buildMinimalAcpEnv();
     if (providerCfg.env) {
       for (const [k, v] of Object.entries(providerCfg.env)) {
-        if (k === "BOT_FACTORY_TOKEN") continue;
+        if (k === "BOT_FACTORY_TOKEN" || isForbiddenProviderEnvKey(k)) continue;
         childEnv[k] = v;
       }
     }
@@ -567,6 +600,16 @@ export class AcpSubprocessRuntime implements AgentRuntime {
 
     const logFile = `${this.logsDir}/${spec.agentId}-acp-stderr.log`;
     mkdirSync(dirname(logFile), { recursive: true });
+
+    // A duplicate start for a session that is already live must retire the old
+    // subprocess tree first (after the new spec is known-good), otherwise the
+    // previous process is orphaned and its stdout pump writes into a session
+    // nobody can address any more.
+    const existing = this.active.get(spec.sessionId);
+    if (existing) {
+      this.active.delete(spec.sessionId);
+      await this.terminateProcessTree(existing);
+    }
 
     const proc = Bun.spawn(buildSpawnCommand(providerCfg.command, baseArgs), {
       cwd: spec.cwd,
@@ -594,6 +637,9 @@ export class AcpSubprocessRuntime implements AgentRuntime {
       handshakeComplete: false,
       stopping: false,
       closed: false,
+      stderrLogPath: logFile,
+      malformedLineCount: 0,
+      consecutiveMalformedLines: 0,
     };
 
     this.active.set(spec.sessionId, state);
@@ -748,13 +794,17 @@ export class AcpSubprocessRuntime implements AgentRuntime {
           } catch {
             // ignore if stdin closed
           }
+          const timeoutMessage =
+            state.malformedLineCount > 0
+              ? `acp_turn_timeout:${turnTimeoutMs}ms after ${state.malformedLineCount} malformed frames`
+              : `acp_turn_timeout:${turnTimeoutMs}ms`;
           const pending = state.pendingClientRequests.get(reqId);
           if (pending) {
             if (pending.timer) clearTimeout(pending.timer);
             state.pendingClientRequests.delete(reqId);
-            pending.reject(new Error(`acp_turn_timeout:${turnTimeoutMs}ms`));
+            pending.reject(new Error(timeoutMessage));
           } else {
-            finishWithEvent({ type: "error", message: `acp_turn_timeout:${turnTimeoutMs}ms` });
+            finishWithEvent({ type: "error", message: timeoutMessage });
           }
         }, turnTimeoutMs);
       };
@@ -1080,9 +1130,20 @@ export class AcpSubprocessRuntime implements AgentRuntime {
         while (nl !== -1) {
           const line = buffer.slice(0, nl).trim();
           buffer = buffer.slice(nl + 1);
-          if (line) this.handleInboundLine(state, line);
+          if (line && !this.acceptInboundLine(state, line)) return;
           nl = buffer.indexOf("\n");
         }
+        if (buffer.length > MAX_NDJSON_LINE_BYTES) {
+          this.abortOversizedLine(state, buffer.length);
+          return;
+        }
+      }
+      // A final frame without a trailing newline still belongs to this turn.
+      buffer += decoder.decode();
+      const residual = buffer.trim();
+      if (residual) {
+        if (residual.length > MAX_NDJSON_LINE_BYTES) this.abortOversizedLine(state, residual.length);
+        else this.handleInboundLine(state, residual);
       }
     } catch {
       // ignore stream close
@@ -1215,14 +1276,73 @@ export class AcpSubprocessRuntime implements AgentRuntime {
     this.writeJsonLine(state, { jsonrpc: "2.0", id: reqId, result: { outcome: { outcome: "cancelled" } } });
   }
 
-  private handleInboundLine(state: ActiveAcpProcess, line: string): void {
-    let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return; // Ignore non-JSON noise safely
+  private acceptInboundLine(state: ActiveAcpProcess, line: string): boolean {
+    if (line.length > MAX_NDJSON_LINE_BYTES) {
+      this.abortOversizedLine(state, line.length);
+      return false;
     }
+    this.handleInboundLine(state, line);
+    return true;
+  }
 
+  private handleInboundLine(state: ActiveAcpProcess, line: string): void {
+    let frames: Record<string, unknown>[] | null = null;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        frames = [parsed as Record<string, unknown>];
+      }
+    } catch {
+      frames = splitConcatenatedFrames(line);
+    }
+    if (!frames || frames.length === 0) {
+      this.noteMalformedLine(state, line);
+      return;
+    }
+    state.consecutiveMalformedLines = 0;
+    for (const msg of frames) this.dispatchInboundMessage(state, msg);
+  }
+
+  private noteMalformedLine(state: ActiveAcpProcess, line: string): void {
+    state.malformedLineCount += 1;
+    state.consecutiveMalformedLines += 1;
+    this.appendDiagnostic(
+      state,
+      `[ndjson] malformed frame #${state.malformedLineCount}: ${this.scrubber.scrub(line.slice(0, 400))}\n`,
+    );
+    if (state.consecutiveMalformedLines >= MAX_CONSECUTIVE_MALFORMED_LINES) {
+      state.consecutiveMalformedLines = 0;
+      this.failActiveTurn(state, `acp_ndjson_malformed_line:${state.malformedLineCount}`);
+    }
+  }
+
+  private appendDiagnostic(state: ActiveAcpProcess, text: string): void {
+    try {
+      appendFileSync(state.stderrLogPath, text, "utf8");
+    } catch {
+      // diagnostics are best-effort
+    }
+  }
+
+  private failActiveTurn(state: ActiveAcpProcess, message: string): void {
+    let rejected = false;
+    for (const [id, pending] of [...state.pendingClientRequests.entries()]) {
+      if (pending.method !== "session/prompt") continue;
+      if (pending.timer) clearTimeout(pending.timer);
+      state.pendingClientRequests.delete(id);
+      pending.reject(new Error(message));
+      rejected = true;
+    }
+    if (!rejected) this.pushEvent(state, { type: "error", message });
+  }
+
+  private abortOversizedLine(state: ActiveAcpProcess, bytes: number): void {
+    this.appendDiagnostic(state, `[ndjson] frame_too_long bytes=${bytes} limit=${MAX_NDJSON_LINE_BYTES}\n`);
+    this.failActiveTurn(state, `acp_ndjson_line_too_long:${bytes}`);
+    void this.terminateProcessTree(state);
+  }
+
+  private dispatchInboundMessage(state: ActiveAcpProcess, msg: Record<string, unknown>): void {
     // Response to our client->agent request
     if (msg.id !== undefined && msg.method === undefined) {
       const idNum = Number(msg.id);

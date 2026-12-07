@@ -164,6 +164,55 @@ export class AutonomyLoop {
     private readonly callbacks: AutonomyLoopCallbacks,
   ) {}
 
+  /**
+   * Loads persisted goals and autonomous task flags from SQLite on boot so a daemon
+   * restart never loses the team's active goal (crash-recovery invariant).
+   */
+  public rehydrate(): { goals: number; autonomousTasks: number } {
+    const knownProjects = new Set(this.db.listProjects().map((p) => p.id));
+    let restoredGoals = 0;
+    for (const row of this.db.listTeamGoals()) {
+      if (!knownProjects.has(row.projectId)) continue;
+      if (this.goals.has(row.goalId)) continue;
+      this.goals.set(row.goalId, {
+        goalId: row.goalId,
+        projectId: row.projectId,
+        goal: row.goal,
+        status: row.status,
+        taskIds: [...row.taskIds],
+        reported: row.reported,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      });
+      restoredGoals += 1;
+      if (row.status === "active" && !this.activeGoalByProject.has(row.projectId)) {
+        this.activeGoalByProject.set(row.projectId, row.goalId);
+      }
+    }
+
+    let restoredTasks = 0;
+    for (const taskId of this.db.listAutonomousTaskIds()) {
+      if (!this.autonomousTaskIds.has(taskId)) {
+        this.autonomousTaskIds.add(taskId);
+        restoredTasks += 1;
+      }
+    }
+    return { goals: restoredGoals, autonomousTasks: restoredTasks };
+  }
+
+  private persistGoal(goal: GoalContext): void {
+    this.db.upsertTeamGoal({
+      goalId: goal.goalId,
+      projectId: goal.projectId,
+      goal: goal.goal,
+      status: goal.status,
+      taskIds: [...goal.taskIds],
+      reported: goal.reported,
+      createdAt: goal.createdAt,
+      updatedAt: goal.updatedAt,
+    });
+  }
+
   public startGoal(params: {
     projectId: string;
     goal: string;
@@ -186,6 +235,7 @@ export class AutonomyLoop {
     };
     this.goals.set(goalId, ctx);
     this.activeGoalByProject.set(params.projectId, goalId);
+    this.persistGoal(ctx);
     return ctx;
   }
 
@@ -223,9 +273,12 @@ export class AutonomyLoop {
   public attachTasks(projectId: string, taskIds: string[], goalId?: string): GoalContext | null {
     for (const tid of taskIds) {
       this.autonomousTaskIds.add(tid);
+      this.db.markTaskAutonomousDb(tid);
     }
     const goal = (goalId ? this.goals.get(goalId) : null) ?? this.getActiveGoalForProject(projectId);
     if (!goal) return null;
+    // A completed goal is terminal: never reopen it by attaching late tasks.
+    if (goal.status === "completed") return goal;
     const existing = new Set(goal.taskIds);
     for (const tid of taskIds) {
       if (!existing.has(tid)) {
@@ -236,16 +289,19 @@ export class AutonomyLoop {
     goal.reported = false;
     goal.status = "active";
     goal.updatedAt = Date.now();
+    this.persistGoal(goal);
     return goal;
   }
 
   public markTaskAutonomous(taskId: string, projectId?: string): void {
     this.autonomousTaskIds.add(taskId);
+    this.db.markTaskAutonomousDb(taskId);
     if (projectId) {
       const active = this.getActiveGoalForProject(projectId);
       if (active && !active.taskIds.includes(taskId)) {
         active.taskIds.push(taskId);
         active.updatedAt = Date.now();
+        this.persistGoal(active);
       }
     }
   }
@@ -268,6 +324,7 @@ export class AutonomyLoop {
       goal.reported = true;
     }
     goal.updatedAt = Date.now();
+    this.persistGoal(goal);
     return goal;
   }
 
@@ -327,6 +384,7 @@ export class AutonomyLoop {
     if (goal) {
       goal.status = "blocked";
       goal.updatedAt = Date.now();
+      this.persistGoal(goal);
       this.dispatchUnblockedTasks(projectId, goal.goalId);
       this.enqueuePmGoalCheck(projectId, goal.goalId, "task_blocked", task.id, [errorMsg]);
     }
@@ -375,6 +433,7 @@ export class AutonomyLoop {
       if (goal) {
         goal.status = "blocked";
         goal.updatedAt = Date.now();
+        this.persistGoal(goal);
         this.dispatchUnblockedTasks(projectId, goal.goalId);
         this.enqueuePmGoalCheck(projectId, goal.goalId, "task_blocked", task.id, report.findings);
       }
@@ -555,6 +614,7 @@ export class AutonomyLoop {
 
     goal.status = "completed";
     goal.updatedAt = Date.now();
+    this.persistGoal(goal);
     if (!goal.reported) {
       this.enqueuePmGoalCheck(projectId, goal.goalId, "all_verified");
     }
