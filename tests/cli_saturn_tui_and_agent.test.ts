@@ -16,11 +16,15 @@ import {
 } from "../apps/cli/src/themes/saturnArt";
 import { parseTerminalInput } from "../apps/cli/src/tui/input";
 import { renderFrame } from "../apps/cli/src/tui/renderer";
+import { redactDaemonUrl } from "../apps/cli/src/daemon/connection";
 import {
   appendStreamEntry,
   applyComposerKey,
+  applyWsFrame,
+  buildSidebarItems,
   createInitialTuiState,
   selectChoiceOption,
+  setWorkspaceDiffs,
   toggleDiffFile,
   toggleToolCall,
 } from "../apps/cli/src/tui/state";
@@ -555,16 +559,16 @@ describe("renderFrame invariants across chat, bots, tasks, decisions and status"
       const frame = renderFrame(state, 90, 24, { noColor: true });
 
       const promptRowIndex = frame.cursorRow - 1;
-      expect(frame.lines[promptRowIndex] ?? "").toContain("❯ hello");
+      expect(frame.lines[promptRowIndex] ?? "").toContain("to: #main  ▸ hello");
       // One hint row sits below the prompt, so the composer block is the frame's tail.
       expect(frame.cursorRow).toBe(frame.lines.length - 1);
-      expect(frame.cursorCol).toBe(8); // "❯ " (2) + "hello" (5) + 1
+      expect(frame.cursorCol).toBe(20); // " to: #main  ▸ " (14) + "hello" (5) + 1
       expect(frame.lines[frame.cursorRow] ?? "").toContain("Ctrl+T theme");
 
       // Empty composer shows the placeholder and keeps the caret at the start.
       const empty = renderFrame({ ...state, composer: "", cursor: 0 }, 90, 24, { noColor: true });
       expect(empty.lines[empty.cursorRow - 1] ?? "").toContain("Message Main Agent");
-      expect(empty.cursorCol).toBe(3);
+      expect(empty.cursorCol).toBe(15);
 
       // A long composer scrolls inside the window instead of overflowing the row.
       const long = renderFrame({ ...state, composer: "x".repeat(300), cursor: 300 }, 40, 12, { noColor: true });
@@ -575,21 +579,22 @@ describe("renderFrame invariants across chat, bots, tasks, decisions and status"
 
   it("renders every view's own content, not a shared placeholder", () => {
     const state = populatedState();
-    const bots = renderFrame({ ...state, view: "bots" }, 100, 24, { noColor: true }).lines.join("\n");
-    const tasks = renderFrame({ ...state, view: "tasks" }, 100, 24, { noColor: true }).lines.join("\n");
-    const decisions = renderFrame({ ...state, view: "decisions" }, 100, 24, { noColor: true }).lines.join("\n");
-    const status = renderFrame({ ...state, view: "status" }, 100, 24, { noColor: true }).lines.join("\n");
-    const chat = renderFrame({ ...state, view: "chat" }, 100, 24, { noColor: true }).lines.join("\n");
+    const bots = renderFrame({ ...state, view: "bots" }, 120, 28, { noColor: true }).lines.join("\n");
+    const tasks = renderFrame({ ...state, view: "tasks" }, 120, 28, { noColor: true }).lines.join("\n");
+    const decisions = renderFrame({ ...state, view: "decisions" }, 120, 28, { noColor: true }).lines.join("\n");
+    const status = renderFrame({ ...state, view: "status" }, 120, 28, { noColor: true }).lines.join("\n");
+    const chat = renderFrame({ ...state, view: "chat" }, 120, 28, { noColor: true }).lines.join("\n");
 
     expect(bots).toContain("Saturn");
     expect(tasks).toContain("Wire apps/cli");
     expect(decisions).toContain("Agents branch on exit codes");
     expect(status).toContain("classic-blue");
     expect(chat).toContain("Surveying the workspace");
-    // The header names the active view with Ctrl+N hints.
+    // Proto-06 sidebar surfaces Saturn-9 + numbered channels across all views at >= 92 cols.
     for (const frame of [bots, tasks, decisions, status, chat]) {
-      expect(frame).toContain("[1]Chat");
-      expect(frame).toContain("[5]Stat");
+      expect(frame).toContain("SATURN-9");
+      expect(frame).toContain("[1] #main");
+      expect(frame).toContain("[2] #team");
     }
   });
 });
@@ -992,5 +997,148 @@ describe("runAgentCli against a real ephemeral daemon", () => {
     expect(proc.exitCode).toBe(2);
     expect(stderr).toContain("needs a terminal");
     expect(stderr).toContain("bf tasks list --json");
+  });
+
+  it("drives Proto-06 sidebar navigation, team switching, direct bot DMs, code review, and streaming bot deltas", () => {
+    let state: TuiState = {
+      ...populatedState("classic-blue"),
+      projects: [
+        { id: "prj_1", slug: "orbital", name: "Orbital Engine", status: "active" },
+        { id: "prj_2", slug: "gateway", name: "Gateway CLI", status: "active" },
+      ],
+      projectId: "prj_1",
+      projectName: "Orbital Engine",
+      bots: [
+        { id: "bot_sol", name: "Sol-Prime", role: "Main Agent", status: "working", model: "deepseek-v4.1" },
+        { id: "bot_ares", name: "Ares-Sys", role: "Systems & Git", status: "working", model: "deepseek-v4.1" },
+      ],
+      composer: "",
+      cursor: 0,
+    };
+    state = setWorkspaceDiffs(state, [
+      {
+        path: "apps/daemon/src/orchestration/mergeAuthority.ts",
+        status: "modified",
+        additions: 3,
+        deletions: 1,
+        patch: "@@ -82,4 +82,4 @@\n-if (typeof pmApprovedAt !== 'number') {\n+if (typeof pmApprovedAt !== 'number' || !Number.isFinite(pmApprovedAt)) {",
+      },
+    ]);
+
+    const items = buildSidebarItems(state);
+    expect(items.find((i) => i.slot === 1)?.target).toEqual({ kind: "main" });
+    expect(items.find((i) => i.slot === 2)?.target).toEqual({ kind: "team" });
+    expect(items.find((i) => i.slot === 4)?.target).toEqual({ kind: "bot", botId: "bot_ares", botName: "Ares-Sys" });
+    expect(items.find((i) => i.slot === 5)?.target).toEqual({ kind: "diff", path: "apps/daemon/src/orchestration/mergeAuthority.ts" });
+
+    // Alt+4 jumps straight into direct DM with @Ares-Sys
+    const dmRes = applyComposerKey(state, parseTerminalInput("\x1b4")[0]!);
+    expect(dmRes.action).toEqual({ type: "channel-changed", channel: { kind: "bot", botId: "bot_ares", botName: "Ares-Sys" } });
+    state = dmRes.state;
+    const dmFrame = renderFrame(state, 120, 36, { noColor: true }).lines.join("\n");
+    expect(dmFrame).toContain("to: @Ares-Sys");
+    expect(dmFrame).toContain("PM-synced");
+
+    // Live token streaming via timeline.delta lands in botStreams
+    state = applyWsFrame(state, { kind: "event", topic: "bot:bot_ares:timeline", eventType: "timeline.delta", data: { text: "Checking " } });
+    state = applyWsFrame(state, { kind: "event", topic: "bot:bot_ares:timeline", eventType: "timeline.delta", data: { text: "merge gate..." } });
+    expect(state.botStreams.bot_ares?.[0]?.text).toBe("Checking merge gate...");
+
+    // Submitting in @Ares-Sys channel emits send-bot-dm
+    for (const ch of "check retry cap") {
+      state = applyComposerKey(state, { raw: ch, name: "char", char: ch }).state;
+    }
+    const submitDm = applyComposerKey(state, { raw: "\r", name: "enter" });
+    expect(submitDm.action).toEqual({ type: "send-bot-dm", botId: "bot_ares", botName: "Ares-Sys", text: "check retry cap" });
+    state = submitDm.state;
+
+    // Alt+5 jumps straight into Code Review diff view, and 'a' emits review approve action
+    const diffRes = applyComposerKey(state, parseTerminalInput("\x1b5")[0]!);
+    expect(diffRes.state.view).toBe("review");
+    const reviewFrame = renderFrame(diffRes.state, 120, 36, { noColor: true }).lines.join("\n");
+    expect(reviewFrame).toContain("mergeAuthority.ts");
+    expect(reviewFrame).toContain("Number.isFinite");
+    const approveRes = applyComposerKey(diffRes.state, { raw: "a", name: "char", char: "a" });
+    expect(approveRes.action).toEqual({
+      type: "review-action",
+      action: "approve",
+      path: "apps/daemon/src/orchestration/mergeAuthority.ts",
+    });
+
+    // Alt+Right switches active project/team to Gateway CLI
+    const swRes = applyComposerKey(state, { raw: "\x1b[1;3C", name: "right", alt: true });
+    expect(swRes.action).toEqual({ type: "project-switched", projectId: "prj_2", projectName: "Gateway CLI" });
+    expect(swRes.state.projectName).toBe("Gateway CLI");
+
+    // Ctrl+B toggles sidebar visibility cleanly
+    const hideRes = applyComposerKey(state, parseTerminalInput("\x02")[0]!);
+    expect(hideRes.state.sidebarVisible).toBe(false);
+    const fullWidth = renderFrame(hideRes.state, 120, 36, { noColor: true }).lines.join("\n");
+    expect(fullWidth).not.toContain("SATURN-9");
+  });
+
+  it("anchors CSI regexes across coalesced chunks, redacts URL userinfo, supports bf watch and structured --help --json", async () => {
+    // Coalesced arrow + SGR wheel in a single chunk must NOT corrupt into literal text
+    expect(parseTerminalInput("\x1b[A\x1b[<64;10;5M").map((k) => k.name)).toEqual(["up", "wheel-up"]);
+    expect(parseTerminalInput("\x1b[Z\x1b[49;5u").map((k) => k.name)).toEqual(["shift-tab", "ctrl-1"]);
+
+    // Userinfo credentials are stripped from normalized/error URLs
+    expect(redactDaemonUrl("http://admin:SuperSecret123@127.0.0.1:4310/")).toBe("http://127.0.0.1:4310");
+    const leakedProbe = await run([
+      "health",
+      "--json",
+      "--no-auto-start",
+      "--daemon",
+      "http://admin:SuperSecret123@127.0.0.1:1",
+    ]);
+    expect(leakedProbe.code).toBe(3);
+    expect(`${leakedProbe.stdout}${leakedProbe.stderr}`).not.toContain("SuperSecret123");
+
+    // Structured --help --json exposes flags and exitCodes
+    const helpRes = await run(["tasks", "create", "--help", "--json"]);
+    expect(helpRes.code).toBe(0);
+    const helpDoc = parseJsonDocument(helpRes.stdout);
+    expect(Array.isArray(helpDoc.flags)).toBe(true);
+    expect(helpDoc.exitCodes).toBeDefined();
+
+    // `bf watch global:status --limit 1 --json` streams live snapshots cleanly
+    const watchRes = await run(["watch", "global:status", "--limit", "1", "--timeout", "3000", "--json", ...globals()]);
+    expect(watchRes.code).toBe(0);
+    expect(watchRes.stdout).not.toMatch(ESCAPE_RE);
+    const frames = JSON.parse(watchRes.stdout);
+    expect(Array.isArray(frames)).toBe(true);
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+
+    // PV3 regression: terminal write/resize/delete require --project and exit 2 when omitted
+    const missingProj = await run(["terminal", "write", "pty_1", "echo hi", "--json", ...globals()]);
+    expect(missingProj.code).toBe(2);
+    expect(String(parseJsonDocument(missingProj.stdout).error)).toContain("missing_required:--project");
+
+    // PV4 regression: malicious OSC-52 clipboard write, OSC title set, and CSI clear-screen in diffs are stripped
+    const evilPatch = [
+      "@@ -1,2 +1,2 @@",
+      `-\u001b]52;c;cHduZWQ=\u0007old`,
+      `+\u001b]0;HACKED\u0007\u001b[2Jnew`,
+    ].join("\n");
+    let evilState = appendStreamEntry(populatedState("classic-blue"), {
+      id: "evil-entry",
+      ts: Date.now(),
+      role: "assistant",
+      author: "Bot",
+      text: "Check diff",
+      diffs: [{ path: "evil\u001b]0;title\u0007.ts", status: "modified", additions: 1, deletions: 1, patch: evilPatch, collapsed: false }],
+    });
+    evilState = setWorkspaceDiffs(evilState, [
+      { path: "evil\u001b]0;title\u0007.ts", status: "modified", additions: 1, deletions: 1, patch: evilPatch },
+    ]);
+    evilState = { ...evilState, statusLine: "ok \u001b]52;c;ZGF0YQ==\u0007", view: "review" };
+    const reviewRendered = renderFrame(evilState, 120, 36, { noColor: false }).ansi;
+    expect(reviewRendered).not.toContain("\u001b]52;");
+    expect(reviewRendered).not.toContain("\u001b]0;");
+    expect(reviewRendered).not.toContain("\u001b[2J");
+    const chatRendered = renderFrame({ ...evilState, view: "chat" }, 120, 36, { noColor: false }).ansi;
+    expect(chatRendered).not.toContain("\u001b]52;");
+    expect(chatRendered).not.toContain("\u001b]0;");
+    expect(chatRendered).not.toContain("\u001b[2J");
   });
 });

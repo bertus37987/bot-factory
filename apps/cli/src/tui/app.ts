@@ -15,15 +15,31 @@ import {
   padEndAnsi,
   truncateAnsi,
 } from "../themes/ansi";
-import type { CliGlobalOptions, ExitCode, InlineDiffFile, StreamEntry, TuiState, TuiView } from "../types";
+import type {
+  ActiveChannel,
+  BotSummary,
+  CliGlobalOptions,
+  ExitCode,
+  ProjectSummary,
+  StreamEntry,
+  TaskSummary,
+  TuiState,
+  TuiView,
+  WorkspaceDiffFile,
+} from "../types";
 import { parseTerminalInput } from "./input";
 import { renderFrame } from "./renderer";
 import {
   SLASH_COMMANDS,
+  appendBotEntry,
   appendStreamEntry,
+  appendTeamEntry,
   applyComposerKey,
   applyWsFrame,
   createInitialTuiState,
+  selectChannel,
+  setWorkspaceDiffs,
+  switchProjectByDelta,
   type TuiAction,
 } from "./state";
 
@@ -31,6 +47,18 @@ import {
 const TICK_MS = 150;
 /** Deadline before a stalled shutdown force-exits so the terminal is never left raw. */
 const HARD_EXIT_MS = 2000;
+/** `task.pm_approve_merge.note` is capped at 400 characters by the command schema. */
+const MAX_REVIEW_NOTE = 400;
+/**
+ * Bot timelines opened at once. The daemon caps a socket at 32 topics, so the
+ * board, debates and chat topics must keep headroom: losing them would freeze
+ * the Task Board the operator is steering from.
+ */
+const MAX_BOT_TOPICS = 24;
+/** Scopes `/spawn <name> [role]` accepts; the daemon defaults to `peer`. */
+const BOT_SCOPES = ["peer", "sidekick", "verifier", "project", "global"] as const;
+/** Task states where a merge is the operator's call. */
+const REVIEWABLE_STATUS = /review|verified|verif|awaiting|pending.?merge/i;
 const ERASE_LINE = "\x1b[K";
 
 function errorText(err: unknown): string {
@@ -41,14 +69,15 @@ function newEntryId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
 }
 
-function toInlineDiff(files: Array<{ path: string; status: string; added: number; removed: number; patch: string }>): InlineDiffFile[] {
+function toWorkspaceDiff(
+  files: Array<{ path: string; status: string; added: number; removed: number; patch: string }>,
+): WorkspaceDiffFile[] {
   return files.map((file) => ({
     path: file.path,
     status: file.status,
     additions: file.added,
     deletions: file.removed,
     patch: file.patch,
-    collapsed: false,
   }));
 }
 
@@ -86,7 +115,7 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     process.stderr.write(
       [
         `bf: cannot reach the daemon (${errorText(err)}).`,
-        "  Start it with `bun run dev:daemon`, or pass --daemon-url <url> --token <token>.",
+        "  Start it with `bun run dev:daemon`, or pass --daemon <url> --token <token>.",
         "  Non-interactive: bf --json <command>",
         "",
       ].join("\n"),
@@ -100,9 +129,13 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
   let lastRows: string[] = [];
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let projectTimer: ReturnType<typeof setTimeout> | null = null;
   let hardExitTimer: ReturnType<typeof setTimeout> | null = null;
   let socket: BotFactoryWsConnection | null = null;
-  let socketProjectId: string | null = null;
+  /** Topics this session asked the socket for, so joins/leaves stay idempotent. */
+  const subscribed = new Set<SubscriptionTopic>();
+  /** Monotonic guard: a slow `git diff` must not overwrite a newer one. */
+  let diffSeq = 0;
   let restored = false;
   let shuttingDown = false;
   let resolveQuit: (code: ExitCode) => void = () => {};
@@ -183,6 +216,10 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
       clearTimeout(refreshTimer);
       refreshTimer = null;
     }
+    if (projectTimer !== null) {
+      clearTimeout(projectTimer);
+      projectTimer = null;
+    }
     if (hardExitTimer !== null) {
       clearTimeout(hardExitTimer);
       hardExitTimer = null;
@@ -226,6 +263,99 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     beginShutdown(1, 143);
   }
 
+  /**
+   * SSH disconnect or a closed console window: the terminal may vanish mid-frame, so
+   * this unwinds through the same `finally` instead of dying inside the alt screen.
+   */
+  function onHangup(): void {
+    beginShutdown(1, 129);
+  }
+
+  /**
+   * Last-resort restore. An uncaught error or a rejected promise must never leave the
+   * operator in the alternate screen with mouse reporting on and a hidden cursor.
+   */
+  function onFatal(reason: unknown): void {
+    restoreTerminal();
+    try {
+      process.stderr.write(`bf: fatal: ${errorText(reason)}\n`);
+    } catch {
+      // A closed stderr is not worth a second failure.
+    }
+    process.exit(1);
+  }
+
+  // --- Stream helpers -----------------------------------------------------------
+
+  function systemEntry(text: string): StreamEntry {
+    return { id: newEntryId("sys"), ts: Date.now(), role: "system", author: "system", text };
+  }
+
+  function milestoneEntry(author: string, text: string): StreamEntry {
+    return { id: newEntryId("ms"), ts: Date.now(), role: "milestone", author, text };
+  }
+
+  function appendSystem(text: string): void {
+    state = appendStreamEntry(state, systemEntry(text));
+  }
+
+  function appendUser(text: string): void {
+    const entry: StreamEntry = { id: newEntryId("msg"), ts: Date.now(), role: "user", author: "you", text };
+    state = appendStreamEntry(state, entry);
+  }
+
+  /** Operator-visible confirmations for review work land in the #team channel. */
+  function appendTeam(text: string): void {
+    state = appendTeamEntry(state, milestoneEntry("team", text));
+  }
+
+  // --- Subscriptions ------------------------------------------------------------
+
+  function boardTopic(projectId: string): SubscriptionTopic {
+    return `project:${projectId}:board` as SubscriptionTopic;
+  }
+
+  function debatesTopic(projectId: string): SubscriptionTopic {
+    return `project:${projectId}:debates` as SubscriptionTopic;
+  }
+
+  function botTopic(botId: string): SubscriptionTopic {
+    return `bot:${botId}:timeline` as SubscriptionTopic;
+  }
+
+  /**
+   * Every topic this session wants open: global status, meta chat, the active
+   * project's board and debates, and the project's bot timelines so DM replies and
+   * tool calls arrive even while the operator is looking somewhere else.
+   */
+  function desiredTopics(): Set<SubscriptionTopic> {
+    const topics = new Set<SubscriptionTopic>(["global:status", "chat:meta"]);
+    if (state.projectId) {
+      topics.add(boardTopic(state.projectId));
+      topics.add(debatesTopic(state.projectId));
+    }
+    for (const bot of state.bots.slice(0, MAX_BOT_TOPICS)) topics.add(botTopic(bot.id));
+    const channel = state.activeChannel;
+    if (channel.kind === "bot") topics.add(botTopic(channel.botId));
+    return topics;
+  }
+
+  /** Reconciles the live socket with `desiredTopics()`, joining and leaving the delta. */
+  function syncSubscriptions(): void {
+    if (!socket) return;
+    const wanted = desiredTopics();
+    for (const topic of [...subscribed]) {
+      if (wanted.has(topic)) continue;
+      socket.unsubscribe(topic);
+      subscribed.delete(topic);
+    }
+    for (const topic of wanted) {
+      if (subscribed.has(topic)) continue;
+      socket.subscribe(topic);
+      subscribed.add(topic);
+    }
+  }
+
   // --- Daemon hydration ---------------------------------------------------------
 
   /** Feeds an HTTP response through the same reducer the socket uses. */
@@ -254,36 +384,71 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     }
   }
 
-  async function loadDecisions(): Promise<void> {
-    if (!state.projectId) return;
-    const projectId = state.projectId;
+  async function loadDecisions(projectId: string): Promise<void> {
     try {
       const decisions = await client.listDecisions(projectId, "all");
-      applySnapshotFrame(`project:${projectId}:board`, { decisions: decisions.decisions });
+      applySnapshotFrame(boardTopic(projectId), { decisions: decisions.decisions });
     } catch (err) {
       setStatus(`decisions failed: ${errorText(err)}`);
     }
   }
 
-  async function loadChoiceCards(): Promise<void> {
-    if (!state.projectId) return;
+  /**
+   * Open choice cards are replayed into `chat:meta` so the operator can answer a
+   * card from the stream. Only `open` cards are fetched: re-emitting answered ones
+   * on every board tick would drown the live conversation.
+   */
+  async function loadChoiceCards(projectId: string): Promise<void> {
     try {
-      const cards = await client.listChoiceCards(state.projectId);
-      for (const card of cards.cards) {
-        applyEventFrame("chat:meta", "choice_card.updated", card);
-      }
+      const cards = await client.listChoiceCards(projectId, "open");
+      for (const card of cards.cards) applyEventFrame("chat:meta", "choice_card.updated", card);
     } catch (err) {
       setStatus(`choice cards failed: ${errorText(err)}`);
     }
   }
 
-  async function refreshAll(): Promise<void> {
-    await loadSnapshot();
-    await Promise.all([loadQuotas(), loadDecisions(), loadChoiceCards()]);
-    syncProjectSubscription();
+  /** The working-tree diff the Code Review pane and `/diff` render. */
+  async function loadWorkspaceDiff(projectId: string): Promise<void> {
+    const seq = diffSeq + 1;
+    diffSeq = seq;
+    try {
+      const diff = await client.getDiff(projectId);
+      // A slower response for a project (or an older call) must not win the race.
+      if (seq !== diffSeq || state.projectId !== projectId) return;
+      state = setWorkspaceDiffs(state, toWorkspaceDiff(diff.files));
+    } catch (err) {
+      if (seq === diffSeq) setStatus(`diff failed: ${errorText(err)}`);
+    }
+  }
+
+  async function refreshWorkspaceDiff(): Promise<WorkspaceDiffFile[]> {
+    const projectId = state.projectId;
+    if (!projectId) return [];
+    await loadWorkspaceDiff(projectId);
+    refreshUi();
+    return state.workspaceDiffs;
+  }
+
+  /**
+   * Everything the live project workspace needs: board + debates subscriptions, the
+   * decision ledger, open choice cards, and the workspace diff. Runs on connect, on
+   * a project switch, and whenever the board reports a change.
+   */
+  async function refreshProjectContext(projectId: string): Promise<void> {
+    syncSubscriptions();
+    await Promise.all([loadDecisions(projectId), loadChoiceCards(projectId), loadWorkspaceDiff(projectId)]);
     refreshUi();
   }
 
+  async function refreshAll(): Promise<void> {
+    await loadSnapshot();
+    syncSubscriptions();
+    const projectId = state.projectId;
+    await Promise.all([loadQuotas(), projectId ? refreshProjectContext(projectId) : Promise.resolve()]);
+    refreshUi();
+  }
+
+  /** Full resync after the server reports an evicted window. */
   function scheduleRefresh(): void {
     if (refreshTimer !== null) return;
     refreshTimer = setTimeout(() => {
@@ -292,68 +457,243 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     }, 120);
   }
 
-  function syncProjectSubscription(): void {
-    if (!socket?.subscribe || !state.projectId || state.projectId === socketProjectId) return;
-    if (socketProjectId) socket.unsubscribe(boardTopic(socketProjectId));
-    socket.subscribe(boardTopic(state.projectId));
-    socketProjectId = state.projectId;
-    void loadDecisions();
-    void loadChoiceCards();
+  /** Board-tick resync: the diff and the choice cards changed, the snapshot did not. */
+  function scheduleProjectRefresh(): void {
+    if (projectTimer !== null) return;
+    projectTimer = setTimeout(() => {
+      projectTimer = null;
+      const projectId = state.projectId;
+      if (!projectId) return;
+      void refreshProjectContext(projectId);
+    }, 150);
   }
 
-  function boardTopic(projectId: string): SubscriptionTopic {
-    return `project:${projectId}:board` as SubscriptionTopic;
+  // --- Command plumbing ---------------------------------------------------------
+
+  interface CommandOutcome {
+    ok: boolean;
+    error?: string;
   }
 
-  function subscribeTopics(): SubscriptionTopic[] {
-    const topics: SubscriptionTopic[] = ["global:status", "chat:meta"];
-    if (state.projectId) topics.push(boardTopic(state.projectId));
-    return topics;
-  }
-
-  // --- Commands -----------------------------------------------------------------
-
-  async function dispatch(command: RpcCommandInput, label: string): Promise<boolean> {
+  /** Runs one command without touching the stream, so callers pick where the error lands. */
+  async function runCommand(command: RpcCommandInput, label: string): Promise<CommandOutcome> {
     state = { ...state, busy: true, statusLine: label };
     refreshUi();
     try {
       const response = await client.executeCommand(command);
-      if (response.ok === false) {
-        appendSystem("error: command failed");
-        setStatus("command failed");
-        return false;
-      }
-      return true;
+      if (response.ok === false) return { ok: false, error: `${command.type} was rejected by the daemon` };
+      return { ok: true };
     } catch (err) {
-      appendSystem(`error: ${errorText(err)}`);
+      return { ok: false, error: errorText(err) };
+    } finally {
+      state = { ...state, busy: false };
+    }
+  }
+
+  async function dispatch(command: RpcCommandInput, label: string): Promise<boolean> {
+    const outcome = await runCommand(command, label);
+    if (!outcome.ok) {
+      appendSystem(`error: ${outcome.error ?? "command failed"}`);
       setStatus("command failed");
-      return false;
+    }
+    refreshUi();
+    return outcome.ok;
+  }
+
+  function requireProject(command: string): string | null {
+    if (state.projectId) return state.projectId;
+    appendSystem(`${command} needs an active project — /project new <name> or /project <name>`);
+    refreshUi();
+    return null;
+  }
+
+  // --- Lookups ------------------------------------------------------------------
+
+  function findBot(needle: string): BotSummary | null {
+    const raw = needle.trim();
+    const key = raw.toLowerCase();
+    if (!key) return null;
+    return (
+      state.bots.find((bot) => bot.id === raw) ??
+      state.bots.find((bot) => bot.name.toLowerCase() === key) ??
+      state.bots.find((bot) => bot.name.toLowerCase().startsWith(key)) ??
+      null
+    );
+  }
+
+  function findProject(needle: string): ProjectSummary | null {
+    const raw = needle.trim();
+    const key = raw.toLowerCase();
+    if (!key) return null;
+    return (
+      state.projects.find((project) => project.id === raw) ??
+      state.projects.find((project) => project.slug.toLowerCase() === key) ??
+      state.projects.find((project) => project.name.toLowerCase() === key) ??
+      state.projects.find(
+        (project) => project.slug.toLowerCase().startsWith(key) || project.name.toLowerCase().startsWith(key),
+      ) ??
+      null
+    );
+  }
+
+  function findTask(needle: string): TaskSummary | null {
+    const raw = needle.trim();
+    const key = raw.toLowerCase();
+    if (!key) return null;
+    return (
+      state.tasks.find((task) => task.id === raw) ??
+      state.tasks.find((task) => task.title.toLowerCase() === key) ??
+      state.tasks.find((task) => task.id.startsWith(raw) || task.title.toLowerCase().startsWith(key)) ??
+      null
+    );
+  }
+
+  /** Newest task the operator may still approve, matching how the board orders them. */
+  function latestReviewableTask(): TaskSummary | null {
+    for (let index = state.tasks.length - 1; index >= 0; index -= 1) {
+      const task = state.tasks[index];
+      if (task && REVIEWABLE_STATUS.test(task.status)) return task;
+    }
+    return null;
+  }
+
+  function projectFromResult(result: unknown): ProjectSummary | null {
+    if (typeof result !== "object" || result === null) return null;
+    const project = (result as { project?: unknown }).project;
+    if (typeof project !== "object" || project === null) return null;
+    const record = project as { id?: unknown; slug?: unknown; name?: unknown; status?: unknown };
+    if (typeof record.id !== "string" || typeof record.name !== "string") return null;
+    return {
+      id: record.id,
+      slug: typeof record.slug === "string" ? record.slug : record.name,
+      name: record.name,
+      status: typeof record.status === "string" ? record.status : "active",
+    };
+  }
+
+  // --- Projects & channels ------------------------------------------------------
+
+  async function switchProject(projectId: string, projectName: string): Promise<void> {
+    state = {
+      ...state,
+      projectId,
+      projectName,
+      tasks: [],
+      decisions: [],
+      workspaceDiffs: [],
+      activeChannel: { kind: "main" },
+      ...(state.view === "review" ? { view: "chat" as TuiView } : {}),
+      scrollOffset: 0,
+      selectedIndex: 0,
+      statusLine: `project: ${projectName}`,
+    };
+    refreshUi();
+    await refreshProjectContext(projectId);
+  }
+
+  async function selectProject(needle: string): Promise<void> {
+    let project = findProject(needle);
+    if (!project) {
+      await loadSnapshot();
+      syncSubscriptions();
+      project = findProject(needle);
+    }
+    if (!project) {
+      appendSystem(`no project matching "${needle}" — /project new ${needle} creates it`);
+      setStatus("no such project");
+      return;
+    }
+    await switchProject(project.id, project.name);
+  }
+
+  async function createProject(name: string): Promise<void> {
+    state = { ...state, busy: true, statusLine: `creating ${name}` };
+    refreshUi();
+    try {
+      const response = await client.executeCommand({ type: "project.create", name });
+      if (response.ok === false) {
+        appendSystem(`error: project.create was rejected for ${name}`);
+        setStatus("create failed");
+        return;
+      }
+      const created = projectFromResult(response.result);
+      await refreshAll();
+      const project = created ?? findProject(name);
+      if (!project) {
+        appendSystem(`created ${name}, but it is not in the snapshot yet — run /project ${name}`);
+        setStatus("created");
+        return;
+      }
+      await switchProject(project.id, project.name);
+      appendSystem(`project ${project.name} created (${project.slug}) — board and bots are live`);
+      setStatus(`project: ${project.name}`);
+    } catch (err) {
+      appendSystem(`project.create failed: ${errorText(err)}`);
+      setStatus("create failed");
     } finally {
       state = { ...state, busy: false };
       refreshUi();
     }
   }
 
-  function appendSystem(text: string): void {
-    const entry: StreamEntry = {
-      id: newEntryId("sys"),
-      ts: Date.now(),
-      role: "system",
-      author: "system",
-      text,
-    };
-    state = appendStreamEntry(state, entry);
+  /** Applies a channel switch in `state` and lets the runtime react to it. */
+  async function openChannel(channel: ActiveChannel): Promise<void> {
+    const result = selectChannel(state, channel);
+    state = result.state;
+    if (result.action) {
+      await handleAction(result.action);
+      return;
+    }
+    refreshUi();
   }
 
-  function appendUser(text: string): void {
-    const entry: StreamEntry = { id: newEntryId("msg"), ts: Date.now(), role: "user", author: "you", text };
-    state = appendStreamEntry(state, entry);
+  /**
+   * Channel switches are where the live wiring earns its keep: a bot DM subscribes
+   * that bot's timeline, and a review channel makes sure the workspace diff the pane
+   * renders is present.
+   */
+  async function onChannelChanged(channel: ActiveChannel): Promise<void> {
+    switch (channel.kind) {
+      case "bot": {
+        syncSubscriptions();
+        if ((state.botStreams[channel.botId] ?? []).length === 0) {
+          // Leaving and rejoining forces the daemon to resend the full timeline
+          // snapshot instead of a delta the operator cannot see the start of.
+          const topic = botTopic(channel.botId);
+          socket?.unsubscribe(topic);
+          subscribed.delete(topic);
+          syncSubscriptions();
+        }
+        setStatus(`dm: ${channel.botName}`);
+        return;
+      }
+      case "diff": {
+        const files = state.workspaceDiffs.length > 0 ? state.workspaceDiffs : await refreshWorkspaceDiff();
+        const match =
+          files.find((file) => file.path === channel.path) ?? files.find((file) => file.path.startsWith(channel.path));
+        if (!match) {
+          setStatus(files.length === 0 ? "working tree clean" : `${channel.path} is not in the diff`);
+          return;
+        }
+        if (match.path !== channel.path) {
+          await openChannel({ kind: "diff", path: match.path });
+          return;
+        }
+        setStatus(`review: ${channel.path}`);
+        return;
+      }
+      default:
+        syncSubscriptions();
+        return;
+    }
   }
+
+  // --- Chat & direct messages ---------------------------------------------------
 
   async function sendChat(text: string): Promise<void> {
-    if (text.startsWith("@")) {
-      const [handle = "", ...rest] = text.slice(1).split(/\s+/);
-      await sendBotMessage(rest.join(" "), handle);
+    const channel = state.activeChannel;
+    if (channel.kind === "bot") {
+      await sendBotDm(channel.botId, channel.botName, text);
       return;
     }
     appendUser(text);
@@ -363,56 +703,31 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     if (await dispatch(command, "sending")) setStatus("sent");
   }
 
-  async function sendBotMessage(text: string, handle: string): Promise<void> {
-    const bot = state.bots.find((candidate) => candidate.name.toLowerCase() === handle.toLowerCase());
-    if (!bot || !state.projectId) {
-      appendSystem(`no bot named ${handle} in ${state.projectName || "this project"}`);
-      refreshUi();
-      return;
-    }
-    appendUser(text);
-    const command: RpcCommandInput = {
-      type: "bot.message",
-      projectId: state.projectId,
-      agentId: bot.id,
-      message: text,
-    };
-    if (await dispatch(command, `messaging ${bot.name}`)) setStatus(`sent to ${bot.name}`);
-  }
-
-  async function appendDiff(pathPrefix: string): Promise<void> {
-    if (!state.projectId) {
-      appendSystem("no active project to diff");
-      refreshUi();
-      return;
-    }
+  /**
+   * Dual delivery: `state` already echoed the message into that bot's DM trail, so
+   * this only sends `bot.message` and records the PM sync (or the failure) where the
+   * operator is already looking instead of in the main channel.
+   */
+  async function sendBotDm(botId: string, botName: string, text: string): Promise<void> {
     const projectId = state.projectId;
-    state = { ...state, busy: true, statusLine: "diffing" };
-    refreshUi();
-    try {
-      const diff = await client.getDiff(projectId);
-      let files = toInlineDiff(diff.files);
-      if (pathPrefix) files = files.filter((file) => file.path.startsWith(pathPrefix));
-      if (files.length === 0) {
-        appendSystem(pathPrefix ? `no changes under ${pathPrefix}` : "working tree clean");
-        return;
-      }
-      const entry: StreamEntry = {
-        id: newEntryId("diff"),
-        ts: Date.now(),
-        role: "milestone",
-        author: "git",
-        text: `${files.length} changed file${files.length === 1 ? "" : "s"} on ${diff.branch}`,
-        diffs: files,
-      };
-      state = appendStreamEntry(state, entry);
-      state = { ...state, statusLine: `${files.length} changed` };
-    } catch (err) {
-      appendSystem(`diff failed: ${errorText(err)}`);
-    } finally {
-      state = { ...state, busy: false };
-      refreshUi();
+    if (!projectId) {
+      state = appendBotEntry(state, botId, systemEntry(`no active project to deliver ${botName} a message`));
+      setStatus("no active project");
+      return;
     }
+
+    const outcome = await runCommand(
+      { type: "bot.message", projectId, agentId: botId, message: text },
+      `messaging ${botName}`,
+    );
+    state = appendBotEntry(state, botId, {
+      id: newEntryId("pm"),
+      ts: Date.now(),
+      role: "milestone",
+      author: "pm",
+      text: outcome.ok ? `PM-synced · delivered to ${botName}` : `delivery failed · ${outcome.error ?? "unknown error"}`,
+    });
+    setStatus(outcome.ok ? `sent to ${botName}` : "message failed");
   }
 
   async function respondToCard(cardId: string, selectedOptionIds: string[]): Promise<void> {
@@ -420,7 +735,294 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     const command: RpcCommandInput = { type: "choice_card.respond", cardId, selectedOptionIds };
     if (await dispatch(command, "answering")) {
       setStatus("answered");
-      void loadChoiceCards();
+      if (state.projectId) await loadChoiceCards(state.projectId);
+    }
+  }
+
+  // --- Code review --------------------------------------------------------------
+
+  async function approveLatestTask(note: string | undefined): Promise<void> {
+    const projectId = requireProject("/approve");
+    if (!projectId) return;
+    const task = latestReviewableTask();
+    if (!task) {
+      appendSystem("nothing to approve — no task on this project is verified or in review");
+      setStatus("no reviewable task");
+      return;
+    }
+    const trimmed = (note ?? "").trim().slice(0, MAX_REVIEW_NOTE);
+    const command: RpcCommandInput = {
+      type: "task.pm_approve_merge",
+      projectId,
+      taskId: task.id,
+      approvedBy: "operator",
+      ...(trimmed ? { note: trimmed } : {}),
+    };
+    if (!(await dispatch(command, `approving ${task.id}`))) return;
+    appendTeam(`approved ${task.id} — ${task.title}`);
+    appendSystem(`merge approved for ${task.id}`);
+    setStatus(`approved ${task.id}`);
+    await loadSnapshot();
+  }
+
+  async function requestChanges(path: string, note: string | undefined): Promise<void> {
+    const projectId = requireProject("request-changes");
+    if (!projectId) return;
+    const trimmed = (note ?? "").trim();
+    const text = trimmed
+      ? `Change requested on ${path}: ${trimmed}`
+      : `Change requested on ${path}: please revise the changes and re-run the checks.`;
+    if (!(await dispatch({ type: "chat.send", text, projectId }, `requesting changes on ${path}`))) return;
+    appendTeam(`change request sent for ${path}`);
+    setStatus("change requested");
+    await refreshWorkspaceDiff();
+  }
+
+  async function postReviewComment(path: string, note: string | undefined): Promise<void> {
+    const projectId = requireProject("comment");
+    if (!projectId) return;
+    const trimmed = (note ?? "").trim();
+    if (!trimmed) {
+      appendSystem(`a review comment on ${path} needs a note`);
+      setStatus("comment needs a note");
+      return;
+    }
+    const text = `Review comment on ${path}: ${trimmed}`;
+    if (!(await dispatch({ type: "chat.send", text, projectId }, `commenting on ${path}`))) return;
+    appendTeam(`comment posted on ${path}`);
+    setStatus("comment sent");
+  }
+
+  async function handleReviewAction(action: Extract<TuiAction, { type: "review-action" }>): Promise<void> {
+    switch (action.action) {
+      case "approve":
+        await approveLatestTask(action.note);
+        return;
+      case "request-changes":
+        await requestChanges(action.path, action.note);
+        return;
+      case "comment":
+        await postReviewComment(action.path, action.note);
+        return;
+      default:
+        return;
+    }
+  }
+
+  // --- Slash commands -----------------------------------------------------------
+
+  async function brainstorm(args: string): Promise<void> {
+    const prompt = args.trim();
+    if (!prompt) {
+      appendSystem("usage: /idea <prompt>");
+      refreshUi();
+      return;
+    }
+    const projectId = state.projectId;
+    const command: RpcCommandInput = projectId
+      ? { type: "idea.brainstorm", prompt, projectId }
+      : { type: "idea.brainstorm", prompt };
+    if (!(await dispatch(command, "brainstorming"))) return;
+    setStatus("idea sent");
+    if (projectId) await loadChoiceCards(projectId);
+  }
+
+  async function projectCommand(args: string): Promise<void> {
+    const argument = args.trim();
+    if (!argument) {
+      appendSystem("usage: /project new <name> | /project <nameOrSlug> | /project next|prev");
+      refreshUi();
+      return;
+    }
+    if (/^new\b/i.test(argument)) {
+      const name = argument.replace(/^new\b/i, "").trim();
+      if (!name) {
+        appendSystem("usage: /project new <name>");
+        refreshUi();
+        return;
+      }
+      await createProject(name);
+      return;
+    }
+    if (argument === "next" || argument === "prev") {
+      const result = switchProjectByDelta(state, argument === "next" ? 1 : -1);
+      state = result.state;
+      if (result.action) {
+        await handleAction(result.action);
+        return;
+      }
+      refreshUi();
+      return;
+    }
+    await selectProject(argument);
+  }
+
+  async function spawnBot(args: string): Promise<void> {
+    const projectId = requireProject("/spawn");
+    if (!projectId) return;
+    const [name = "", role] = args.trim().split(/\s+/);
+    if (!name) {
+      appendSystem("usage: /spawn <name> [peer|sidekick|verifier|project|global]");
+      refreshUi();
+      return;
+    }
+    const scope = BOT_SCOPES.find((candidate) => candidate === role?.toLowerCase());
+    const command: RpcCommandInput = { type: "bot.spawn", projectId, name, scope: scope ?? "peer" };
+    if (!(await dispatch(command, `spawning ${name}`))) return;
+    setStatus(`spawned ${name}`);
+    await loadSnapshot();
+    syncSubscriptions();
+  }
+
+  async function stopBot(args: string): Promise<void> {
+    const needle = args.trim();
+    if (!needle) {
+      appendSystem("usage: /stop <botNameOrId>");
+      refreshUi();
+      return;
+    }
+    const bot = findBot(needle);
+    if (!bot) {
+      appendSystem(`no bot matching "${needle}" in ${state.projectName}`);
+      setStatus("no such bot");
+      return;
+    }
+    const command: RpcCommandInput = { type: "bot.stop", agentId: bot.id, initiatedBy: "user" };
+    if (!(await dispatch(command, `stopping ${bot.name}`))) return;
+    setStatus(`stopped ${bot.name}`);
+    await loadSnapshot();
+  }
+
+  async function createTask(args: string): Promise<void> {
+    const projectId = requireProject("/task");
+    if (!projectId) return;
+    const title = args.trim();
+    if (!title) {
+      appendSystem("usage: /task <title>");
+      refreshUi();
+      return;
+    }
+    const command: RpcCommandInput = { type: "task.create", projectId, title, specMd: "", priority: 3 };
+    if (!(await dispatch(command, "creating task"))) return;
+    setStatus("task created");
+    await loadSnapshot();
+  }
+
+  async function dispatchTask(args: string): Promise<void> {
+    const projectId = requireProject("/dispatch");
+    if (!projectId) return;
+    const needle = args.trim();
+    if (!needle) {
+      appendSystem("usage: /dispatch <taskId>");
+      refreshUi();
+      return;
+    }
+    const taskId = findTask(needle)?.id ?? needle;
+    const command: RpcCommandInput = { type: "task.dispatch", projectId, taskId };
+    if (!(await dispatch(command, `dispatching ${taskId}`))) return;
+    setStatus(`dispatched ${taskId}`);
+    await loadSnapshot();
+  }
+
+  async function approveTask(args: string): Promise<void> {
+    const needle = args.trim();
+    if (!needle) {
+      await approveLatestTask(undefined);
+      return;
+    }
+    const projectId = requireProject("/approve");
+    if (!projectId) return;
+    const taskId = findTask(needle)?.id ?? needle;
+    const command: RpcCommandInput = {
+      type: "task.pm_approve_merge",
+      projectId,
+      taskId,
+      approvedBy: "operator",
+    };
+    if (!(await dispatch(command, `approving ${taskId}`))) return;
+    appendTeam(`approved ${taskId}`);
+    setStatus(`approved ${taskId}`);
+    await loadSnapshot();
+  }
+
+  async function lockDecision(args: string): Promise<void> {
+    const projectId = requireProject("/decision");
+    if (!projectId) return;
+    const body = args.trim().replace(/^lock\b/i, "").trim();
+    const at = body.indexOf("::");
+    if (at === -1) {
+      appendSystem("usage: /decision <title> :: <summary>");
+      refreshUi();
+      return;
+    }
+    const title = body.slice(0, at).trim().slice(0, 200);
+    const summary = body.slice(at + 2).trim().slice(0, 4000);
+    if (!title || !summary) {
+      appendSystem("usage: /decision <title> :: <summary>");
+      refreshUi();
+      return;
+    }
+    const command: RpcCommandInput = { type: "decision.lock", projectId, title, summary };
+    if (!(await dispatch(command, `locking "${title}"`))) return;
+    appendSystem(`decision locked: ${title}`);
+    setStatus("decision locked");
+    await loadDecisions(projectId);
+  }
+
+  async function diffCommand(args: string): Promise<void> {
+    const projectId = requireProject("/diff");
+    if (!projectId) return;
+    const wanted = args.trim();
+    const files = await refreshWorkspaceDiff();
+    if (files.length === 0) {
+      appendSystem(wanted ? `no changes under ${wanted}` : "working tree clean");
+      refreshUi();
+      return;
+    }
+    const match = (wanted ? files.find((file) => file.path.startsWith(wanted)) : undefined) ?? files[0];
+    if (!match) {
+      appendSystem(`no changed file under ${wanted}`);
+      refreshUi();
+      return;
+    }
+    await openChannel({ kind: "diff", path: match.path });
+  }
+
+  async function handleSlashCommand(name: string, args: string): Promise<boolean> {
+    switch (name) {
+      case "/idea":
+        await brainstorm(args);
+        return true;
+      case "/project":
+        await projectCommand(args);
+        return true;
+      case "/spawn":
+        await spawnBot(args);
+        return true;
+      case "/stop":
+        await stopBot(args);
+        return true;
+      case "/task":
+        await createTask(args);
+        return true;
+      case "/dispatch":
+        await dispatchTask(args);
+        return true;
+      case "/approve":
+        await approveTask(args);
+        return true;
+      case "/decision":
+        await lockDecision(args);
+        return true;
+      case "/diff":
+        await diffCommand(args);
+        return true;
+      case "/quotas":
+        await loadQuotas();
+        refreshUi();
+        return true;
+      default:
+        return false;
     }
   }
 
@@ -432,10 +1034,13 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
         return;
       case "tasks":
       case "decisions":
-        void loadDecisions();
+        if (state.projectId) void loadDecisions(state.projectId);
         return;
       case "status":
         void loadQuotas();
+        return;
+      case "review":
+        void refreshWorkspaceDiff();
         return;
       default:
         return;
@@ -450,33 +1055,7 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     "/status": "status",
   };
 
-  /** Slash commands whose work happens in the runtime; the rest are handled by `state`. */
-  const DAEMON_COMMANDS = new Set(["/idea", "/diff", "/quotas"]);
-
-  async function runDaemonCommand(name: string, args: string): Promise<void> {
-    switch (name) {
-      case "/idea": {
-        if (!args) {
-          appendSystem("usage: /idea <prompt>");
-          refreshUi();
-          return;
-        }
-        const command: RpcCommandInput = state.projectId
-          ? { type: "idea.brainstorm", prompt: args, projectId: state.projectId }
-          : { type: "idea.brainstorm", prompt: args };
-        if (await dispatch(command, "brainstorming")) setStatus("idea sent");
-        return;
-      }
-      case "/diff":
-        await appendDiff(args);
-        return;
-      case "/quotas":
-        await loadQuotas();
-        return;
-      default:
-        return;
-    }
-  }
+  // --- Action routing -----------------------------------------------------------
 
   async function handleAction(action: TuiAction): Promise<void> {
     switch (action.type) {
@@ -502,6 +1081,19 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
       case "send-chat":
         await sendChat(action.text);
         return;
+      case "send-bot-dm":
+        await sendBotDm(action.botId, action.botName, action.text);
+        return;
+      case "channel-changed":
+        await onChannelChanged(action.channel);
+        return;
+      case "project-switched":
+        state = { ...state, projectId: action.projectId, projectName: action.projectName };
+        await refreshProjectContext(action.projectId);
+        return;
+      case "review-action":
+        await handleReviewAction(action);
+        return;
       case "slash-command": {
         // `state` also emits this action for commands it already applied, so route
         // only what the runtime owns and report genuinely unknown commands.
@@ -509,10 +1101,7 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
           requestQuit(0);
           return;
         }
-        if (DAEMON_COMMANDS.has(action.name)) {
-          await runDaemonCommand(action.name, action.args);
-          return;
-        }
+        if (await handleSlashCommand(action.name, action.args)) return;
         const view = VIEW_COMMANDS[action.name];
         if (view) {
           refreshForView(view);
@@ -571,6 +1160,11 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
 
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onTerminate);
+  // Windows has no SIGHUP delivery for this process, and registering it there is noise.
+  const hangupRegistered = process.platform !== "win32";
+  if (hangupRegistered) process.on("SIGHUP", onHangup);
+  process.on("uncaughtException", onFatal);
+  process.on("unhandledRejection", onFatal);
   process.on("exit", restoreTerminal);
 
   try {
@@ -587,9 +1181,12 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
 
     try {
       socket = await client.connectWs({
-        topics: subscribeTopics(),
+        topics: [...desiredTopics()],
         onMessage: (message) => {
           state = applyWsFrame(state, message);
+          // A board change is a merge, a dispatch or an approval: the working tree
+          // moved, so the Code Review pane and the open cards must be refetched.
+          if (message.kind === "event" && message.eventType === "board.updated") scheduleProjectRefresh();
           refreshUi();
         },
         onGap: () => scheduleRefresh(),
@@ -599,7 +1196,8 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
           refreshUi();
         },
       });
-      socketProjectId = state.projectId;
+      for (const topic of desiredTopics()) subscribed.add(topic);
+      syncSubscriptions();
     } catch (err) {
       setStatus(`offline: ${errorText(err)}`);
     }
@@ -611,6 +1209,9 @@ export async function runInteractiveTui(opts: CliGlobalOptions): Promise<ExitCod
     stdout.off("resize", onResize);
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onTerminate);
+    if (hangupRegistered) process.off("SIGHUP", onHangup);
+    process.off("uncaughtException", onFatal);
+    process.off("unhandledRejection", onFatal);
     process.off("exit", restoreTerminal);
     restoreTerminal();
     try {

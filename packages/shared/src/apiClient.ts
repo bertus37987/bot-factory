@@ -632,7 +632,7 @@ export interface BotFactoryClient {
   setDesktopConsent(enabled: boolean, reason?: string, signal?: AbortSignal): Promise<DesktopConsentResponse>;
   getDesktopSnapshot(targetApp?: string, signal?: AbortSignal): Promise<DesktopSnapshotResponse>;
   runDesktopAction(payload: DesktopActionPayload, signal?: AbortSignal): Promise<DesktopActionResponse>;
-  executeCommand(command: RpcCommandInput): Promise<CommandResponse>;
+  executeCommand(command: RpcCommandInput, signal?: AbortSignal): Promise<CommandResponse>;
   connectWs(options?: ConnectWsOptions): Promise<BotFactoryWsConnection>;
 }
 
@@ -1053,9 +1053,9 @@ export function createBotFactoryClient(options: BotFactoryClientOptions): BotFac
     runDesktopAction: (payload, signal) =>
       request<DesktopActionResponse>("POST", "/api/desktop/action", { body: payload, signal }),
 
-    executeCommand: (command) => {
+    executeCommand: (command, signal) => {
       const withId = { ...command, commandId: command.commandId ?? newId("cmd") } as RpcCommand;
-      return request<CommandResponse>("POST", "/api/command", { body: withId });
+      return request<CommandResponse>("POST", "/api/command", { body: withId, signal });
     },
 
     connectWs,

@@ -1,10 +1,14 @@
 import { DEFAULT_THEME_ID, THEME_ORDER } from "../themes/palettes";
 import type {
+  ActiveChannel,
   BotSummary,
   DecisionSummary,
+  HandoffNote,
   InlineDiffFile,
   KeyEvent,
+  ProjectSummary,
   QuotaSummary,
+  SidebarItem,
   StreamChoiceCard,
   StreamChoiceOption,
   StreamEntry,
@@ -13,6 +17,7 @@ import type {
   ToolCallItem,
   TuiState,
   TuiView,
+  WorkspaceDiffFile,
 } from "../types";
 
 /**
@@ -28,6 +33,9 @@ export const VIEW_ORDER: readonly TuiView[] = ["chat", "bots", "tasks", "decisio
 
 /** Hard ceiling so a long daemon session cannot grow the stream without bound. */
 export const MAX_STREAM_ENTRIES = 2000;
+
+/** Highest numbered sidebar slot reachable through `Alt+1..Alt+9`. */
+export const MAX_SIDEBAR_SLOTS = 9;
 
 const WHEEL_STEP = 3;
 const PAGE_STEP = 12;
@@ -60,6 +68,13 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/clear", argsHint: "", description: "Clear the visible stream" },
   { name: "/help", argsHint: "", description: "Toggle the keybinding overlay" },
   { name: "/quit", argsHint: "", description: "Leave the TUI and restore the terminal" },
+  { name: "/project", argsHint: "<name|new <name>>", description: "Switch to, or create, a project bot team" },
+  { name: "/spawn", argsHint: "<name> [role]", description: "Spawn a specialist bot in the active project" },
+  { name: "/stop", argsHint: "<bot>", description: "Stop a running bot" },
+  { name: "/task", argsHint: "<title>", description: "Create a task on the active project board" },
+  { name: "/dispatch", argsHint: "<taskId>", description: "Dispatch a task to the crew" },
+  { name: "/approve", argsHint: "<taskId>", description: "PM-approve a verified task for merge" },
+  { name: "/decision", argsHint: "<title> :: <summary>", description: "Lock a binding decision in the decision ledger" },
 ];
 
 // --- Actions the runtime performs (state.ts stays side-effect free) ---
@@ -72,7 +87,11 @@ export type TuiAction =
   | { type: "view-changed"; view: TuiView }
   | { type: "slash-command"; name: string; args: string; raw: string }
   | { type: "choice-selected"; entryId: string; card: StreamChoiceCard; option: StreamChoiceOption }
-  | { type: "send-chat"; text: string };
+  | { type: "send-chat"; text: string }
+  | { type: "channel-changed"; channel: ActiveChannel }
+  | { type: "project-switched"; projectId: string; projectName: string }
+  | { type: "send-bot-dm"; botId: string; botName: string; text: string }
+  | { type: "review-action"; action: "approve" | "request-changes" | "comment"; path: string; note?: string };
 
 export interface ComposerKeyResult {
   state: TuiState;
@@ -96,7 +115,17 @@ export function createInitialTuiState(opts: { theme?: ThemeId; daemonUrl?: strin
     daemonUrl: opts.daemonUrl ?? DEFAULT_DAEMON_URL,
     projectId: null,
     projectName: "Bot Factory",
+    projects: [],
+    activeChannel: { kind: "main" },
+    focus: "composer",
+    sidebarVisible: true,
+    sidebarIndex: 0,
     stream: [],
+    teamStream: [],
+    botStreams: {},
+    workspaceDiffs: [],
+    unreadTeam: 0,
+    unreadByBot: {},
     bots: [],
     tasks: [],
     decisions: [],
@@ -114,6 +143,198 @@ export function createInitialTuiState(opts: { theme?: ThemeId; daemonUrl?: strin
   };
 }
 
+// --- Channels, sidebar slots and the active stream ---
+
+/** The one stream the operator is looking at, keyed by the active channel. */
+export function getActiveStream(state: TuiState): StreamEntry[] {
+  const channel = state.activeChannel;
+  if (channel.kind === "team") return state.teamStream;
+  if (channel.kind === "bot") return state.botStreams[channel.botId] ?? [];
+  return state.stream;
+}
+
+/** Writes back into the slot `getActiveStream` reads from. */
+function setActiveStream(state: TuiState, stream: StreamEntry[]): TuiState {
+  const channel = state.activeChannel;
+  if (channel.kind === "team") return { ...state, teamStream: stream };
+  if (channel.kind === "bot") return { ...state, botStreams: { ...state.botStreams, [channel.botId]: stream } };
+  return { ...state, stream };
+}
+
+/** Where `Enter` sends plain text, shown as the composer prompt. */
+export function getComposerTargetLabel(state: TuiState): string {
+  const channel = state.activeChannel;
+  switch (channel.kind) {
+    case "main":
+      return "to: #main";
+    case "team":
+      return "to: #team";
+    case "bot":
+      return `to: @${channel.botName}`;
+    case "diff":
+      return `comment: ${lastPathSegment(channel.path)}`;
+    case "decisions":
+      return "to: decisions";
+    case "tasks":
+      return "to: tasks";
+    case "status":
+      return "to: status";
+    default:
+      return "to: #main";
+  }
+}
+
+function lastPathSegment(path: string): string {
+  return path.split("/").pop() ?? path;
+}
+
+function viewForChannel(channel: ActiveChannel): TuiView {
+  switch (channel.kind) {
+    case "diff":
+      return "review";
+    case "decisions":
+      return "decisions";
+    case "tasks":
+      return "tasks";
+    case "status":
+      return "status";
+    default:
+      return "chat";
+  }
+}
+
+/**
+ * Numbered navigation model for the left rail: `#main`, `#team`, the bot
+ * roster, then the review section (working-tree diff files and the decision
+ * ledger). Slot numbers stop at 9 so `Alt+1..Alt+9` stays the whole keyboard
+ * surface; later items stay reachable with `j`/`k` in the sidebar.
+ */
+export function buildSidebarItems(state: TuiState): SidebarItem[] {
+  const items: SidebarItem[] = [];
+  let slot = 1;
+
+  items.push({ slot: slot++, section: "channel", target: { kind: "main" }, label: "#main" });
+  items.push({
+    slot: slot++,
+    section: "channel",
+    target: { kind: "team" },
+    label: "#team",
+    ...(state.unreadTeam > 0 ? { badge: `[${state.unreadTeam}]` } : {}),
+  });
+
+  for (const bot of state.bots) {
+    const unread = state.unreadByBot[bot.id] ?? 0;
+    items.push({
+      ...(slot <= MAX_SIDEBAR_SLOTS ? { slot: slot++ } : {}),
+      section: "channel",
+      target: { kind: "bot", botId: bot.id, botName: bot.name },
+      label: bot.name,
+      botRole: bot.role,
+      status: bot.status,
+      ...(unread > 0 ? { badge: `[${unread}]` } : {}),
+    });
+  }
+
+  for (const diff of state.workspaceDiffs) {
+    items.push({
+      ...(slot <= MAX_SIDEBAR_SLOTS ? { slot: slot++ } : {}),
+      section: "review",
+      target: { kind: "diff", path: diff.path },
+      label: lastPathSegment(diff.path),
+      additions: diff.additions,
+      deletions: diff.deletions,
+    });
+  }
+
+  items.push({
+    ...(slot <= MAX_SIDEBAR_SLOTS ? { slot: slot++ } : {}),
+    section: "review",
+    target: { kind: "decisions" },
+    label: "DECISIONS",
+    badge: `${state.decisions.length} locked`,
+  });
+
+  return items;
+}
+
+/** Switches channel, resets the scroll position and clears that channel's unread badge. */
+export function selectChannel(state: TuiState, channel: ActiveChannel): ComposerKeyResult {
+  let next: TuiState = { ...state, activeChannel: channel, scrollOffset: 0, view: viewForChannel(channel) };
+  if (channel.kind === "team") next = { ...next, unreadTeam: 0 };
+  if (channel.kind === "bot") {
+    const unreadByBot = { ...state.unreadByBot };
+    delete unreadByBot[channel.botId];
+    next = { ...next, unreadByBot };
+  }
+  return { state: next, action: { type: "channel-changed", channel } };
+}
+
+export function selectSidebarSlot(state: TuiState, slot: number): ComposerKeyResult {
+  const items = buildSidebarItems(state);
+  const index = items.findIndex((item) => item.slot === slot);
+  const item = index === -1 ? undefined : items[index];
+  if (!item) return { state };
+  const selected = selectChannel(state, item.target);
+  return { state: { ...selected.state, sidebarIndex: index }, action: selected.action };
+}
+
+export function switchProjectByDelta(state: TuiState, delta: -1 | 1): ComposerKeyResult {
+  if (state.projects.length === 0) return { state };
+  const total = state.projects.length;
+  const current = state.projects.findIndex((project) => project.id === state.projectId);
+  const base = current === -1 ? (delta === 1 ? -1 : 0) : current;
+  const project = state.projects[(base + delta + total) % total];
+  if (!project) return { state };
+
+  // Per-project state (team timeline, bot DMs, diffs, unread) belongs to the
+  // project being left, so it resets instead of leaking into the next one.
+  const next: TuiState = {
+    ...state,
+    projectId: project.id,
+    projectName: project.name,
+    activeChannel: { kind: "main" },
+    view: "chat",
+    scrollOffset: 0,
+    sidebarIndex: 0,
+    teamStream: [],
+    botStreams: {},
+    workspaceDiffs: [],
+    unreadTeam: 0,
+    unreadByBot: {},
+  };
+  return { state: next, action: { type: "project-switched", projectId: project.id, projectName: project.name } };
+}
+
+export function setWorkspaceDiffs(state: TuiState, diffs: WorkspaceDiffFile[]): TuiState {
+  return { ...state, workspaceDiffs: diffs.map((diff) => ({ ...diff })) };
+}
+
+export function setBotTimeline(state: TuiState, botId: string, entries: StreamEntry[]): TuiState {
+  const timeline = capStream(entries.map(normalizeEntry));
+  return { ...state, botStreams: { ...state.botStreams, [botId]: timeline } };
+}
+
+export function appendTeamEntry(state: TuiState, entry: StreamEntry): TuiState {
+  const teamStream = capStream([...state.teamStream, normalizeEntry(entry)]);
+  const reading = state.activeChannel.kind === "team";
+  return {
+    ...state,
+    teamStream,
+    unreadTeam: reading ? 0 : state.unreadTeam + 1,
+  };
+}
+
+export function appendBotEntry(state: TuiState, botId: string, entry: StreamEntry): TuiState {
+  const existing = state.botStreams[botId] ?? [];
+  const timeline = capStream([...existing, normalizeEntry(entry)]);
+  const reading = state.activeChannel.kind === "bot" && state.activeChannel.botId === botId;
+  const unread = reading ? 0 : (state.unreadByBot[botId] ?? 0) + 1;
+  const unreadByBot = { ...state.unreadByBot };
+  if (unread > 0) unreadByBot[botId] = unread;
+  else delete unreadByBot[botId];
+  return { ...state, botStreams: { ...state.botStreams, [botId]: timeline }, unreadByBot };
+}
+
 // --- Composer key handling ---
 
 export function applyComposerKey(state: TuiState, key: KeyEvent): ComposerKeyResult {
@@ -129,7 +350,26 @@ export function applyComposerKey(state: TuiState, key: KeyEvent): ComposerKeyRes
       return { state: toggleLatestCollapsibles(state) };
 
     case "ctrl-t":
+    case "alt-t":
       return cycleTheme(state, 1);
+
+    case "ctrl-b": {
+      const sidebarVisible = !state.sidebarVisible;
+      // Hiding the rail cannot leave the keyboard focus inside it.
+      const focus = sidebarVisible ? state.focus : "composer";
+      return { state: { ...state, sidebarVisible, focus } };
+    }
+
+    case "alt-1":
+    case "alt-2":
+    case "alt-3":
+    case "alt-4":
+    case "alt-5":
+    case "alt-6":
+    case "alt-7":
+    case "alt-8":
+    case "alt-9":
+      return selectSidebarSlot(state, Number(key.name.slice(4)));
 
     case "ctrl-1":
     case "ctrl-2":
@@ -142,31 +382,44 @@ export function applyComposerKey(state: TuiState, key: KeyEvent): ComposerKeyRes
     }
 
     case "escape":
+      if (state.focus === "sidebar") return { state: { ...state, focus: "composer" } };
       if (state.showHelp) return { state: { ...state, showHelp: false } };
       if (state.composer.length > 0) return { state: { ...state, composer: "", cursor: 0, historyIndex: state.history.length } };
       return { state };
 
     case "enter":
+      if (state.focus === "sidebar") return activateSidebarItem(state);
       return submitComposer(state);
 
-    case "tab":
-      return { state: completeComposer(state, 1) };
+    case "tab": {
+      // A slash command or a trailing @mention still completes; otherwise Tab
+      // moves the keyboard focus into the numbered sidebar rail.
+      if (state.composer.startsWith("/") || /(?:^|\s)@\S*$/.test(state.composer)) {
+        return { state: completeComposer(state, 1) };
+      }
+      if (!state.sidebarVisible) return { state };
+      return { state: { ...state, focus: state.focus === "sidebar" ? "composer" : "sidebar" } };
+    }
 
     case "shift-tab":
       return { state: completeComposer(state, -1) };
 
     case "up":
+      if (state.focus === "sidebar") return { state: moveSidebarIndex(state, -1) };
       return { state: browseHistory(state, -1) };
 
     case "down":
+      if (state.focus === "sidebar") return { state: moveSidebarIndex(state, 1) };
       return { state: browseHistory(state, 1) };
 
     case "left": {
+      if (key.alt || state.focus === "sidebar") return switchProjectByDelta(state, -1);
       const cursor = moveCursor(state.composer, state.cursor, -1);
       return { state: { ...state, cursor } };
     }
 
     case "right": {
+      if (key.alt || state.focus === "sidebar") return switchProjectByDelta(state, 1);
       const cursor = moveCursor(state.composer, state.cursor, 1);
       return { state: { ...state, cursor } };
     }
@@ -209,6 +462,25 @@ export function applyComposerKey(state: TuiState, key: KeyEvent): ComposerKeyRes
     case "char": {
       const char = key.char ?? "";
       if (char.length === 0 || key.ctrl) return { state };
+
+      if (state.focus === "sidebar") {
+        if (char === "k") return { state: moveSidebarIndex(state, -1) };
+        if (char === "j") return { state: moveSidebarIndex(state, 1) };
+        // Any other printable key is meant for the composer: hand focus back
+        // first so the operator sees where the text is going.
+        return { state: insertText({ ...state, focus: "composer" }, char) };
+      }
+
+      // Review channel: an empty composer turns single keys into diff actions,
+      // so a review never needs a mouse or a slash command. `t` is never eaten.
+      if (state.composer.length === 0 && state.activeChannel.kind === "diff") {
+        const path = state.activeChannel.path;
+        if (char === "a") return { state, action: { type: "review-action", action: "approve", path } };
+        if (char === "r") return { state, action: { type: "review-action", action: "request-changes", path } };
+        if (char === "n") return stepDiffChannel(state, 1);
+        if (char === "p") return stepDiffChannel(state, -1);
+      }
+
       if (state.composer.length === 0 && char >= "1" && char <= "9") {
         const picked = selectChoiceOption(state, Number(char));
         if (picked) return picked;
@@ -219,6 +491,47 @@ export function applyComposerKey(state: TuiState, key: KeyEvent): ComposerKeyRes
     default:
       return { state };
   }
+}
+
+function clampSidebarIndex(state: TuiState): number {
+  const items = buildSidebarItems(state);
+  const max = Math.max(0, items.length - 1);
+  return Math.max(0, Math.min(state.sidebarIndex, max));
+}
+
+function moveSidebarIndex(state: TuiState, delta: -1 | 1): TuiState {
+  const total = buildSidebarItems(state).length;
+  if (total === 0) return state;
+  const sidebarIndex = Math.max(0, Math.min(clampSidebarIndex(state) + delta, total - 1));
+  return { ...state, sidebarIndex };
+}
+
+/** `Enter` in the sidebar focuses that channel and hands the keyboard back. */
+function activateSidebarItem(state: TuiState): ComposerKeyResult {
+  const items = buildSidebarItems(state);
+  const index = clampSidebarIndex(state);
+  const item = items[index];
+  if (!item) return { state };
+  const selected = selectChannel(state, item.target);
+  return { state: { ...selected.state, sidebarIndex: index, focus: "composer" }, action: selected.action };
+}
+
+function stepDiffChannel(state: TuiState, delta: -1 | 1): ComposerKeyResult {
+  const diffs = state.workspaceDiffs;
+  if (diffs.length === 0) return { state };
+  const active = state.activeChannel.kind === "diff" ? state.activeChannel.path : null;
+  const current = diffs.findIndex((diff) => diff.path === active);
+  const base = current === -1 ? (delta === 1 ? -1 : 0) : current;
+  const diff = diffs[(base + delta + diffs.length) % diffs.length];
+  if (!diff) return { state };
+  const selected = selectChannel(state, { kind: "diff", path: diff.path });
+  const index = buildSidebarItems(selected.state).findIndex(
+    (item) => item.target.kind === "diff" && item.target.path === diff.path,
+  );
+  return {
+    state: index === -1 ? selected.state : { ...selected.state, sidebarIndex: index },
+    action: selected.action,
+  };
 }
 
 // --- Theme & view ---
@@ -358,11 +671,54 @@ function submitComposer(state: TuiState): ComposerKeyResult {
   const text = state.composer.trim();
   if (text.length === 0) return { state };
 
-  const history = state.history[state.history.length - 1] === text ? state.history : [...state.history, text];
+  const nextHistory = state.history[state.history.length - 1] === text ? state.history : [...state.history, text];
+  const history = nextHistory.length > 500 ? nextHistory.slice(nextHistory.length - 500) : nextHistory;
   const cleared: TuiState = { ...state, composer: "", cursor: 0, history, historyIndex: history.length };
-  if (!text.startsWith("/")) return { state: cleared, submit: text, action: { type: "send-chat", text } };
+  if (text.startsWith("/")) return applySlashCommand(cleared, text);
 
-  return applySlashCommand(cleared, text);
+  const channel = state.activeChannel;
+
+  // A bot channel is a direct message: the text never reaches the Main Agent.
+  if (channel.kind === "bot") {
+    const dm = userEntry(state.botStreams[channel.botId] ?? [], `dm:${channel.botId}`, text, `you → @${channel.botName}`);
+    return {
+      state: appendBotEntry(cleared, channel.botId, dm),
+      action: { type: "send-bot-dm", botId: channel.botId, botName: channel.botName, text },
+    };
+  }
+
+  // A diff channel turns plain text into a review comment on that file.
+  if (channel.kind === "diff") {
+    return { state: cleared, action: { type: "review-action", action: "comment", path: channel.path, note: text } };
+  }
+
+  // `@BotName ...` anywhere in plain text addresses that bot directly.
+  const mention = /^@(\S+)\s+([\s\S]+)$/.exec(text);
+  const bot = mention ? findBotByName(state.bots, mention[1] ?? "") : null;
+  if (bot) {
+    const rest = (mention?.[2] ?? "").trim();
+    if (rest.length > 0) {
+      const dm = userEntry(state.botStreams[bot.id] ?? [], `dm:${bot.id}`, rest, `you → @${bot.name}`);
+      return {
+        state: appendBotEntry(cleared, bot.id, dm),
+        action: { type: "send-bot-dm", botId: bot.id, botName: bot.name, text: rest },
+      };
+    }
+  }
+
+  return { state: cleared, submit: text, action: { type: "send-chat", text } };
+}
+
+/** Optimistic echo of a direct message the daemon has not confirmed yet. */
+function userEntry(stream: StreamEntry[], idPrefix: string, text: string, author: string): StreamEntry {
+  const last = stream[stream.length - 1];
+  // The reducer reads no clock: the id and stamp derive from the target stream.
+  return { id: `${idPrefix}:u${stream.length}`, ts: last ? last.ts : 0, role: "user", author, text };
+}
+
+function findBotByName(bots: BotSummary[], name: string): BotSummary | null {
+  const needle = name.replace(/^@/, "").toLowerCase();
+  return bots.find((bot) => bot.name.toLowerCase() === needle) ?? null;
 }
 
 function applySlashCommand(state: TuiState, raw: string): ComposerKeyResult {
@@ -476,22 +832,29 @@ function everythingExpanded(state: TuiState): boolean {
   return true;
 }
 
-/** `t` with an empty composer: flip tool calls and inline diffs on the newest collapsible entry. */
+/** `Ctrl+O`: flip tool calls, inline diffs, and handoff accordions on the newest collapsible entry. */
 export function toggleLatestCollapsibles(state: TuiState): TuiState {
-  for (let index = state.stream.length - 1; index >= 0; index -= 1) {
-    const entry = state.stream[index];
+  // Works on whichever stream is on screen, so it also flips bot DMs and #team.
+  const entries = getActiveStream(state);
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
     if (!entry) continue;
     const hasTools = (entry.tools?.length ?? 0) > 0;
     const hasDiffs = (entry.diffs?.length ?? 0) > 0;
-    if (!hasTools && !hasDiffs) continue;
-    const expand = (entry.tools ?? []).some((tool) => tool.collapsed) || (entry.diffs ?? []).some((file) => file.collapsed);
-    const stream = [...state.stream];
+    const hasHandoff = Boolean(entry.handoff);
+    if (!hasTools && !hasDiffs && !hasHandoff) continue;
+    const expand =
+      (entry.tools ?? []).some((tool) => tool.collapsed) ||
+      (entry.diffs ?? []).some((file) => file.collapsed) ||
+      Boolean(entry.handoff?.collapsed);
+    const stream = [...entries];
     stream[index] = {
       ...entry,
       ...(entry.tools ? { tools: entry.tools.map((tool) => ({ ...tool, collapsed: !expand })) } : {}),
       ...(entry.diffs ? { diffs: entry.diffs.map((file) => ({ ...file, collapsed: !expand })) } : {}),
+      ...(entry.handoff ? { handoff: { ...entry.handoff, collapsed: !expand } } : {}),
     };
-    return { ...state, stream, selectedIndex: 0 };
+    return { ...setActiveStream(state, stream), selectedIndex: 0 };
   }
   return state;
 }
@@ -550,7 +913,8 @@ function findOpenChoiceCard(state: TuiState): StreamEntry | null {
 // --- Scrolling ---
 
 function scroll(state: TuiState, delta: number): TuiState {
-  const limit = Math.max(0, state.stream.length * 4);
+  // The ceiling follows the stream on screen, so the wheel works in bot DMs too.
+  const limit = Math.max(0, getActiveStream(state).length * 4);
   const scrollOffset = Math.max(0, Math.min(state.scrollOffset + delta, limit));
   return { ...state, scrollOffset };
 }
@@ -580,10 +944,29 @@ export function applyWsFrame(state: TuiState, frame: WsFrame): TuiState {
   return state;
 }
 
+/** `applyWsFrame` under the name the Proto-06 channel routing documents. */
+export function applyWsEvent(state: TuiState, frame: WsFrame): TuiState {
+  return applyWsFrame(state, frame);
+}
+
+/** One-line status summary for the footer: project, crew size, board depth. */
+export function formatStatusLine(state: TuiState): string {
+  const parts = [state.projectName];
+  const running = state.bots.filter((bot) => bot.status === "running").length;
+  if (state.bots.length > 0) parts.push(`${running}/${state.bots.length} bots`);
+  if (state.tasks.length > 0) parts.push(`${state.tasks.length} tasks`);
+  if (state.decisions.length > 0) parts.push(`${state.decisions.length} locked`);
+  parts.push(state.connected ? "connected" : "offline");
+  return parts.join("  ·  ");
+}
+
 function applySnapshot(state: TuiState, topic: string, frame: WsFrame): TuiState {
   const data = asRecord(frame.data);
   if (!data) return state;
 
+  const botId = botIdFromTopic(topic, ":timeline");
+  if (botId) return applyBotTimelineSnapshot(state, botId, data, frame);
+  if (isTeamTopic(topic)) return applyTeamSnapshot(state, data, frame);
   if (topic === "global:status") return applyStatusSnapshot(state, data);
   if (topic === "chat:meta") return applyChatSnapshot(state, data, frame);
   if (topic.endsWith(":board")) return applyBoardSnapshot(state, data);
@@ -601,11 +984,13 @@ function applyStatusSnapshot(state: TuiState, data: Record<string, unknown>): Tu
 
   const projects = asArray(data.projects);
   if (projects) {
-    const records = projects.map((project) => asRecord(project)).filter(isPresent);
-    const active = records.find((project) => project.status === "active") ?? records[0];
-    if (active) {
-      next.projectId = readString(active.id) ?? next.projectId;
-      next.projectName = readString(active.name) ?? next.projectName;
+    next.projects = projects.map(toProjectSummary).filter(isPresent);
+    // Keep the operator on the project they picked; only fall back to the first
+    // listed project when that project is gone from the snapshot.
+    const selected = next.projects.find((project) => project.id === state.projectId) ?? next.projects[0];
+    if (selected) {
+      next.projectId = selected.id;
+      next.projectName = selected.name;
     }
   }
 
@@ -655,16 +1040,105 @@ function applyTimelineSnapshot(state: TuiState, data: Record<string, unknown>, f
   return { ...state, connected: true, stream: capStream([...kept, ...entries]) };
 }
 
+/** `bot:<id>:timeline` — one bot's own conversation, kept out of the main stream. */
+function applyBotTimelineSnapshot(state: TuiState, botId: string, data: Record<string, unknown>, frame: WsFrame): TuiState {
+  const timeline = asArray(data.timeline) ?? asArray(data.messages) ?? [];
+  const entries = timeline
+    .map((item, index) => entryFromItem(item, `${frameIdentity(frame)}:${botId}:tl:${index}`))
+    .filter(isPresent);
+  return { ...setBotTimeline(state, botId, entries), connected: true };
+}
+
+/** Team channel snapshot: the debate / handoff record shared by the whole crew. */
+function applyTeamSnapshot(state: TuiState, data: Record<string, unknown>, frame: WsFrame): TuiState {
+  const timeline = asArray(data.timeline) ?? asArray(data.messages) ?? [];
+  const entries = timeline
+    .map((item, index) => entryFromItem(item, `${frameIdentity(frame)}:team:${index}`))
+    .filter(isPresent);
+  return { ...state, connected: true, teamStream: capStream(entries) };
+}
+
 function applyEvent(state: TuiState, topic: string, frame: WsFrame): TuiState {
   const eventType = typeof frame.eventType === "string" ? frame.eventType : "";
   const data = asRecord(frame.data);
   if (!data || eventType.length === 0) return state;
 
+  const botId = botIdFromTopic(topic, ":timeline");
+  if (botId) return applyBotTimelineEvent(state, botId, eventType, data, frame);
+  if (isTeamTopic(topic) || isTeamEvent(eventType)) return applyTeamEvent(state, eventType, data, frame);
   if (topic === "global:status") return applyStatusEvent(state, eventType, data);
   if (topic === "chat:meta") return applyChatEvent(state, eventType, data, frame);
   if (topic.endsWith(":board")) return applyBoardEvent(state, eventType, data, frame);
   if (topic.endsWith(":timeline")) return applyTimelineEvent(state, eventType, data, frame);
   return state;
+}
+
+function applyBotTimelineEvent(
+  state: TuiState,
+  botId: string,
+  eventType: string,
+  data: Record<string, unknown>,
+  frame: WsFrame,
+): TuiState {
+  const pendingId = `pending-bot:${botId}`;
+  if (eventType === "timeline.delta") {
+    const chunk = readString(data.text) ?? readString(data.delta) ?? "";
+    if (!chunk) return { ...state, connected: true };
+    const existingList = state.botStreams[botId] ?? [];
+    const bot = state.bots.find((b) => b.id === botId);
+    const prev = existingList.find((e) => e.id === pendingId);
+    const updated: StreamEntry = prev
+      ? { ...prev, text: prev.text + chunk }
+      : {
+          id: pendingId,
+          ts: readNumber(data.ts) ?? 0,
+          role: "bot",
+          author: bot?.name ?? botId,
+          botRole: bot?.role,
+          text: chunk,
+        };
+    const nextList = prev
+      ? existingList.map((e) => (e.id === pendingId ? updated : e))
+      : capStream([...existingList, updated]);
+    return {
+      ...state,
+      connected: true,
+      botStreams: { ...state.botStreams, [botId]: nextList },
+    };
+  }
+  if (eventType === "timeline.item" || eventType === "bot.message") {
+    const entry = entryFromItem(data, `${frameIdentity(frame)}:${botId}:tl`, eventType);
+    if (!entry) return { ...state, connected: true };
+    const prunedList = (state.botStreams[botId] ?? []).filter((e) => e.id !== pendingId);
+    const prunedState: TuiState = {
+      ...state,
+      botStreams: { ...state.botStreams, [botId]: prunedList },
+    };
+    return { ...upsertBotEntry(prunedState, botId, entry), connected: true };
+  }
+  if (eventType === "agent.status") {
+    const status = readString(data.status);
+    if (!status) return { ...state, connected: true };
+    return { ...state, connected: true, bots: state.bots.map((bot) => (bot.id === botId ? { ...bot, status } : bot)) };
+  }
+  return { ...state, connected: true };
+}
+
+function applyTeamEvent(state: TuiState, eventType: string, data: Record<string, unknown>, frame: WsFrame): TuiState {
+  const isTeamMessage =
+    eventType.startsWith("debate.") ||
+    eventType.startsWith("handoff.") ||
+    eventType === "team.message" ||
+    eventType === "timeline.item";
+  if (!isTeamMessage) return { ...state, connected: true };
+
+  const entry = entryFromItem(data, `${frameIdentity(frame)}:team`, eventType);
+  if (!entry) return { ...state, connected: true };
+  if (state.teamStream.some((candidate) => candidate.id === entry.id)) return { ...state, connected: true };
+
+  // A debate turn is a milestone in the crew's collaboration, not chat noise.
+  const teamEntry: StreamEntry = eventType.startsWith("debate.") ? { ...entry, role: "milestone" } : entry;
+  return { ...appendTeamEntry(state, teamEntry), connected: true };
 }
 
 function applyStatusEvent(state: TuiState, eventType: string, data: Record<string, unknown>): TuiState {
@@ -842,6 +1316,77 @@ function choiceCardEntry(card: StreamChoiceCard): StreamEntry {
   };
 }
 
+/** Same merge rules as `upsertEntry`, applied to one bot's own timeline. */
+function upsertBotEntry(state: TuiState, botId: string, entry: StreamEntry): TuiState {
+  const existing = state.botStreams[botId] ?? [];
+  const index = existing.findIndex((candidate) => candidate.id === entry.id);
+  if (index === -1) return appendBotEntry(state, botId, entry);
+
+  const normalized = normalizeEntry(entry);
+  const previous = existing[index];
+  const timeline = [...existing];
+  timeline[index] = {
+    ...previous,
+    ...normalized,
+    ...(normalized.tools || !previous?.tools ? {} : { tools: previous.tools }),
+    ...(normalized.diffs || !previous?.diffs ? {} : { diffs: previous.diffs }),
+    ...(normalized.handoff || !previous?.handoff ? {} : { handoff: previous.handoff }),
+    ...(normalized.choiceCard || !previous?.choiceCard ? {} : { choiceCard: previous.choiceCard }),
+  };
+  return { ...state, botStreams: { ...state.botStreams, [botId]: timeline } };
+}
+
+// --- Topic routing ---
+
+/** `bot:<id>:timeline` -> `id`, any other topic -> `null`. */
+function botIdFromTopic(topic: string, suffix: string): string | null {
+  if (!topic.startsWith("bot:") || !topic.endsWith(suffix)) return null;
+  const id = topic.slice("bot:".length, topic.length - suffix.length);
+  return id.length > 0 ? id : null;
+}
+
+function isTeamTopic(topic: string): boolean {
+  return topic === "global:team" || topic === "team:meta" || topic.endsWith(":team");
+}
+
+function isTeamEvent(eventType: string): boolean {
+  return eventType.startsWith("debate.") || eventType.startsWith("handoff.");
+}
+
+/** Maps a timeline item and attaches the handoff accordion when it carries one. */
+function entryFromItem(raw: unknown, fallbackId: string, eventType = ""): StreamEntry | null {
+  const item = asRecord(raw);
+  const entry = toStreamEntry(raw, fallbackId);
+  if (!item || !entry) return null;
+  const handoff = toHandoffNote(item, eventType);
+  if (!handoff) return entry;
+  return { ...entry, handoff, text: entry.text.length > 0 ? entry.text : `handoff ${handoff.from} → ${handoff.to}` };
+}
+
+function toHandoffNote(raw: Record<string, unknown>, eventType = ""): HandoffNote | null {
+  const nested = asRecord(raw.handoff);
+  const kind = readString(raw.kind) ?? "";
+  const isHandoff = Boolean(nested) || kind === "handoff" || eventType === "handoff" || eventType.startsWith("handoff.");
+  if (!isHandoff) return null;
+
+  const source = nested ?? raw;
+  const lines = (asArray(source.lines) ?? []).flatMap((line) => {
+    const record = asRecord(line);
+    const text = record ? readString(record.text) : null;
+    if (!record || !text) return [];
+    return [{ author: readString(record.author) ?? "agent", text }];
+  });
+
+  return {
+    from: readString(source.from) ?? readString(raw.fromAgentId) ?? "agent",
+    to: readString(source.to) ?? readString(raw.toAgentId) ?? "team",
+    ts: readNumber(source.ts) ?? readNumber(source.createdAt) ?? readNumber(raw.createdAt) ?? 0,
+    lines,
+    // An accordion: collapsed until the operator opens it with `t`.
+    collapsed: source.collapsed !== false,
+  };
+}
+
 // --- Frame payload mapping ---
 
 function frameIdentity(frame: WsFrame): string {
@@ -950,6 +1495,28 @@ function toChoiceCard(raw: unknown): StreamChoiceCard | null {
     options,
     selectedOptionIds: selected,
   };
+}
+
+function toProjectSummary(raw: unknown): ProjectSummary | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const id = readString(record.id);
+  if (!id) return null;
+  const name = readString(record.name) ?? id;
+  return {
+    id,
+    slug: readString(record.slug) ?? slugify(name),
+    name,
+    status: readString(record.status) ?? "active",
+    ...(readString(record.branch) ? { branch: readString(record.branch) as string } : {}),
+  };
+}
+
+function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function toBotSummary(raw: unknown): BotSummary | null {

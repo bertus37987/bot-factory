@@ -26,6 +26,7 @@ const ANSI16_CODES: Record<string, number> = {
   magenta: 35,
   cyan: 36,
   white: 37,
+  default: 39,
   gray: 90,
   grey: 90,
   brightblack: 90,
@@ -200,6 +201,8 @@ function drawStars(canvas: Canvas, tick: number, perMille: number, field: StarFi
   const clear = field.clear;
   for (let y = 0; y < canvas.h; y++) {
     for (let x = 0; x < canvas.w; x++) {
+      const index = y * canvas.w + x;
+      if (canvas.ch[index] !== " ") continue;
       if (clear) {
         const dx = (x - clear.cx) / Math.max(1, clear.rx);
         const dy = (y - clear.cy) / Math.max(1, clear.ry);
@@ -207,6 +210,10 @@ function drawStars(canvas: Canvas, tick: number, perMille: number, field: StarFi
       }
       const h = hash2(x + 1, y + 7);
       if (h % 1000 >= perMille) continue;
+      // Even galaxy: a star never touches one already painted to its left or
+      // above, which is what removes the two- and three-cell clumps.
+      if (x > 0 && canvas.ch[index - 1] !== " ") continue;
+      if (y > 0 && canvas.ch[index - canvas.w] !== " ") continue;
       const tone = h % 4;
       const phase = (h >>> 9) % 17;
       const bright = (beat + phase) % 17 < 3;
@@ -271,30 +278,33 @@ function drawPlanet(canvas: Canvas, spec: SaturnSpec): void {
 }
 
 /**
- * Stroke glyph for a ring tangent, so the ellipse reads as a smooth curve:
- * flat at the top and bottom, slanted at the shoulders, upright at the ends.
+ * Stroke glyph for a ring tangent, so the tilted ellipse reads as one smooth
+ * curve. Flat at the top and bottom of the sweep, oblique on the shoulders and
+ * round at the extremes; never a detached vertical bar.
  */
-const STROKE_GLYPHS = ["~", "~", "|", "~", "~", "~", "|", "~"];
+const STROKE_GLYPHS = ["-", "/", "(", "\\", "-", "/", ")", "\\"];
 
 const OCTANT = Math.PI / 4;
 
 interface RingBand {
-  /** Stroke radius as a multiple of the planet's horizontal radius. */
-  radius: number;
-  layer: Layer;
+  /** Inner stroke radius, as a multiple of the planet's horizontal radius. */
+  inner: number;
+  /** Outer stroke radius; the band is filled solid between `inner` and `outer`. */
+  outer: number;
 }
 
-/** Full hero ring system: faint inner ring, bright main ring, faint outer ring. */
-const HERO_RINGS: RingBand[] = [
-  { radius: 1.5, layer: LAYER.ringBright },
-  { radius: 2.0, layer: LAYER.ring },
-];
+/**
+ * One ring per band: the near half is painted in `accentBright` and the far half
+ * in the darker `saturnRing`, so the two arcs read as one ring wrapping the ball
+ * instead of two parallel rules.
+ */
+const HERO_RINGS: RingBand[] = [{ inner: 1.66, outer: 1.73 }];
 
-/** Fewer strokes below hero width: three would merge into noise. */
-const COMPACT_RINGS: RingBand[] = [
-  { radius: 1.56, layer: LAYER.ringBright },
-  { radius: 2.02, layer: LAYER.ring },
-];
+/** A hair wider below hero width so the arc survives at 60 columns. */
+const COMPACT_RINGS: RingBand[] = [{ inner: 1.68, outer: 1.75 }];
+
+/** Radial samples across a band; one cell of gap needs no more than this. */
+const BAND_SAMPLES: number = 2;
 
 /**
  * Draws one half of the ring system. The far half is painted before the planet
@@ -311,34 +321,34 @@ function drawRingPass(canvas: Canvas, spec: SaturnSpec, front: boolean): void {
   const sinR = Math.sin(spec.rotation);
 
   for (const band of spec.rings ?? HERO_RINGS) {
-    const radius = rx * band.radius;
-    for (let i = 0; i < steps; i++) {
-      const theta = (i / steps) * Math.PI * 2;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
+    // The ring is one continuous stroke: the half in front of the sphere burns
+    // bright, the half behind it stays a darker steel so depth survives no-color.
+    const layer = front ? LAYER.ringBright : LAYER.ring;
+    for (let sample = 0; sample < BAND_SAMPLES; sample += 1) {
+      const t = BAND_SAMPLES === 1 ? 0 : sample / (BAND_SAMPLES - 1);
+      const radius = rx * (band.inner + (band.outer - band.inner) * t);
+      for (let i = 0; i < steps; i += 1) {
+        const theta = (i / steps) * Math.PI * 2;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        // The near half is fixed in the ring plane, so rolling never swaps it.
+        if (sinT > 0 !== front) continue;
 
-      // Squash first: the vertical compression of the tilted ring plane.
-      const flatX = radius * cosT;
-      const flatY = radius * sinT * squash;
-      // Then roll the whole ellipse in screen space.
-      const screenX = flatX * cosR - flatY * sinR;
-      const screenY = flatX * sinR + flatY * cosR;
-      // The near half is fixed in the ring plane, so rolling never swaps it.
-      if (sinT > 0 !== front) continue;
+        // Squash first: the vertical compression of the tilted ring plane.
+        const flatX = radius * cosT;
+        const flatY = radius * sinT * squash;
+        // Then roll the whole ellipse in screen space.
+        const screenX = flatX * cosR - flatY * sinR;
+        const screenY = flatX * sinR + flatY * cosR;
 
-      // Tangent of the same transform, used to pick `~` or `|`.
-      const dFlatX = -radius * sinT;
-      const dFlatY = radius * cosT * squash;
-      const tangentX = dFlatX * cosR - dFlatY * sinR;
-      const tangentY = dFlatX * sinR + dFlatY * cosR;
-      const octant = ((Math.round(Math.atan2(tangentY, tangentX) / OCTANT) % 8) + 8) % 8;
-      setCell(
-        canvas,
-        Math.round(cx + screenX),
-        Math.round(cy + screenY),
-        STROKE_GLYPHS[octant],
-        band.layer,
-      );
+        // Tangent of the same transform, used to pick the stroke glyph.
+        const dFlatX = -radius * sinT;
+        const dFlatY = radius * cosT * squash;
+        const tangentX = dFlatX * cosR - dFlatY * sinR;
+        const tangentY = dFlatX * sinR + dFlatY * cosR;
+        const octant = ((Math.round(Math.atan2(tangentY, tangentX) / OCTANT) % 8) + 8) % 8;
+        setCell(canvas, Math.round(cx + screenX), Math.round(cy + screenY), STROKE_GLYPHS[octant], layer);
+      }
     }
   }
 }
@@ -453,10 +463,10 @@ function heroBanner(w: number, palette: ThemePalette, tick: number, noColor: boo
   const cx = x0 + Math.floor(HERO_ART_W / 2);
   const cy = Math.floor(HERO_ART_H / 2);
   const canvas = createCanvas(w, HERO_ART_H);
-  drawStars(canvas, tick, 38, {
-    clear: { cx, cy, rx: 8.6 * 2, ry: 8.6 * 2 * 0.32 },
+  drawStars(canvas, tick, 44, {
+    clear: { cx, cy, rx: 15, ry: 5.4 },
   });
-  drawSaturn(canvas, { cx, cy, rx: 8.6, ry: 4.2, rotation: -0.06, squash: 0.32, steps: 1200 });
+  drawSaturn(canvas, { cx, cy, rx: 8.6, ry: 4.2, rotation: -0.12, squash: 0.34, steps: 900 });
   renderTextBlock(canvas, lines, x0 + HERO_ART_W + ART_GAP);
   const out: string[] = [];
   for (let y = 0; y < canvas.h; y++) out.push(paintRow(canvas, y, palette, noColor));
@@ -472,17 +482,17 @@ function compactBanner(w: number, palette: ThemePalette, tick: number, noColor: 
   const cx = x0 + Math.floor(COMPACT_ART_W / 2);
   const cy = Math.floor(COMPACT_ART_H / 2);
   const canvas = createCanvas(w, COMPACT_ART_H);
-  drawStars(canvas, tick, 30, {
-    clear: { cx, cy, rx: 6.9 * 2.02, ry: 6.9 * 2.02 * 0.34 },
+  drawStars(canvas, tick, 36, {
+    clear: { cx, cy, rx: 12.2, ry: 4.4 },
   });
   drawSaturn(canvas, {
     cx,
     cy,
     rx: 6.9,
     ry: 3.3,
-    rotation: -0.06,
+    rotation: -0.12,
     squash: 0.34,
-    steps: 720,
+    steps: 620,
     rings: COMPACT_RINGS,
   });
   renderTextBlock(canvas, lines, x0 + COMPACT_ART_W + ART_GAP);
@@ -634,11 +644,20 @@ const ROLE_ALIASES: Record<string, CelestialKey> = {
   earth: "earth",
   designer: "earth",
   design: "earth",
+  ui: "earth",
+  ux: "earth",
+  frontend: "earth",
+  product: "earth",
   mars: "mars",
   builder: "mars",
   developer: "mars",
   engineer: "mars",
   coder: "mars",
+  systems: "mars",
+  system: "mars",
+  git: "mars",
+  backend: "mars",
+  infra: "mars",
   jupiter: "jupiter",
   lead: "jupiter",
   "team-lead": "jupiter",
@@ -655,6 +674,13 @@ const ROLE_ALIASES: Record<string, CelestialKey> = {
   verifier: "meteorite",
   fixer: "meteorite",
   critic: "meteorite",
+  bug: "meteorite",
+  qa: "meteorite",
+  test: "meteorite",
+  review: "meteorite",
+  reviewer: "meteorite",
+  security: "meteorite",
+  audit: "meteorite",
 };
 
 function resolveCelestial(role: string): CelestialKey | null {
@@ -668,6 +694,13 @@ function resolveCelestial(role: string): CelestialKey | null {
   const collapsed = raw.replace(/[^a-z0-9]/g, "");
   for (const [alias, key] of Object.entries(ROLE_ALIASES)) {
     if (alias.replace(/[^a-z0-9]/g, "") === collapsed) return key;
+  }
+  // Compound handles resolve on their first recognisable token, so
+  // `backend-api`, `ui/ux` and `qa-security` land on a body instead of a star.
+  for (const token of raw.split(/[^a-z0-9]+/)) {
+    if (!token) continue;
+    const hit = ROLE_ALIASES[token];
+    if (hit) return hit;
   }
   return null;
 }
@@ -693,4 +726,135 @@ export function getCelestialGlyph(
   const frame = Math.floor(t / 6) % 2;
   const symbol = working && frame === 1 ? entry.busy : entry.idle;
   return { symbol, body: entry.body, label: entry.label };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Sidebar emblem                                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Every glyph in the sidebar emblem measures one cell (`·`, `●`, `≈`, `*` and
+ * ASCII), so each row is exactly `width` cells and the sidebar's vertical
+ * hairline never drifts by a column. Wide marks such as `★` are deliberately
+ * absent: on Windows Terminal they would shift the rule one cell left.
+ */
+type SidebarLayer = "none" | "body" | "ring" | "ringBright" | "title" | "subtitle" | "hint" | "starDim" | "starBright";
+
+interface SidebarRun {
+  text: string;
+  layer: SidebarLayer;
+}
+
+const SIDEBAR_BODY: SidebarRun[][] = [
+  [
+    { text: "  ", layer: "none" },
+    { text: ".---.", layer: "ring" },
+    { text: "   ", layer: "none" },
+    { text: "SATURN-9", layer: "title" },
+    { text: " ", layer: "none" },
+    { text: "+", layer: "starBright" },
+  ],
+  [
+    { text: "(", layer: "ring" },
+    { text: "  ", layer: "none" },
+    { text: "●", layer: "body" },
+    { text: "  ", layer: "none" },
+    { text: ")", layer: "ring" },
+    { text: "--==≈", layer: "ringBright" },
+    { text: " ", layer: "none" },
+    { text: "ORBITAL CLI", layer: "subtitle" },
+  ],
+  [
+    { text: "  ", layer: "none" },
+    { text: "'---'", layer: "ring" },
+    { text: "   ", layer: "none" },
+    { text: "≈", layer: "ringBright" },
+    { text: "  ", layer: "none" },
+    { text: "*", layer: "starBright" },
+    { text: " · v2.5", layer: "hint" },
+  ],
+];
+
+/** Star specks under the emblem; four frames so the field twinkles slowly. */
+const SIDEBAR_SPECKLES = [
+  "  ·      .     +      ·",
+  " ·    .      +      ·  ",
+  "   .       ·       +   ",
+  "  ·     +      .    ·  ",
+];
+
+function sidebarLayerColor(layer: SidebarLayer, palette: ThemePalette): string {
+  switch (layer) {
+    case "body":
+      return palette.saturnBody;
+    case "ring":
+      return palette.saturnRing;
+    case "ringBright":
+      return palette.accentBright;
+    case "title":
+      return palette.fg;
+    case "subtitle":
+      return palette.fgMuted;
+    case "hint":
+      return palette.fgDim;
+    case "starDim":
+      return palette.starDim;
+    case "starBright":
+      return palette.starBright;
+    default:
+      return "";
+  }
+}
+
+function speckleRuns(pattern: string): SidebarRun[] {
+  const runs: SidebarRun[] = [];
+  for (const glyph of pattern) {
+    const layer: SidebarLayer =
+      glyph === "+" || glyph === "*" ? "starBright" : glyph === "." || glyph === "·" ? "starDim" : "none";
+    runs.push({ text: glyph, layer });
+  }
+  return runs;
+}
+
+/** Paints one emblem row to exactly `width` cells, grouping equal-layer runs. */
+function paintSidebarRow(runs: SidebarRun[], width: number, palette: ThemePalette, noColor: boolean): string {
+  const cells: { glyph: string; layer: SidebarLayer }[] = [];
+  for (const run of runs) {
+    for (const glyph of run.text) cells.push({ glyph, layer: glyph === " " ? "none" : run.layer });
+  }
+  while (cells.length < width) cells.push({ glyph: " ", layer: "none" });
+  const row = cells.slice(0, width);
+
+  if (noColor) return row.map((cell) => cell.glyph).join("");
+
+  let out = "";
+  let current: SidebarLayer | null = null;
+  for (const cell of row) {
+    if (cell.layer !== current) {
+      current = cell.layer;
+      const bold = current === "title" ? "\u001b[1m" : "";
+      const code = fgEscape(sidebarLayerColor(current, palette), palette);
+      out += bold.length > 0 || code.length > 0 ? `${bold}${code}` : RESET;
+    }
+    out += cell.glyph;
+  }
+  return `${out}${RESET}`;
+}
+
+/**
+ * Four-row sidebar emblem for the Proto-06 layout: a tilted mini Saturn with
+ * `SATURN-9 +` / `ORBITAL CLI` / `v2.5` and a twinkling star field beneath.
+ * Returns exactly four rows of exactly `width` visible cells each.
+ */
+export function renderSidebarSaturn(
+  width: number,
+  palette: ThemePalette,
+  tick: number,
+  noColor = false,
+): string[] {
+  const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 32;
+  const t = Number.isFinite(tick) ? Math.max(0, Math.floor(tick)) : 0;
+  const speckle = SIDEBAR_SPECKLES[Math.floor(t / 6) % SIDEBAR_SPECKLES.length] ?? SIDEBAR_SPECKLES[0] ?? "";
+  const rows: SidebarRun[][] = [...SIDEBAR_BODY, speckleRuns(speckle)];
+  return rows.map((runs) => paintSidebarRow(runs, w, palette, noColor));
 }

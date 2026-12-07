@@ -196,7 +196,10 @@ function isZeroWidth(code: number): boolean {
   return false;
 }
 
+const NARROW_MISC_SYMBOLS = new Set([0x2605, 0x2606, 0x2713, 0x2714, 0x2717, 0x2718]);
+
 function isWide(code: number): boolean {
+  if (NARROW_MISC_SYMBOLS.has(code)) return false;
   if (code >= 0x1100 && code <= 0x115f) return true;
   if (code >= 0x2600 && code <= 0x27bf) return true;
   if (code >= 0x2e80 && code <= 0x303e) return true;

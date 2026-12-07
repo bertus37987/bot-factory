@@ -34,7 +34,54 @@ export interface ThemePalette {
   saturnRing: string;
 }
 
-export type TuiView = "chat" | "bots" | "tasks" | "decisions" | "status";
+export type TuiView = "chat" | "bots" | "tasks" | "decisions" | "status" | "review";
+
+export type FocusRegion = "composer" | "sidebar";
+
+export interface ProjectSummary {
+  id: string;
+  slug: string;
+  name: string;
+  status: string;
+  branch?: string;
+}
+
+export interface WorkspaceDiffFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface HandoffNote {
+  from: string;
+  to: string;
+  ts: number;
+  lines: Array<{ author: string; text: string }>;
+  collapsed: boolean;
+}
+
+export type ActiveChannel =
+  | { kind: "main" }
+  | { kind: "team" }
+  | { kind: "bot"; botId: string; botName: string }
+  | { kind: "diff"; path: string }
+  | { kind: "decisions" }
+  | { kind: "tasks" }
+  | { kind: "status" };
+
+export interface SidebarItem {
+  slot?: number;
+  section: "channel" | "review";
+  target: ActiveChannel;
+  label: string;
+  badge?: string;
+  status?: string;
+  botRole?: string;
+  additions?: number;
+  deletions?: number;
+}
 
 export type ExitCode = 0 | 1 | 2 | 3;
 
@@ -84,6 +131,7 @@ export interface StreamEntry {
   text: string;
   tools?: ToolCallItem[];
   diffs?: InlineDiffFile[];
+  handoff?: HandoffNote;
   choiceCard?: StreamChoiceCard;
 }
 
@@ -127,7 +175,17 @@ export interface TuiState {
   daemonUrl: string;
   projectId: string | null;
   projectName: string;
+  projects: ProjectSummary[];
+  activeChannel: ActiveChannel;
+  focus: FocusRegion;
+  sidebarVisible: boolean;
+  sidebarIndex: number;
   stream: StreamEntry[];
+  teamStream: StreamEntry[];
+  botStreams: Record<string, StreamEntry[]>;
+  workspaceDiffs: WorkspaceDiffFile[];
+  unreadTeam: number;
+  unreadByBot: Record<string, number>;
   bots: BotSummary[];
   tasks: TaskSummary[];
   decisions: DecisionSummary[];
@@ -164,6 +222,7 @@ export interface KeyEvent {
     | "pagedown"
     | "wheel-up"
     | "wheel-down"
+    | "ctrl-b"
     | "ctrl-c"
     | "ctrl-d"
     | "ctrl-l"
@@ -176,6 +235,16 @@ export interface KeyEvent {
     | "ctrl-3"
     | "ctrl-4"
     | "ctrl-5"
+    | "alt-1"
+    | "alt-2"
+    | "alt-3"
+    | "alt-4"
+    | "alt-5"
+    | "alt-6"
+    | "alt-7"
+    | "alt-8"
+    | "alt-9"
+    | "alt-t"
     | "paste"
     | "unknown";
   char?: string;

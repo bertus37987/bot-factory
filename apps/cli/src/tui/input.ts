@@ -34,12 +34,17 @@ const WHEEL_DOWN_CODE = 65;
 /**
  * CSI patterns are built from a constant instead of written as regex literals
  * because a literal control character in a pattern is a lint error here.
+ *
+ * Every pattern is anchored at `^`: they are matched against the remainder of the
+ * chunk starting at the current sequence, so an unanchored pattern would match a
+ * *later* sequence in the same chunk and decode it out of order. A lone up-arrow CSI
+ * followed by an SGR mouse report must stay `[up, wheel-up]`, never `[wheel-up, ...]`.
  */
 const CSI = "\x1b\\[";
-const RE_SGR_MOUSE = new RegExp(`${CSI}<(\\d+);(\\d+);(\\d+)([Mm])`);
-const RE_CSI_U = new RegExp(`${CSI}(\\d+)(?:;(\\d+)(?::(\\d+))?)?u`);
-const RE_MODIFIED_ARROW = new RegExp(`${CSI}1;(\\d+)([ABCD])`);
-const RE_GENERIC_CSI = new RegExp(`${CSI}[0-9;:?<=>]*[ -/]*[@-~]`);
+const RE_SGR_MOUSE = new RegExp(`^${CSI}<(\\d+);(\\d+);(\\d+)([Mm])`);
+const RE_CSI_U = new RegExp(`^${CSI}(\\d+)(?:;(\\d+)(?::(\\d+))?)?u`);
+const RE_MODIFIED_ARROW = new RegExp(`^${CSI}1;(\\d+)([ABCD])`);
+const RE_GENERIC_CSI = new RegExp(`^${CSI}[0-9;:?<=>]*[ -/]*[@-~]`);
 
 export function parseTerminalInput(chunk: Buffer | string): KeyEvent[] {
   const text = decodeChunk(chunk);
@@ -74,6 +79,8 @@ function matchSequence(text: string, index: number): Match | null {
   if (code === 0x1b) return matchEscape(text, index);
 
   switch (code) {
+    case 0x02:
+      return key("ctrl-b", text, index, 1);
     case 0x03:
       return key("ctrl-c", text, index, 1);
     case 0x04:
@@ -122,10 +129,15 @@ function matchEscape(text: string, index: number): Match {
 
   if (next === ESC) return key("escape", text, index, 1);
 
-  // Alt+1..5: the fallback path for terminals without CSI-u or control digits.
-  if (next >= "1" && next <= "5") {
-    const name = `ctrl-${next}` as KeyEvent["name"];
+  // Alt+1..9: jump straight to numbered sidebar channel / bot / review file.
+  if (next >= "1" && next <= "9") {
+    const name = `alt-${next}` as KeyEvent["name"];
     return { event: { raw: text.slice(index, index + 2), name, alt: true }, length: 2 };
+  }
+
+  // Alt+T: cycle theme (matches Proto-06 footer shortcut alongside Ctrl+T).
+  if (next === "t" || next === "T") {
+    return { event: { raw: text.slice(index, index + 2), name: "alt-t", alt: true }, length: 2 };
   }
 
   if (next === "\r") return key("enter", text, index, 2);
@@ -197,6 +209,12 @@ function matchCsi(text: string, index: number): Match {
     const length = csiU[0].length;
     if (modifier === 5 && codepoint >= 49 && codepoint <= 53) {
       return key(`ctrl-${codepoint - 48}` as KeyEvent["name"], text, index, length);
+    }
+    if (modifier === 3 && codepoint >= 49 && codepoint <= 57) {
+      return { event: { raw: csiU[0], name: `alt-${codepoint - 48}` as KeyEvent["name"], alt: true }, length };
+    }
+    if (modifier === 3 && (codepoint === 116 || codepoint === 84)) {
+      return { event: { raw: csiU[0], name: "alt-t", alt: true }, length };
     }
     return key("unknown", text, index, length);
   }

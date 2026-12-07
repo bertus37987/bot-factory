@@ -14,6 +14,10 @@
  * Invariants:
  * - No token ever reaches stdout, stderr or an exception message. Only paths and URLs
  *   are echoed.
+ * - No URL userinfo either: `redactDaemonUrl` strips `user:password@` before a URL is
+ *   returned or echoed, so a credential pasted into `--daemon` cannot leak.
+ * - A spawned daemon that never answers health is killed, so a failed cold start
+ *   cannot leave an orphan process behind.
  * - Nothing here throws. A failed spawn or probe degrades to `startedLocalDaemon: false`
  *   and leaves the caller to decide; only a real request can fail, and the CLI maps that.
  * - Auto-spawn only ever targets the default loopback origin. Pointing the CLI at a
@@ -83,9 +87,52 @@ function firstNonEmpty(...values: Array<string | undefined | null>): string | un
   return undefined;
 }
 
-/** Strips a single trailing slash so URL joins stay predictable. */
+/**
+ * Removes `user:password@` from an authority without a full URL parse, so a value
+ * that does not parse still cannot carry a secret out of this module.
+ */
+function stripUserinfoTextual(raw: string): string {
+  const schemeEnd = raw.indexOf("://");
+  const authorityStart = schemeEnd === -1 ? 0 : schemeEnd + 3;
+  const pathStart = raw.indexOf("/", authorityStart);
+  const authority = pathStart === -1 ? raw.slice(authorityStart) : raw.slice(authorityStart, pathStart);
+  const at = authority.lastIndexOf("@");
+  if (at === -1) return raw;
+  const tail = pathStart === -1 ? "" : raw.slice(pathStart);
+  return `${raw.slice(0, authorityStart)}${authority.slice(at + 1)}${tail}`;
+}
+
+/**
+ * Returns a daemon URL that is safe to print.
+ *
+ * A URL may carry `https://user:password@host:port` userinfo; that value must never
+ * reach stdout, stderr, a JSON payload or an exception message. The userinfo is
+ * dropped entirely — authentication goes through the bearer token, never the URL.
+ *
+ * Both passes run on purpose: `new URL` handles percent-encoded userinfo, while the
+ * textual pass also covers values that parse as something other than a URL (a bare
+ * `user:pass@host:port` reads as the `user:` scheme) or do not parse at all.
+ */
+export function redactDaemonUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  let withoutUserinfo = trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      parsed.username = "";
+      parsed.password = "";
+      withoutUserinfo = parsed.toString();
+    }
+  } catch {
+    // Not parseable: the textual pass below still removes any userinfo.
+  }
+  return stripUserinfoTextual(withoutUserinfo).replace(/\/+$/, "");
+}
+
+/** Strips userinfo, then a single trailing slash so URL joins stay predictable. */
 function normalizeUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+  return redactDaemonUrl(raw);
 }
 
 function readTokenFile(path: string): TokenFile | null {
@@ -252,6 +299,11 @@ export async function resolveDaemonConnection(options: DaemonConnectionOptions =
             const reread = discoverToken(repoRoot);
             if (reread) token = reread.token;
           }
+        } else {
+          // A detached child that never answered health is an orphan: kill it before
+          // returning, otherwise a failed cold start leaks a daemon on the port.
+          stopChild(child);
+          child = null;
         }
       }
     }

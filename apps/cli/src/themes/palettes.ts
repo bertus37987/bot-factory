@@ -26,7 +26,8 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     bgActive: "#132043",
     fg: "#FFFFFF",
     fgMuted: "#E2EEFF",
-    fgDim: "#93C5FD",
+    // Neutral slate, not a tinted blue: dim chrome recedes instead of glowing.
+    fgDim: "#8A97AD",
     accent: "#2563EB",
     accentBright: "#60A5FA",
     accentFg: "#FFFFFF",
@@ -38,10 +39,12 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     diffAdd: "#34D399",
     diffDel: "#F87171",
     diffHunk: "#60A5FA",
-    starDim: "#26406E",
+    // Readable-but-quiet galaxy: above the 3:1 floor against `bg`.
+    starDim: "#3E5F9E",
     starBright: "#FFFFFF",
     saturnBody: "#F8FAFC",
-    saturnRing: "#93C5FD",
+    // Back ring is darker steel-blue so the neon `accentBright` near ring reads separately.
+    saturnRing: "#4B6FA8",
   },
   catppuccin: {
     id: "catppuccin",
@@ -133,8 +136,10 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     bgSubtle: "default",
     bgActive: "blue",
     fg: "default",
-    fgMuted: "white",
-    fgDim: "gray",
+    // Injected names that survive a light profile too: literal `white` would
+    // vanish on a white background, so secondary text inherits and dims instead.
+    fgMuted: "default",
+    fgDim: "brightBlack",
     accent: "blue",
     accentBright: "brightBlue",
     accentFg: "brightWhite",
@@ -148,7 +153,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     diffHunk: "cyan",
     starDim: "gray",
     starBright: "white",
-    saturnBody: "white",
+    saturnBody: "default",
     saturnRing: "brightBlue",
   },
 };

@@ -16,6 +16,17 @@
  * Coverage: every read route on `BotFactoryClient` gets a first-class command, and
  * `cmd <type> [payload]` reaches all RPC commands through the same validated path, so no
  * daemon capability is unreachable from an agent shell.
+ *
+ * Two safety rules hold everywhere:
+ *
+ * - No daemon URL is printed with its `user:pass@` userinfo; every message goes through
+ *   `safeUrl`, so a URL that embeds credentials can never land in a log or a captured stream.
+ * - A secret never has to travel through argv: `secrets set` reads from `--value-file` or
+ *   `--stdin`, and a flag-shaped value after the key is reported as `[redacted]`.
+ *
+ * `watch <topic>` turns the socket into a bounded poll: it streams any of the seven topics as
+ * NDJSON (one array under `--json`), honours `--after-seq` replay and `gap` frames, and exits 0
+ * when `--limit` or `--timeout` is reached.
  */
 
 import { readFileSync } from "node:fs";
@@ -24,10 +35,12 @@ import {
   RpcCommandSchema,
   newId,
   type BoundaryTraceRecord,
+  type DesktopActionKind,
   type RpcCommandInput,
   type SubscriptionTopic,
 } from "@bot-factory/shared";
 import { type DaemonConnection, resolveDaemonConnection } from "../daemon/connection";
+import { stripAnsi } from "../themes/ansi";
 import type { CliGlobalOptions, ExitCode, ThemeId } from "../types";
 
 /** Mirrors `apps/cli/package.json`; kept literal so `--version` never reads the filesystem. */
@@ -50,13 +63,40 @@ const ANSI_DIM = "\u001b[2m";
 
 /** Default stream deadline; a meta turn can run long, but an agent needs an upper bound. */
 const DEFAULT_STREAM_TIMEOUT_MS = 120_000;
-const MAX_STREAM_TIMEOUT_MS = 3_600_000;
+/** Default deadline for one daemon call (`--timeout <ms>` applies to every request). */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const MAX_REQUEST_TIMEOUT_MS = 3_600_000;
 /** Events retained in `--json --stream`; NDJSON stream length is unbounded. */
 const MAX_COLLECTED_EVENTS = 500;
+/** `watch --limit` ceiling; also the `--json` collection cap when `--limit` is absent. */
+const MAX_WATCH_FRAMES = 10_000;
 /** Budget for a WS topic snapshot (board reads travel over the socket; there is no HTTP route). */
 const TOPIC_SNAPSHOT_TIMEOUT_MS = 8_000;
 /** Budget for the socket to reach `open` before a command is sent. */
 const WS_OPEN_TIMEOUT_MS = 4_000;
+
+/** Mirrors `SubscriptionTopic` in `@bot-factory/shared`, including its templated members. */
+const SUBSCRIPTION_TOPIC_PATTERN =
+  /^(?:global:(?:status|selfmod)|chat:meta|project:[^:]+:(?:board|previews|debates)|bot:[^:]+:timeline)$/;
+
+/** The seven topic shapes `watch` accepts, for usage and error text. */
+const WATCH_TOPICS: readonly string[] = [
+  "global:status",
+  "global:selfmod",
+  "chat:meta",
+  "project:<id>:board",
+  "project:<id>:previews",
+  "project:<id>:debates",
+  "bot:<id>:timeline",
+];
+
+/** The CLI's exit-code contract, published by `--help --json` so agents need not read prose. */
+const EXIT_CODES: Record<"0" | "1" | "2" | "3", string> = {
+  "0": "ok",
+  "1": "error",
+  "2": "usage",
+  "3": "auth_or_connection",
+};
 
 const BOUNDARY_KINDS: readonly BoundaryTraceRecord["boundary"][] = [
   "acp",
@@ -69,6 +109,9 @@ const BOUNDARY_KINDS: readonly BoundaryTraceRecord["boundary"][] = [
   "codemode",
   "team",
 ];
+
+/** `DesktopActionKind` from the client SDK, listed so `--action` can validate locally. */
+const DESKTOP_ACTIONS: readonly DesktopActionKind[] = ["snapshot", "list_windows", "click", "type", "press"];
 
 // --- Errors ---------------------------------------------------------------------------
 
@@ -131,6 +174,38 @@ interface Output {
   style(text: string, kind: "header" | "dim" | "accent"): string;
 }
 
+/** Strips terminal escapes (OSC, CSI, C0/C1) from untrusted text while keeping printable lines and tabs. */
+function sanitizeTerminalText(text: string): string {
+  const plain = stripAnsi(text ?? "");
+  let out = "";
+  for (const ch of plain) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === "\n" || ch === "\t") {
+      out += ch;
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += ch;
+  }
+  return out;
+}
+
+/** Keeps only safe SGR color codes (`\x1b[...m`) when TTY styling is enabled, stripping OSC/CSI attacks. */
+function sanitizeStyledLine(text: string, allowSgr: boolean): string {
+  if (!allowSgr) return sanitizeTerminalText(text);
+  const SGR_RE = new RegExp(`${"\u001b"}\\[[0-9;]*m`, "g");
+  const parts: string[] = [];
+  let last = 0;
+  for (const match of text.matchAll(SGR_RE)) {
+    const idx = match.index ?? 0;
+    if (idx > last) parts.push(sanitizeTerminalText(text.slice(last, idx)));
+    parts.push(match[0]);
+    last = idx + match[0].length;
+  }
+  if (last < text.length) parts.push(sanitizeTerminalText(text.slice(last)));
+  return parts.join("");
+}
+
 function createOutput(options: CliGlobalOptions, io: CliIo): Output {
   const json = options.json;
   const ndjson = options.ndjson;
@@ -148,7 +223,7 @@ function createOutput(options: CliGlobalOptions, io: CliIo): Output {
     quiet: options.quiet,
     color,
     line(text = "") {
-      io.stdout.write(`${text}\n`);
+      io.stdout.write(`${machine ? text : sanitizeStyledLine(text, color)}\n`);
     },
     document(payload) {
       const indent = json && !ndjson ? 2 : 0;
@@ -156,16 +231,17 @@ function createOutput(options: CliGlobalOptions, io: CliIo): Output {
     },
     note(text) {
       if (options.quiet) return;
-      io.stderr.write(`${text}\n`);
+      io.stderr.write(`${sanitizeTerminalText(text)}\n`);
     },
     error(text) {
-      io.stderr.write(`${text}\n`);
+      io.stderr.write(`${sanitizeTerminalText(text)}\n`);
     },
     style(text, kind) {
-      if (!color) return text;
-      if (kind === "header") return `${ANSI_BOLD}${accent}${text}${ANSI_RESET}`;
-      if (kind === "dim") return `${ANSI_DIM}${text}${ANSI_RESET}`;
-      return `${accent}${text}${ANSI_RESET}`;
+      const safe = sanitizeTerminalText(text);
+      if (!color) return safe;
+      if (kind === "header") return `${ANSI_BOLD}${accent}${safe}${ANSI_RESET}`;
+      if (kind === "dim") return `${ANSI_DIM}${safe}${ANSI_RESET}`;
+      return `${accent}${safe}${ANSI_RESET}`;
     },
   };
 }
@@ -201,6 +277,25 @@ function printHuman(human: HumanRender, out: Output): void {
 }
 
 // --- Defensive data access ------------------------------------------------------------
+
+/**
+ * A daemon URL with any `user:pass@` userinfo removed.
+ *
+ * A URL may legitimately carry credentials (`http://user:pass@host:4310`), and every message
+ * this router prints can end up in a log, a transcript or a CI capture, so the userinfo is
+ * stripped before the URL is formatted anywhere. The fallback path covers a string `new URL`
+ * rejects: it still removes a `//user:pass@` prefix rather than giving up and echoing it.
+ */
+function safeUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return raw.replace(/\/\/[^/@]*@/, "//");
+  }
+}
 
 /**
  * Daemon payloads are typed at the client boundary, but an agent CLI must not crash on a
@@ -249,10 +344,23 @@ export interface ParsedGlobalArgs {
   help: boolean;
   version: boolean;
   errors: string[];
+  /** Effective per-request deadline, after `--timeout` and its default. */
+  timeoutMs: number;
+  /** True only when `--timeout` appeared, so a command can keep its own default. */
+  timeoutGiven: boolean;
 }
 
-const GLOBAL_VALUE_FLAGS = new Set(["daemon", "token", "theme"]);
+const GLOBAL_VALUE_FLAGS = new Set(["daemon", "daemon-url", "token", "theme", "timeout"]);
 const GLOBAL_BOOL_FLAGS = new Set(["json", "ndjson", "quiet", "no-color", "no-auto-start"]);
+
+function isHttpOrigin(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Extracts global flags from anywhere in argv.
@@ -272,6 +380,8 @@ export function parseGlobalArgs(argv: string[]): ParsedGlobalArgs {
   const errors: string[] = [];
   let help = false;
   let version = false;
+  let timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
+  let timeoutGiven = false;
 
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
@@ -316,16 +426,35 @@ export function parseGlobalArgs(argv: string[]): ParsedGlobalArgs {
         errors.push(`missing_value:--${name}`);
         continue;
       }
-      if (name === "daemon") options.daemonUrl = trimmed;
-      else if (name === "token") options.token = trimmed;
-      else {
-        if (!THEME_IDS.includes(trimmed as ThemeId)) {
-          // The value is not echoed: a token-shaped argument must never land in a log.
-          errors.push(`invalid_theme:${THEME_IDS.join("|")}`);
+      if (name === "daemon" || name === "daemon-url") {
+        if (!isHttpOrigin(trimmed)) {
+          // The value may embed credentials in userinfo, so the message names the flag only.
+          errors.push(`invalid_daemon_url:--${name}`);
           continue;
         }
-        options.theme = trimmed as ThemeId;
+        options.daemonUrl = trimmed;
+        continue;
       }
+      if (name === "token") {
+        options.token = trimmed;
+        continue;
+      }
+      if (name === "timeout") {
+        const ms = Number(trimmed);
+        if (!Number.isInteger(ms) || ms <= 0 || ms > MAX_REQUEST_TIMEOUT_MS) {
+          errors.push(`invalid_value:--timeout:expected integer 1..${MAX_REQUEST_TIMEOUT_MS}`);
+          continue;
+        }
+        timeoutMs = ms;
+        timeoutGiven = true;
+        continue;
+      }
+      if (!THEME_IDS.includes(trimmed as ThemeId)) {
+        // The value is not echoed: a token-shaped argument must never land in a log.
+        errors.push(`invalid_theme:${THEME_IDS.join("|")}`);
+        continue;
+      }
+      options.theme = trimmed as ThemeId;
       continue;
     }
 
@@ -346,17 +475,7 @@ export function parseGlobalArgs(argv: string[]): ParsedGlobalArgs {
     rest.push(token);
   }
 
-  if (options.daemonUrl) {
-    try {
-      const parsed = new URL(options.daemonUrl);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("scheme");
-    } catch {
-      // The value may embed credentials in userinfo, so the message names the flag only.
-      errors.push("invalid_daemon_url:--daemon");
-    }
-  }
-
-  return { options, rest, help, version, errors };
+  return { options, rest, help, version, errors, timeoutMs, timeoutGiven };
 }
 
 // --- Command specification ------------------------------------------------------------
@@ -378,8 +497,14 @@ interface CommandContext {
   positional: string[];
   io: Output;
   options: CliGlobalOptions;
+  /** Effective daemon deadline from `--timeout` (default 30000ms). */
+  timeoutMs: number;
+  /** True only when `--timeout` was given, so a command can keep its own default. */
+  timeoutGiven: boolean;
   connect(): Promise<DaemonConnection>;
   command(type: string, payload: Record<string, unknown>): Promise<unknown>;
+  /** A fresh deadline for one client call; `AbortSignal.timeout` never leaks a timer. */
+  signal(): AbortSignal;
   /** Optional value flag. */
   value(name: string): string | undefined;
   /** Required value flag; throws a usage error when absent. */
@@ -393,6 +518,8 @@ interface CommandContext {
 interface CommandOutcome {
   data: unknown;
   human: HumanRender;
+  /** Print `data` verbatim instead of the `{ok:true,...}` envelope (`watch --json` arrays). */
+  raw?: boolean;
 }
 
 interface CommandSpec {
@@ -401,6 +528,12 @@ interface CommandSpec {
   summary: string;
   flags?: readonly FlagSpec[];
   run(ctx: CommandContext): Promise<CommandOutcome>;
+  /**
+   * Set for a command whose trailing tokens may be sensitive (`secrets set`). An unrecognised
+   * `--flag` is then reported as `unknown_flag:[redacted]` instead of echoing a value-shaped
+   * argument into stderr, a log, or an agent transcript.
+   */
+  redactUnknownFlags?: boolean;
 }
 
 const PROJECT_FLAG: FlagSpec = {
@@ -413,6 +546,7 @@ const PROJECT_FLAG: FlagSpec = {
 function parseCommandArgs(
   tokens: string[],
   specs: readonly FlagSpec[],
+  redactUnknownFlags = false,
 ): { values: Record<string, string>; flags: Record<string, boolean>; positional: string[]; errors: string[] } {
   const byName = new Map(specs.map((spec) => [spec.name, spec]));
   const values: Record<string, string> = {};
@@ -439,7 +573,7 @@ function parseCommandArgs(
     const inlineValue = equalsAt === -1 ? undefined : body.slice(equalsAt + 1);
     const spec = byName.get(name);
     if (!spec) {
-      errors.push(`unknown_flag:--${name}`);
+      errors.push(redactUnknownFlags ? "unknown_flag:[redacted]" : `unknown_flag:--${name}`);
       continue;
     }
 
@@ -491,28 +625,56 @@ async function sleep(ms: number): Promise<void> {
 /**
  * Reads the snapshot the daemon pushes on subscribe. Task/board projections only exist on
  * the socket, so this is the supported path for an agent to read a board over the CLI.
+ *
+ * The status callback is the fast-fail path: when the ticket is refused or the socket dies,
+ * the client reports `reconnecting`/`closed` with the reason, and waiting out the full
+ * snapshot budget would only turn a clear connection error into a timeout.
  */
 async function readTopicSnapshot(conn: DaemonConnection, topic: SubscriptionTopic): Promise<unknown> {
-  const box: { resolve: ((value: unknown) => void) | null } = { resolve: null };
-  const settled = new Promise<unknown>((resolve) => {
-    box.resolve = resolve;
+  let settle: ((outcome: { value?: unknown; error?: Error }) => void) | null = null;
+  // Resolve-only, never rejects: a rejected promise nobody awaited is an unhandled rejection
+  // when the socket itself fails before the snapshot arrives.
+  const settled = new Promise<{ value?: unknown; error?: Error }>((resolve) => {
+    settle = resolve;
   });
+  const finish = (outcome: { value?: unknown; error?: Error }): void => {
+    const resolve = settle;
+    settle = null;
+    resolve?.(outcome);
+  };
 
-  const ws = await conn.client.connectWs({
-    topics: [topic],
-    onMessage: (message) => {
-      if (message.kind === "snapshot") box.resolve?.(message.data);
-    },
-  });
+  const timer = setTimeout(
+    () => finish({ error: new CliConnectionError(`topic_snapshot_timeout:${topic}`) }),
+    TOPIC_SNAPSHOT_TIMEOUT_MS,
+  );
 
-  const timer = setTimeout(() => box.resolve?.(null), TOPIC_SNAPSHOT_TIMEOUT_MS);
+  let ws: Awaited<ReturnType<DaemonConnection["client"]["connectWs"]>> | null = null;
   try {
-    const data = await settled;
-    if (data === null || data === undefined) throw new CliConnectionError(`topic_snapshot_timeout:${topic}`);
-    return data;
+    ws = await conn.client.connectWs({
+      topics: [topic],
+      onMessage: (message) => {
+        if (message.kind === "snapshot") finish({ value: message.data });
+      },
+      onStatus: (status) => {
+        if (status.state === "closed" || (status.state === "reconnecting" && status.error)) {
+          finish({
+            error: new CliConnectionError(
+              `topic_snapshot_unavailable:${topic}:${status.error ?? status.state}`,
+            ),
+          });
+        }
+      },
+    });
+    const outcome = await settled;
+    if (outcome.error) throw outcome.error;
+    if (outcome.value === null || outcome.value === undefined) {
+      throw new CliConnectionError(`topic_snapshot_empty:${topic}`);
+    }
+    return outcome.value;
   } finally {
     clearTimeout(timer);
-    ws.close();
+    settle = null;
+    ws?.close();
   }
 }
 
@@ -524,7 +686,7 @@ async function waitForSocketOpen(conn: DaemonConnection, ws: { status(): { state
     if (state === "closed") break;
     await sleep(25);
   }
-  throw new CliConnectionError(`ws_not_open:${conn.url}`);
+  throw new CliConnectionError(`ws_not_open:${safeUrl(conn.url)}`);
 }
 
 // --- Shared command helpers -----------------------------------------------------------
@@ -535,7 +697,7 @@ function requireProject(ctx: CommandContext): string {
 
 async function fetchSnapshot(ctx: CommandContext): Promise<Record<string, unknown>> {
   const conn = await ctx.connect();
-  return asRecord(await conn.client.getSnapshot());
+  return asRecord(await conn.client.getSnapshot(ctx.signal()));
 }
 
 async function fetchBoard(ctx: CommandContext): Promise<Record<string, unknown>> {
@@ -579,6 +741,33 @@ function parsePositiveInt(raw: string | undefined, flag: string, fallback: numbe
   return parsed;
 }
 
+/** A positive integer that stays absent when the flag is omitted, so the daemon default wins. */
+function parseOptionalInt(raw: string | undefined, flag: string, max: number): number | undefined {
+  if (raw === undefined) return undefined;
+  return parsePositiveInt(raw, flag, 1, max);
+}
+
+/** `--after-seq` accepts 0, which the daemon reads as "snapshot, no replay". */
+function parseNonNegativeInt(raw: string | undefined, flag: string, max: number): number | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > max) {
+    throw new CliUsageError(`invalid_value:--${flag}:expected integer 0..${max}`);
+  }
+  return parsed;
+}
+
+/** One line summarising a browser session's latest frame; the base64 image stays in `--json`. */
+function browserFrameLines(session: Record<string, unknown>): string[] {
+  const latest = asRecord(session.latestFrame);
+  return [
+    `session   ${str(session.id)} ${str(session.status)}`,
+    `frame     ${bool(latest.captured) ? str(latest.frameKind) : "not captured"}${str(latest.reason) ? ` (${str(latest.reason)})` : ""}`,
+    `http      ${str(latest.statusCode) || "-"} ${str(latest.contentType)} · ${num(latest.byteLength)} bytes`,
+    `url       ${str(session.url)}`,
+  ];
+}
+
 function validateSlot(raw: string): void {
   const slot = Number(raw);
   if (!Number.isInteger(slot) || slot < 1 || slot > 4) {
@@ -613,6 +802,187 @@ function parseJsonObject(text: string): Record<string, unknown> {
     throw new CliUsageError("invalid_json_payload:expected object");
   }
   return parsed as Record<string, unknown>;
+}
+
+/**
+ * Reads the secret for `secrets set` from exactly one source.
+ *
+ * argv is the one place a secret should not be: it lands in shell history, `ps` output and
+ * every transcript that quotes the command. `--value-file` and `--stdin` exist so an agent can
+ * hand over a credential without it ever being spelled in a command line.
+ */
+function readSecretInput(ctx: CommandContext): string {
+  const file = ctx.value("value-file");
+  const useStdin = ctx.flags.stdin === true;
+  const positional = ctx.positional[1];
+  const chosen = [
+    positional === undefined ? null : "value",
+    file ? "value-file" : null,
+    useStdin ? "stdin" : null,
+  ].filter((source): source is string => source !== null);
+  if (chosen.length === 0) {
+    throw new CliUsageError("missing_secret_value:use <value>, --value-file <path> or --stdin");
+  }
+  if (chosen.length > 1) throw new CliUsageError(`conflicting_secret_sources:${chosen.join("|")}`);
+
+  let raw: string;
+  if (file) {
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch {
+      throw new CliUsageError(`unreadable_value_file:${file}`);
+    }
+  } else if (useStdin) {
+    try {
+      raw = readFileSync(0, "utf8");
+    } catch {
+      throw new CliUsageError("unreadable_stdin:--stdin needs piped input");
+    }
+  } else {
+    raw = positional ?? "";
+  }
+
+  // A shell redirect usually adds one trailing newline; a secret is written verbatim otherwise.
+  const value = raw.replace(/[\r\n]+$/, "");
+  if (!value) throw new CliUsageError("empty_secret_value");
+  return value;
+}
+
+/**
+ * `DELETE /api/browser/variants/slots/{slot}`.
+ *
+ * `BotFactoryClient` exposes no slot deleter, so this repeats the client's own transport shape
+ * — its normalised base URL, auth headers, `accept`, and the caller's abort signal — rather
+ * than a bare `fetch` that would bypass the timeout and the error taxonomy.
+ */
+async function deleteVariantSlot(
+  conn: DaemonConnection,
+  slot: string,
+  signal: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (conn.token) {
+    headers.authorization = `Bearer ${conn.token}`;
+    headers["x-bf-token"] = conn.token;
+  }
+  const path = `/api/browser/variants/slots/${encodeURIComponent(slot)}`;
+  const response = await fetch(`${conn.client.baseUrl}${path}`, {
+    method: "DELETE",
+    headers,
+    credentials: "include",
+    signal,
+  });
+  const text = await response.text();
+  let parsed: unknown = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = {};
+    }
+  }
+  if (!response.ok) {
+    throw new BotFactoryApiError(`DELETE ${path} failed (${response.status})`, {
+      status: response.status,
+      code: str(asRecord(parsed).error) || `http_${response.status}`,
+      body: parsed,
+    });
+  }
+  return asRecord(parsed);
+}
+
+/**
+ * Streams one WS topic as NDJSON (or collects the frames into one array for `--json`) until
+ * `limit` frames arrive or the `--timeout` deadline passes, then returns normally.
+ *
+ * `connectWs` keeps its own `lastSeq` cursor per topic and cannot seed an initial `afterSeq`,
+ * so this path opens the socket itself: one ticket, one `subscribe` frame carrying the caller's
+ * cursor, and the server answers with replayed events, a `gap` frame, or a snapshot. Reconnect
+ * logic is deliberately absent — `watch` is a bounded poll, not a daemon-side subscriber.
+ */
+async function watchTopic(
+  ctx: CommandContext,
+  topic: SubscriptionTopic,
+  afterSeq: number | undefined,
+  limit: number | undefined,
+): Promise<{ frames: Record<string, unknown>[]; stoppedBy: "limit" | "timeout" }> {
+  const conn = await ctx.connect();
+  const collect = ctx.io.json;
+  const cap = limit ?? (collect ? MAX_COLLECTED_EVENTS : undefined);
+  const frames: Record<string, unknown>[] = [];
+
+  const ticket = str(asRecord(await conn.client.createWsTicket(ctx.signal())).ticket);
+  if (!ticket) throw new CliConnectionError(`ws_ticket_missing:${safeUrl(conn.url)}`);
+  const socketUrl = `${conn.client.baseUrl.replace(/^http/i, "ws")}/ws?ticket=${encodeURIComponent(ticket)}`;
+
+  let settle: ((reason: "limit" | "timeout" | "closed", detail?: string) => void) | null = null;
+  const settled = new Promise<{ reason: "limit" | "timeout" | "closed"; detail?: string }>((resolve) => {
+    settle = (reason, detail) => resolve({ reason, ...(detail === undefined ? {} : { detail }) });
+  });
+  const stop = (reason: "limit" | "timeout" | "closed", detail?: string): void => {
+    const resolve = settle;
+    settle = null;
+    resolve?.(reason, detail);
+  };
+
+  const socket = new WebSocket(socketUrl);
+  const deadline = setTimeout(() => stop("timeout"), ctx.timeoutMs);
+
+  socket.addEventListener("open", () => {
+    socket.send(JSON.stringify({ kind: "subscribe", topic, ...(afterSeq === undefined ? {} : { afterSeq }) }));
+  });
+
+  socket.addEventListener("message", (event: MessageEvent) => {
+    // A frame that races the deadline belongs to nobody: the run has already been settled.
+    if (!settle) return;
+    const raw = typeof event.data === "string" ? event.data : String(event.data);
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = asRecord(JSON.parse(raw));
+    } catch {
+      return;
+    }
+    const kind = str(parsed.kind);
+    if (kind === "pong") return;
+
+    const frame: Record<string, unknown> = { type: kind || "unknown", topic: str(parsed.topic) || topic };
+    if (parsed.seq !== undefined) frame.seq = parsed.seq;
+    if (kind === "snapshot" || kind === "event") frame.data = parsed.data ?? null;
+    if (kind === "event") frame.eventType = str(parsed.eventType);
+    if (kind === "gap") {
+      frame.fromSeq = parsed.fromSeq ?? null;
+      frame.toSeq = parsed.toSeq ?? null;
+    }
+    if (kind === "ack") {
+      frame.commandId = str(parsed.commandId);
+      frame.ok = bool(parsed.ok);
+      frame.error = str(parsed.error) || null;
+      if (parsed.result !== undefined) frame.result = parsed.result;
+    }
+
+    frames.push(frame);
+    if (!collect) ctx.io.line(JSON.stringify(frame));
+    if (cap !== undefined && frames.length >= cap) stop("limit");
+  });
+
+  socket.addEventListener("close", () => stop("closed", "socket_closed"));
+  socket.addEventListener("error", () => stop("closed", "socket_error"));
+
+  try {
+    const outcome = await settled;
+    if (outcome.reason === "closed") {
+      throw new CliConnectionError(`ws_closed:${topic}:${outcome.detail ?? "socket_closed"}`);
+    }
+    return { frames, stoppedBy: outcome.reason };
+  } finally {
+    clearTimeout(deadline);
+    settle = null;
+    try {
+      socket.close();
+    } catch {
+      // Already closing; nothing to release.
+    }
+  }
 }
 
 /**
@@ -698,12 +1068,13 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "Probe the daemon and print its health projection.",
     async run(ctx) {
       const conn = await ctx.connect();
-      const health = asRecord(await conn.client.health());
+      const daemonUrl = safeUrl(conn.url);
+      const health = asRecord(await conn.client.health(ctx.signal()));
       const status = asRecord(health.status);
       return {
-        data: { ...health, daemonUrl: conn.url },
+        data: { ...health, daemonUrl },
         human: [
-          `daemon    ${conn.url}`,
+          `daemon    ${daemonUrl}`,
           `ok        ${bool(health.ok)}`,
           `auth      ${bool(health.authRequired) ? "required" : "open"}`,
           ...(Object.keys(status).length > 0
@@ -749,7 +1120,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "Route and command catalog (`GET /api/endpoints`).",
     async run(ctx) {
       const conn = await ctx.connect();
-      const catalog = asRecord(await conn.client.getEndpoints());
+      const catalog = asRecord(await conn.client.getEndpoints(ctx.signal()));
       const routes = asArray(catalog.routes);
       const counts = asRecord(catalog.counts);
       return {
@@ -779,7 +1150,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "Raw OpenAPI document (`GET /api/openapi.json`).",
     async run(ctx) {
       const conn = await ctx.connect();
-      const document = asRecord(await conn.client.getOpenApi());
+      const document = asRecord(await conn.client.getOpenApi(ctx.signal()));
       const paths = Object.keys(asRecord(document.paths));
       return {
         data: document,
@@ -798,7 +1169,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "Machine profile: harnesses, providers, recommendations.",
     async run(ctx) {
       const conn = await ctx.connect();
-      const response = asRecord(await conn.client.getProfile(ctx.flags.refresh === true));
+      const response = asRecord(await conn.client.getProfile(ctx.flags.refresh === true, ctx.signal()));
       const profile = asRecord(response.profile);
       const host = asRecord(profile.host);
       const recommendations = asRecord(profile.recommendations);
@@ -848,7 +1219,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "Provider quota snapshots.",
     async run(ctx) {
       const conn = await ctx.connect();
-      const quotas = asArray(asRecord(await conn.client.getQuotas(ctx.value("provider"))).quotas);
+      const quotas = asArray(asRecord(await conn.client.getQuotas(ctx.value("provider"), ctx.signal())).quotas);
       return {
         data: { quotas },
         human: renderTable(
@@ -890,7 +1261,7 @@ const COMMANDS: readonly CommandSpec[] = [
       const conn = await ctx.connect();
       const limit = parsePositiveInt(ctx.value("limit"), "limit", 50, 1_000);
       const boundary = ctx.value("boundary") as BoundaryTraceRecord["boundary"] | undefined;
-      const response = asRecord(await conn.client.getTraces({ projectId: ctx.value("project"), boundary, limit }));
+      const response = asRecord(await conn.client.getTraces({ projectId: ctx.value("project"), boundary, limit }, ctx.signal()));
       const traces = asArray(response.traces);
       return {
         data: { traces },
@@ -980,7 +1351,6 @@ const COMMANDS: readonly CommandSpec[] = [
     flags: [
       PROJECT_FLAG,
       { name: "stream", help: "subscribe to chat:meta and follow the turn to completion" },
-      { name: "timeout", value: true, hint: "ms", help: "stream deadline (default 120000)" },
     ],
     usage: "chat send <message> [--project <id>] [--stream] [--timeout <ms>]",
     summary: "Send a message to the orchestrator; --stream follows the turn.",
@@ -989,12 +1359,9 @@ const COMMANDS: readonly CommandSpec[] = [
       if (!message) throw new CliUsageError("missing_argument:<message>");
       const projectId = ctx.value("project");
       if (ctx.flags.stream === true) {
-        const timeoutMs = parsePositiveInt(
-          ctx.value("timeout"),
-          "timeout",
-          DEFAULT_STREAM_TIMEOUT_MS,
-          MAX_STREAM_TIMEOUT_MS,
-        );
+        // A stream is not a single request: without an explicit `--timeout` it keeps the long
+        // turn budget instead of inheriting the per-request default.
+        const timeoutMs = ctx.timeoutGiven ? ctx.timeoutMs : DEFAULT_STREAM_TIMEOUT_MS;
         return streamChatTurn(ctx, message, projectId, timeoutMs);
       }
       const result = asRecord(
@@ -1288,7 +1655,7 @@ const COMMANDS: readonly CommandSpec[] = [
     async run(ctx) {
       const conn = await ctx.connect();
       const status = (ctx.value("status") ?? "locked") as "locked" | "superseded" | "all";
-      const response = asRecord(await conn.client.listDecisions(requireProject(ctx), status));
+      const response = asRecord(await conn.client.listDecisions(requireProject(ctx), status, ctx.signal()));
       const decisions = asArray(response.decisions);
       return {
         data: { decisions, ledgerPath: response.ledgerPath ?? null, planPath: response.planPath ?? null },
@@ -1382,7 +1749,7 @@ const COMMANDS: readonly CommandSpec[] = [
       const conn = await ctx.connect();
       const status = ctx.value("status") ?? "open";
       const filter = status === "all" ? undefined : (status as "open" | "answered");
-      const response = asRecord(await conn.client.listChoiceCards(requireProject(ctx), filter));
+      const response = asRecord(await conn.client.listChoiceCards(requireProject(ctx), filter, ctx.signal()));
       const cards = asArray(response.cards);
       return {
         data: { cards },
@@ -1434,7 +1801,7 @@ const COMMANDS: readonly CommandSpec[] = [
     async run(ctx) {
       const conn = await ctx.connect();
       const checkpoints = asArray(
-        asRecord(await conn.client.listCheckpoints(requireProject(ctx), ctx.value("agent"))).checkpoints,
+        asRecord(await conn.client.listCheckpoints(requireProject(ctx), ctx.value("agent"), ctx.signal())).checkpoints,
       );
       return {
         data: { checkpoints },
@@ -1478,7 +1845,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "Working-tree diff for a project or bot worktree.",
     async run(ctx) {
       const conn = await ctx.connect();
-      const diff = asRecord(await conn.client.getDiff(requireProject(ctx), ctx.value("agent")));
+      const diff = asRecord(await conn.client.getDiff(requireProject(ctx), ctx.value("agent"), ctx.signal()));
       const files = asArray(diff.files);
       return {
         data: diff,
@@ -1503,7 +1870,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "List repo files.",
     async run(ctx) {
       const conn = await ctx.connect();
-      const files = asArray(asRecord(await conn.client.listFiles(requireProject(ctx), ctx.value("agent"))).files);
+      const files = asArray(asRecord(await conn.client.listFiles(requireProject(ctx), ctx.value("agent"), ctx.signal())).files);
       return {
         data: { files },
         human: renderTable(
@@ -1527,7 +1894,7 @@ const COMMANDS: readonly CommandSpec[] = [
     async run(ctx) {
       const path = ctx.arg(0, "path");
       const conn = await ctx.connect();
-      const file = asRecord(await conn.client.readFile(requireProject(ctx), path, ctx.value("agent")));
+      const file = asRecord(await conn.client.readFile(requireProject(ctx), path, ctx.value("agent"), ctx.signal()));
       const content = str(file.content);
       if (bool(file.truncated)) ctx.io.note(`note: content truncated (${num(file.sizeBytes)} bytes on disk)`);
       return { data: file, human: content.length > 0 ? content.split("\n") : ["(empty)"] };
@@ -1539,7 +1906,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "List secret keys and where each resolves from.",
     async run(ctx) {
       const conn = await ctx.connect();
-      const keys = asArray(asRecord(await conn.client.listSecrets()).keys);
+      const keys = asArray(asRecord(await conn.client.listSecrets(ctx.signal())).keys);
       return {
         data: { keys },
         human: renderTable(
@@ -1557,13 +1924,19 @@ const COMMANDS: readonly CommandSpec[] = [
   },
   {
     path: ["secrets", "set"],
-    usage: "secrets set <key> <value>",
-    summary: "Write a secret to the daemon secrets file.",
+    flags: [
+      { name: "value-file", value: true, hint: "path", help: "read the secret from a file (keeps it out of argv)" },
+      { name: "stdin", help: "read the secret from stdin (keeps it out of argv and shell history)" },
+    ],
+    redactUnknownFlags: true,
+    usage: "secrets set <key> [<value> | --value-file <path> | --stdin]",
+    summary: "Write a secret to the daemon secrets file; prefer --value-file or --stdin.",
     async run(ctx) {
       const key = ctx.arg(0, "key");
-      const value = ctx.arg(1, "value");
+      // Resolved before connecting: a bad source must fail as usage (2), never after a request.
+      const value = readSecretInput(ctx);
       const conn = await ctx.connect();
-      const result = asRecord(await conn.client.setSecret(key, value));
+      const result = asRecord(await conn.client.setSecret(key, value, ctx.signal()));
       return { data: result, human: [`set       ${key} (present=${bool(result.present)})`] };
     },
   },
@@ -1574,7 +1947,7 @@ const COMMANDS: readonly CommandSpec[] = [
     async run(ctx) {
       const key = ctx.arg(0, "key");
       const conn = await ctx.connect();
-      const result = asRecord(await conn.client.deleteSecret(key));
+      const result = asRecord(await conn.client.deleteSecret(key, ctx.signal()));
       return { data: result, human: [`deleted   ${key} (removed=${bool(result.removed)})`] };
     },
   },
@@ -1585,7 +1958,7 @@ const COMMANDS: readonly CommandSpec[] = [
     async run(ctx) {
       const provider = ctx.arg(0, "provider");
       const conn = await ctx.connect();
-      const result = asRecord(await conn.client.testSecret(provider));
+      const result = asRecord(await conn.client.testSecret(provider, ctx.signal()));
       return {
         data: result,
         human: [`${bool(result.ok) ? "ok" : "failed"}      ${provider} ${str(result.detail)}`],
@@ -1598,7 +1971,7 @@ const COMMANDS: readonly CommandSpec[] = [
     summary: "List the four variant preview slots.",
     async run(ctx) {
       const conn = await ctx.connect();
-      const slots = asArray(asRecord(await conn.client.getVariantSlots()).slots);
+      const slots = asArray(asRecord(await conn.client.getVariantSlots(ctx.signal())).slots);
       return {
         data: { slots },
         human: renderTable(
@@ -1624,7 +1997,7 @@ const COMMANDS: readonly CommandSpec[] = [
       const url = ctx.arg(1, "url");
       validateSlot(slot);
       const conn = await ctx.connect();
-      const result = asRecord(await conn.client.setVariantSlot(slot, url));
+      const result = asRecord(await conn.client.setVariantSlot(slot, url, ctx.signal()));
       return { data: result, human: [`slot ${slot}  ${str(asRecord(result.slot).url) || url}`] };
     },
   },
@@ -1636,19 +2009,563 @@ const COMMANDS: readonly CommandSpec[] = [
       const slot = ctx.arg(0, "slot");
       validateSlot(slot);
       const conn = await ctx.connect();
-      // `BotFactoryClient` has no slot delete; the daemon route is DELETE /api/browser/variants/slots/{slot}.
-      const response = await fetch(`${conn.url}/api/browser/variants/slots/${encodeURIComponent(slot)}`, {
-        method: "DELETE",
-        headers: conn.token ? { authorization: `Bearer ${conn.token}`, "x-bf-token": conn.token } : {},
-      });
-      const payload = asRecord(await response.json().catch(() => ({})));
-      if (!response.ok) {
-        throw new CliFailure(
-          str(payload.error) || `http_${response.status}`,
-          `clear-slot failed (${response.status})`,
-        );
-      }
+      const payload = await deleteVariantSlot(conn, slot, ctx.signal());
       return { data: payload, human: [`cleared   slot ${slot} (removed=${bool(payload.removed)})`] };
+    },
+  },
+  {
+    path: ["watch"],
+    flags: [
+      { name: "after-seq", value: true, hint: "n", help: "replay events with seq > n instead of taking a snapshot" },
+      { name: "limit", value: true, hint: "n", help: `stop after n frames (max ${MAX_WATCH_FRAMES})` },
+    ],
+    usage: "watch <topic> [--after-seq <n>] [--limit <n>] [--timeout <ms>] [--json|--ndjson]",
+    summary: "Stream one WS topic as NDJSON until --limit or --timeout, then exit 0.",
+    async run(ctx) {
+      const topic = ctx.arg(0, "topic");
+      if (!SUBSCRIPTION_TOPIC_PATTERN.test(topic)) {
+        throw new CliUsageError(`invalid_value:<topic>:one of ${WATCH_TOPICS.join(" | ")}`);
+      }
+      const afterSeq = parseNonNegativeInt(ctx.value("after-seq"), "after-seq", Number.MAX_SAFE_INTEGER);
+      const limit = parseOptionalInt(ctx.value("limit"), "limit", MAX_WATCH_FRAMES);
+      const result = await watchTopic(ctx, topic as SubscriptionTopic, afterSeq, limit);
+      const count = result.frames.length;
+      // NDJSON callers already hold every frame; this trailer names why the stream stopped.
+      ctx.io.note(`watch ${topic}: ${count} frame(s), stopped by ${result.stoppedBy}`);
+      if (ctx.io.json) {
+        // `--json` is the collecting mode: one array, printed verbatim, so `jq '.[].seq'` works.
+        return { data: result.frames, raw: true, human: [] };
+      }
+      return { data: { topic, count, stoppedBy: result.stoppedBy }, human: [] };
+    },
+  },
+  {
+    path: ["config", "get"],
+    usage: "config get",
+    summary: "Daemon hub config (`GET /api/config`).",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const response = asRecord(await conn.client.getConfig(ctx.signal()));
+      const config = asRecord(response.config);
+      const providers = Object.entries(asRecord(config.providers)).map(([name, entry]) => {
+        const provider = asRecord(entry);
+        return [name, str(provider.runtime), str(Object.keys(asRecord(provider.models)).length)];
+      });
+      return {
+        data: response,
+        human: [
+          ...kvLines(asRecord(config.hub)),
+          `routing     ${str(asRecord(config.routing).policy)}`,
+          "",
+          ...renderTable({ headers: ["provider", "runtime", "models"], rows: providers }, ctx.io),
+        ],
+      };
+    },
+  },
+  {
+    path: ["merge-authority", "get"],
+    flags: [{ ...PROJECT_FLAG, required: true }],
+    usage: "merge-authority get --project <id>",
+    summary: "Merge authority policy for a project.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const response = asRecord(await conn.client.getMergeAuthority(requireProject(ctx), ctx.signal()));
+      return { data: response, human: kvLines(asRecord(response.policy)) };
+    },
+  },
+  {
+    path: ["memory", "list"],
+    flags: [
+      PROJECT_FLAG,
+      { name: "scope", value: true, hint: "namespace", help: "memory namespace (user, global, project, ...)" },
+      { name: "query", value: true, hint: "text", help: "filter on fact text" },
+      { name: "limit", value: true, hint: "n", help: "max facts (default 50)" },
+    ],
+    usage: "memory list [--project <id>] [--scope <namespace>] [--query <text>] [--limit <n>]",
+    summary: "List memory facts.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const limit = parsePositiveInt(ctx.value("limit"), "limit", 50, 1_000);
+      const response = asRecord(
+        await conn.client.getMemoryFacts(
+          {
+            projectId: ctx.value("project"),
+            namespace: ctx.value("scope"),
+            query: ctx.value("query"),
+            limit,
+          },
+          ctx.signal(),
+        ),
+      );
+      const facts = asArray(response.facts);
+      return {
+        data: { facts, total: num(response.total) },
+        human: renderTable(
+          {
+            headers: ["id", "scope", "entity", "kind", "fact"],
+            rows: facts.map((entry) => {
+              const fact = asRecord(entry);
+              return [
+                str(fact.id),
+                str(fact.namespace),
+                str(fact.entity),
+                str(fact.kind),
+                str(fact.factText),
+              ];
+            }),
+            note: `${num(response.total)} fact(s)`,
+          },
+          ctx.io,
+        ),
+      };
+    },
+  },
+  {
+    path: ["artifacts", "versions"],
+    flags: [{ ...PROJECT_FLAG, required: true }],
+    usage: "artifacts versions <path> --project <id>",
+    summary: "Version history of one artifact.",
+    async run(ctx) {
+      const path = ctx.arg(0, "path");
+      const conn = await ctx.connect();
+      const response = asRecord(await conn.client.getArtifactVersions(requireProject(ctx), path, ctx.signal()));
+      const versions = asArray(response.versions);
+      return {
+        data: { relativePath: str(response.relativePath) || path, versions },
+        human: renderTable(
+          {
+            headers: ["version", "seq", "bytes", "sha256", "label", "created"],
+            rows: versions.map((entry) => {
+              const version = asRecord(entry);
+              return [
+                str(version.versionId),
+                str(version.seq),
+                str(version.bytes),
+                str(version.sha256).slice(0, 12),
+                str(version.label),
+                str(version.createdAt),
+              ];
+            }),
+          },
+          ctx.io,
+        ),
+      };
+    },
+  },
+  {
+    path: ["artifacts", "put"],
+    flags: [
+      { ...PROJECT_FLAG, required: true },
+      { name: "content", value: true, hint: "text", help: "inline UTF-8 content" },
+      { name: "file", value: true, hint: "path", help: "read the content from a local file" },
+    ],
+    usage: "artifacts put <path> --project <id>",
+    summary: "Write an artifact from --content or --file, creating a version.",
+    async run(ctx) {
+      const path = ctx.arg(0, "path");
+      const inline = ctx.value("content");
+      const file = ctx.value("file");
+      if (inline !== undefined && file !== undefined) {
+        throw new CliUsageError("conflicting_content_sources:--content|--file");
+      }
+      let content: string;
+      if (file !== undefined) {
+        try {
+          content = readFileSync(file, "utf8");
+        } catch {
+          throw new CliUsageError(`unreadable_content_file:${file}`);
+        }
+      } else if (inline !== undefined) {
+        content = inline;
+      } else {
+        throw new CliUsageError("missing_artifact_content:--content|--file");
+      }
+      const conn = await ctx.connect();
+      const response = asRecord(
+        await conn.client.putArtifact(requireProject(ctx), { path, content, encoding: "utf8" }, ctx.signal()),
+      );
+      const version = asRecord(response.version);
+      return {
+        data: response,
+        human: [
+          `wrote     ${str(response.relativePath) || path} (${num(response.sizeBytes)} bytes)`,
+          `version   ${str(version.versionId)} seq ${str(version.seq)}`,
+        ],
+      };
+    },
+  },
+  {
+    path: ["browser", "list"],
+    usage: "browser list",
+    summary: "List browser capture sessions.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const sessions = asArray(asRecord(await conn.client.listBrowserSessions(ctx.signal())).sessions);
+      return {
+        data: { sessions },
+        human: renderTable(
+          {
+            headers: ["id", "status", "fps", "focused", "url"],
+            rows: sessions.map((entry) => {
+              const session = asRecord(entry);
+              return [
+                str(session.id),
+                str(session.status),
+                str(session.fps),
+                bool(session.focused) ? "yes" : "no",
+                str(session.url),
+              ];
+            }),
+          },
+          ctx.io,
+        ),
+      };
+    },
+  },
+  {
+    path: ["browser", "create"],
+    flags: [
+      { name: "url", value: true, required: true, hint: "url", help: "loopback page to capture" },
+      PROJECT_FLAG,
+      { name: "label", value: true, hint: "text", help: "display label" },
+      { name: "fps", value: true, hint: "n", help: "capture frame rate (daemon default 2)" },
+    ],
+    usage: "browser create --url <url> [--project <id>] [--label <text>] [--fps <n>]",
+    summary: "Open a browser capture session.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const projectId = ctx.value("project");
+      const label = ctx.value("label");
+      const fps = parseOptionalInt(ctx.value("fps"), "fps", 60);
+      const response = asRecord(
+        await conn.client.createBrowserSession(
+          {
+            url: ctx.req("url"),
+            ...(projectId ? { projectId } : {}),
+            ...(label ? { label } : {}),
+            ...(fps === undefined ? {} : { fps }),
+          },
+          ctx.signal(),
+        ),
+      );
+      const session = asRecord(response.session);
+      return { data: response, human: [`session   ${str(session.id)} ${str(session.status)} ${str(session.url)}`] };
+    },
+  },
+  {
+    path: ["browser", "probe"],
+    usage: "browser probe <sessionId>",
+    summary: "Probe a session's page without capturing a frame.",
+    async run(ctx) {
+      const id = ctx.arg(0, "sessionId");
+      const conn = await ctx.connect();
+      const response = asRecord(await conn.client.probeBrowserSession(id, ctx.signal()));
+      return { data: response, human: browserFrameLines(asRecord(response.session)) };
+    },
+  },
+  {
+    path: ["browser", "capture"],
+    usage: "browser capture <sessionId>",
+    summary: "Capture one frame from a session.",
+    async run(ctx) {
+      const id = ctx.arg(0, "sessionId");
+      const conn = await ctx.connect();
+      const response = asRecord(await conn.client.captureBrowserSession(id, ctx.signal()));
+      return { data: response, human: browserFrameLines(asRecord(response.session)) };
+    },
+  },
+  {
+    path: ["browser", "delete"],
+    usage: "browser delete <sessionId>",
+    summary: "Close a browser capture session.",
+    async run(ctx) {
+      const id = ctx.arg(0, "sessionId");
+      const conn = await ctx.connect();
+      const response = asRecord(await conn.client.deleteBrowserSession(id, ctx.signal()));
+      return { data: response, human: [`deleted   ${id} (deleted=${bool(response.deleted)})`] };
+    },
+  },
+  {
+    path: ["terminal", "list"],
+    flags: [{ ...PROJECT_FLAG, required: true }],
+    usage: "terminal list --project <id>",
+    summary: "List PTY sessions for a project.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const sessions = asArray(
+        asRecord(await conn.client.listTerminalSessions(requireProject(ctx), ctx.signal())).sessions,
+      );
+      return {
+        data: { sessions },
+        human: renderTable(
+          {
+            headers: ["id", "status", "pid", "cols", "rows", "seq", "shell"],
+            rows: sessions.map((entry) => {
+              const session = asRecord(entry);
+              return [
+                str(session.id),
+                str(session.status),
+                str(session.pid) || "-",
+                str(session.cols),
+                str(session.rows),
+                str(session.seq),
+                str(session.shell),
+              ];
+            }),
+          },
+          ctx.io,
+        ),
+      };
+    },
+  },
+  {
+    path: ["terminal", "create"],
+    flags: [
+      { ...PROJECT_FLAG, required: true },
+      { name: "cwd", value: true, hint: "relpath", help: "working directory relative to the repo root" },
+      { name: "cols", value: true, hint: "n", help: "terminal width (default 80)" },
+      { name: "rows", value: true, hint: "n", help: "terminal height (default 24)" },
+    ],
+    usage: "terminal create --project <id> [--cwd <relpath>] [--cols <n>] [--rows <n>]",
+    summary: "Open a PTY session inside a project.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const cwdRel = ctx.value("cwd");
+      const cols = parseOptionalInt(ctx.value("cols"), "cols", 1_000);
+      const rows = parseOptionalInt(ctx.value("rows"), "rows", 1_000);
+      const response = asRecord(
+        await conn.client.createTerminalSession(
+          {
+            projectId: requireProject(ctx),
+            ...(cwdRel ? { cwdRel } : {}),
+            ...(cols === undefined ? {} : { cols }),
+            ...(rows === undefined ? {} : { rows }),
+          },
+          ctx.signal(),
+        ),
+      );
+      const session = asRecord(response.session);
+      return {
+        data: response,
+        human: [`session   ${str(session.id)} ${str(session.status)} pid ${str(session.pid) || "-"} ${str(session.cwd)}`],
+      };
+    },
+  },
+  {
+    path: ["terminal", "write"],
+    flags: [{ ...PROJECT_FLAG, required: true }],
+    usage: "terminal write <sessionId> <data> --project <id>",
+    summary: "Send keystrokes to a PTY session (`--` ends flag parsing).",
+    async run(ctx) {
+      const id = ctx.arg(0, "sessionId");
+      const data = ctx.text(1);
+      if (!data) throw new CliUsageError("missing_argument:<data>");
+      const projectId = ctx.req("project");
+      const conn = await ctx.connect();
+      const response = asRecord(
+        await conn.client.writeTerminal(id, data, projectId, ctx.signal()),
+      );
+      const session = asRecord(response.session);
+      return { data: response, human: [`wrote     ${id} (seq ${str(session.seq)})`] };
+    },
+  },
+  {
+    path: ["terminal", "resize"],
+    flags: [
+      { ...PROJECT_FLAG, required: true },
+      { name: "cols", value: true, required: true, hint: "n", help: "terminal width" },
+      { name: "rows", value: true, required: true, hint: "n", help: "terminal height" },
+    ],
+    usage: "terminal resize <sessionId> --project <id> --cols <n> --rows <n>",
+    summary: "Resize a PTY session.",
+    async run(ctx) {
+      const id = ctx.arg(0, "sessionId");
+      const projectId = ctx.req("project");
+      const conn = await ctx.connect();
+      const cols = parsePositiveInt(ctx.req("cols"), "cols", 80, 1_000);
+      const rows = parsePositiveInt(ctx.req("rows"), "rows", 24, 1_000);
+      const response = asRecord(
+        await conn.client.resizeTerminal(id, cols, rows, projectId, ctx.signal()),
+      );
+      return { data: response, human: [`resized   ${id} to ${cols}x${rows}`] };
+    },
+  },
+  {
+    path: ["terminal", "delete"],
+    flags: [{ ...PROJECT_FLAG, required: true }],
+    usage: "terminal delete <sessionId> --project <id>",
+    summary: "Close a PTY session.",
+    async run(ctx) {
+      const id = ctx.arg(0, "sessionId");
+      const projectId = ctx.req("project");
+      const conn = await ctx.connect();
+      const response = asRecord(
+        await conn.client.deleteTerminalSession(id, projectId, ctx.signal()),
+      );
+      return { data: response, human: [`closed    ${id} (closed=${bool(response.closed)})`] };
+    },
+  },
+  {
+    path: ["desktop", "status"],
+    usage: "desktop status",
+    summary: "Desktop-use status: consent, backend, isolation, audit log.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const status = asRecord(await conn.client.getDesktopStatus(ctx.signal()));
+      const consent = asRecord(status.consent);
+      const agentDesktop = asRecord(status.agentDesktop);
+      const isolation = asRecord(status.isolation);
+      return {
+        data: status,
+        human: [
+          `consent    ${bool(consent.enabled) ? "enabled" : "disabled"}${str(consent.reason) ? ` (${str(consent.reason)})` : ""}`,
+          `platform   ${str(status.platform)} · ${str(status.accessibilityBackend)}`,
+          `adapter    ${bool(agentDesktop.installed) ? "installed" : "missing"} ${str(agentDesktop.binaryPath)}`,
+          `isolation  ${str(isolation.mode)} (vm ${bool(isolation.vmRequired) ? "required" : "not required"})`,
+          `audit      ${asArray(status.auditLog).length} entr(ies)`,
+        ],
+      };
+    },
+  },
+  {
+    path: ["desktop", "consent"],
+    flags: [{ name: "reason", value: true, hint: "text", help: "why consent was granted or revoked" }],
+    usage: "desktop consent <on|off> [--reason <text>]",
+    summary: "Grant or revoke desktop-use consent.",
+    async run(ctx) {
+      const state = ctx.arg(0, "state");
+      if (state !== "on" && state !== "off") throw new CliUsageError("invalid_value:<state>:on|off");
+      const conn = await ctx.connect();
+      const response = asRecord(
+        await conn.client.setDesktopConsent(state === "on", ctx.value("reason"), ctx.signal()),
+      );
+      const consent = asRecord(response.consent);
+      return {
+        data: response,
+        human: [`consent    ${bool(consent.enabled) ? "enabled" : "disabled"}`],
+      };
+    },
+  },
+  {
+    path: ["desktop", "snapshot"],
+    flags: [{ name: "app", value: true, hint: "name", help: "target app instead of the focused window" }],
+    usage: "desktop snapshot [--app <name>]",
+    summary: "Accessibility snapshot of the desktop.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const response = asRecord(await conn.client.getDesktopSnapshot(ctx.value("app"), ctx.signal()));
+      const snapshot = asRecord(response.snapshot);
+      const refs = asArray(snapshot.actionableRefs);
+      return {
+        data: response,
+        human: [
+          `mode       ${str(snapshot.mode)} on ${str(snapshot.platform)}`,
+          `captured   ${str(snapshot.capturedAt)} (budget ${num(snapshot.fpsBudget)} fps)`,
+          `refs       ${refs.length} actionable`,
+          `note       ${str(snapshot.note)}`,
+        ],
+      };
+    },
+  },
+  {
+    path: ["desktop", "action"],
+    flags: [
+      {
+        name: "action",
+        value: true,
+        required: true,
+        values: DESKTOP_ACTIONS,
+        hint: "kind",
+        help: `one of ${DESKTOP_ACTIONS.join("|")}`,
+      },
+      { name: "ref", value: true, hint: "ref", help: "element ref from `desktop snapshot`" },
+      { name: "text", value: true, hint: "text", help: "text to type" },
+      { name: "key", value: true, hint: "key", help: "key to press" },
+      { name: "app", value: true, hint: "name", help: "target app" },
+    ],
+    usage: "desktop action --action <kind> [--ref <ref>] [--text <text>] [--key <key>] [--app <name>]",
+    summary: "Run one desktop action (snapshot, list_windows, click, type, press).",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const ref = ctx.value("ref");
+      const text = ctx.value("text");
+      const key = ctx.value("key");
+      const targetApp = ctx.value("app");
+      const response = asRecord(
+        await conn.client.runDesktopAction(
+          {
+            action: ctx.req("action") as DesktopActionKind,
+            ...(ref ? { ref } : {}),
+            ...(text ? { text } : {}),
+            ...(key ? { key } : {}),
+            ...(targetApp ? { targetApp } : {}),
+          },
+          ctx.signal(),
+        ),
+      );
+      return {
+        data: response,
+        human: [
+          `${bool(response.ok) ? "ok" : "failed"}      ${str(response.action)} at ${str(response.executedAt)}`,
+          str(response.output),
+        ],
+      };
+    },
+  },
+  {
+    path: ["templates", "list"],
+    usage: "templates list",
+    summary: "Team templates registered with the daemon.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const templates = asArray(asRecord(await conn.client.getTeamTemplates(ctx.signal())).templates);
+      return {
+        data: { templates },
+        human: renderTable(
+          {
+            headers: ["id", "name", "roles", "builtin"],
+            rows: templates.map((entry) => {
+              const template = asRecord(entry);
+              return [
+                str(template.id),
+                str(template.name),
+                str(asArray(template.roles).length || asArray(template.members).length),
+                bool(template.builtin) ? "yes" : "no",
+              ];
+            }),
+          },
+          ctx.io,
+        ),
+      };
+    },
+  },
+  {
+    path: ["self-reviews", "list"],
+    flags: [{ ...PROJECT_FLAG, required: true }],
+    usage: "self-reviews list --project <id>",
+    summary: "Bot self-review records for a project.",
+    async run(ctx) {
+      const conn = await ctx.connect();
+      const reviews = asArray(asRecord(await conn.client.listSelfReviews(requireProject(ctx), ctx.signal())).reviews);
+      return {
+        data: { reviews },
+        human: renderTable(
+          {
+            headers: ["id", "agent", "status", "verdict", "created"],
+            rows: reviews.map((entry) => {
+              const review = asRecord(entry);
+              return [
+                str(review.id),
+                str(review.agentId),
+                str(review.status),
+                str(review.verdict) || "-",
+                str(review.createdAt),
+              ];
+            }),
+          },
+          ctx.io,
+        ),
+      };
     },
   },
   {
@@ -1676,22 +2593,89 @@ const COMMANDS: readonly CommandSpec[] = [
 
 // --- Help -----------------------------------------------------------------------------
 
+/**
+ * The structured form of a flag, in `--help --json` and the root `--json` document.
+ *
+ * `takesValue` is spelled out because an agent must not infer it from the help prose, and
+ * `values` is present only for a closed set, so an agent can enumerate legal inputs.
+ */
+interface FlagHelpJson {
+  name: string;
+  takesValue: boolean;
+  required: boolean;
+  values?: string[];
+  help: string;
+}
+
+interface GlobalFlagSpec {
+  name: string;
+  /** Placeholder for the value, absent for a boolean flag. */
+  hint?: string;
+  values?: readonly string[];
+  help: string;
+}
+
+/** Global flags, in help order. `--daemon` and `--daemon-url` are the same setting. */
+const GLOBAL_FLAGS: readonly GlobalFlagSpec[] = [
+  { name: "json", help: "one JSON document on stdout, never ANSI" },
+  { name: "ndjson", help: "one JSON object per line, never ANSI" },
+  { name: "quiet", help: "suppress informational stderr" },
+  { name: "no-color", help: "disable ANSI colour" },
+  { name: "daemon", hint: "url", help: "daemon origin (default http://127.0.0.1:4310)" },
+  { name: "daemon-url", hint: "url", help: "alias of --daemon" },
+  { name: "token", hint: "token", help: "token (else BOT_FACTORY_TOKEN, else system/.daemon-token)" },
+  { name: "timeout", hint: "ms", help: `per-request deadline (default ${DEFAULT_REQUEST_TIMEOUT_MS})` },
+  { name: "no-auto-start", help: "never spawn a local daemon" },
+  { name: "theme", hint: "id", values: THEME_IDS, help: THEME_IDS.join("|") },
+  { name: "help", help: "help for this command" },
+  { name: "version", help: "version" },
+];
+
 function globalFlagLines(): string[] {
-  return [
-    "Global flags (accepted before or after the command):",
-    "  --json               one JSON document on stdout, never ANSI",
-    "  --ndjson             one JSON object per line, never ANSI",
-    "  --quiet              suppress informational stderr",
-    "  --no-color           disable ANSI colour",
-    "  --daemon <url>       daemon origin (default http://127.0.0.1:4310)",
-    "  --token <token>      token (else BOT_FACTORY_TOKEN, else system/.daemon-token)",
-    "  --no-auto-start      never spawn a local daemon",
-    `  --theme <id>         ${THEME_IDS.join("|")}`,
-    "  -h, --help           help for this command",
-    "  -v, --version        version",
+  const lines = ["Global flags (accepted before or after the command):"];
+  const shapes = GLOBAL_FLAGS.map((flag) => (flag.hint ? `--${flag.name} <${flag.hint}>` : `--${flag.name}`));
+  const width = Math.max(...shapes.map((shape) => shape.length), 1);
+  GLOBAL_FLAGS.forEach((flag, index) => {
+    lines.push(`  ${(shapes[index] ?? "").padEnd(width)}  ${flag.help}`);
+  });
+  lines.push(
+    "  -h, --help           help for this command (alias of --help)",
     "",
     "Exit codes: 0 ok, 1 domain/API error, 2 usage error, 3 daemon connection/auth error.",
-  ];
+  );
+  return lines;
+}
+
+function globalFlagsJson(): FlagHelpJson[] {
+  return GLOBAL_FLAGS.map((flag) => ({
+    name: flag.name,
+    takesValue: flag.hint !== undefined,
+    required: false,
+    ...(flag.values ? { values: [...flag.values] } : {}),
+    help: flag.help,
+  }));
+}
+
+function commandFlagsJson(command: CommandSpec): FlagHelpJson[] {
+  return (command.flags ?? []).map((flag) => ({
+    name: flag.name,
+    takesValue: flag.value === true,
+    required: flag.required === true,
+    ...(flag.values ? { values: [...flag.values] } : {}),
+    help: flag.help,
+  }));
+}
+
+/** The `--help --json` payload: everything an agent needs to build a call without prose. */
+function commandHelpDocument(command: CommandSpec): Record<string, unknown> {
+  return {
+    ok: true,
+    usage: `bf ${command.usage}`,
+    summary: command.summary,
+    flags: commandFlagsJson(command),
+    globalFlags: globalFlagsJson(),
+    exitCodes: EXIT_CODES,
+  };
 }
 
 function rootHelp(): string[] {
@@ -1756,6 +2740,11 @@ function classifyError(error: unknown): { exit: ExitCode; code: string; message:
       message: error.message,
     };
   }
+  // `AbortSignal.timeout` rejects with a DOMException named after the abort: a deadline miss is
+  // a transport verdict, never a silent success or a domain error.
+  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+    return { exit: 3, code: "timeout", message: "request exceeded --timeout" };
+  }
   const message = error instanceof Error ? error.message : String(error);
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|network|Unable to connect/i.test(message)) {
     return { exit: 3, code: "daemon_unreachable", message };
@@ -1804,8 +2793,15 @@ export async function runAgentCli(argv: string[], io: Partial<CliIo> = {}): Prom
   const listedCommands = (): string[] => COMMANDS.map((command) => command.path.join(" "));
 
   if (parsed.rest.length === 0) {
-    if (out.json || out.ndjson) out.document({ ok: true, version: CLI_VERSION, commands: listedCommands() });
-    else printHuman(rootHelp(), out);
+    if (out.json || out.ndjson) {
+      out.document({
+        ok: true,
+        version: CLI_VERSION,
+        commands: listedCommands(),
+        flags: globalFlagsJson(),
+        exitCodes: EXIT_CODES,
+      });
+    } else printHuman(rootHelp(), out);
     return 0;
   }
 
@@ -1817,8 +2813,15 @@ export async function runAgentCli(argv: string[], io: Partial<CliIo> = {}): Prom
       const members = COMMANDS.filter((command) => command.path[0] === commandWord).map((command) =>
         command.path.join(" "),
       );
-      if (out.json || out.ndjson) out.document({ ok: true, commands: members });
-      else printHuman(groupHelp([commandWord]), out);
+      if (out.json || out.ndjson) {
+        out.document({
+          ok: true,
+          usage: `bf ${commandWord} <subcommand>`,
+          commands: members,
+          flags: globalFlagsJson(),
+          exitCodes: EXIT_CODES,
+        });
+      } else printHuman(groupHelp([commandWord]), out);
       return 0;
     }
     const message = `unknown_command:${parsed.rest.slice(0, 2).join(" ")}`;
@@ -1832,12 +2835,12 @@ export async function runAgentCli(argv: string[], io: Partial<CliIo> = {}): Prom
 
   const { command, remaining } = matched;
   if (parsed.help) {
-    if (out.json || out.ndjson) out.document({ ok: true, usage: `bf ${command.usage}`, summary: command.summary });
+    if (out.json || out.ndjson) out.document(commandHelpDocument(command));
     else printHuman(commandHelp(command), out);
     return 0;
   }
 
-  const parsedArgs = parseCommandArgs(remaining, command.flags ?? []);
+  const parsedArgs = parseCommandArgs(remaining, command.flags ?? [], command.redactUnknownFlags === true);
 
   let cachedConnection: Promise<DaemonConnection> | null = null;
   const connect = (): Promise<DaemonConnection> => {
@@ -1848,9 +2851,14 @@ export async function runAgentCli(argv: string[], io: Partial<CliIo> = {}): Prom
         autoStart: parsed.options.autoStart,
       });
       try {
-        await connection.client.health();
-      } catch {
-        throw new CliConnectionError(`no healthy daemon at ${connection.url}`);
+        await connection.client.health(AbortSignal.timeout(parsed.timeoutMs));
+      } catch (error) {
+        // A 401/403 is an auth verdict, not a reachability one. Passing it through unchanged
+        // lets `classifyError` report `unauthorized` (exit 3) instead of `daemon_unreachable`.
+        if (error instanceof BotFactoryApiError && (error.status === 401 || error.status === 403)) {
+          throw error;
+        }
+        throw new CliConnectionError(`no healthy daemon at ${safeUrl(connection.url)}`);
       }
       return connection;
     })();
@@ -1863,13 +2871,21 @@ export async function runAgentCli(argv: string[], io: Partial<CliIo> = {}): Prom
     positional: parsedArgs.positional,
     io: out,
     options: parsed.options,
+    timeoutMs: parsed.timeoutMs,
+    timeoutGiven: parsed.timeoutGiven,
     connect,
+    signal() {
+      return AbortSignal.timeout(parsed.timeoutMs);
+    },
     async command(type, payload) {
       const connection = await connect();
-      const response = await connection.client.executeCommand({
-        ...payload,
-        type,
-      } as unknown as RpcCommandInput);
+      const response = await connection.client.executeCommand(
+        {
+          ...payload,
+          type,
+        } as unknown as RpcCommandInput,
+        AbortSignal.timeout(parsed.timeoutMs),
+      );
       return response.result;
     },
     value(name) {
@@ -1896,7 +2912,7 @@ export async function runAgentCli(argv: string[], io: Partial<CliIo> = {}): Prom
   try {
     if (parsedArgs.errors.length > 0) throw new CliUsageError(parsedArgs.errors.join("; "));
     const outcome = await command.run(ctx);
-    if (out.json || out.ndjson) out.document(wrapSuccess(outcome.data));
+    if (out.json || out.ndjson) out.document(outcome.raw === true ? outcome.data : wrapSuccess(outcome.data));
     else printHuman(outcome.human, out);
     return 0;
   } catch (error) {
