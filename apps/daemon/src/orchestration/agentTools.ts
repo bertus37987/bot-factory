@@ -269,7 +269,7 @@ export const MAIN_MANAGER_TOOL_DEFS: ToolDefinition[] = [
   {
     name: "bf_config_update",
     description:
-      "Hot-reload hub configuration (providers, routing defaults, memory, guardrails) and/or set a per-project routing override.",
+      "Hot-reload hub configuration (memory, guardrails, routing defaults) and/or set a per-project routing override. Operator-only keys (providers, hub, routing.defaultsByIntent) are rejected.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -996,7 +996,11 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
       case "bf_project_create": {
         const projName = typeof args.name === "string" ? args.name.trim() : "";
         if (!projName) throw new Error("project_name_required");
-        const verifyChecks = validateVerifyChecks(args.verifyChecks);
+        if (Array.isArray(args.verifyChecks) && args.verifyChecks.length > 0) {
+          throw new Error(
+            "agent_verify_checks_operator_only: verifyChecks execute host shell commands and must be configured by the operator",
+          );
+        }
         return ctx.executeCommand({
           commandId: newId("cmd"),
           type: "project.create",
@@ -1007,7 +1011,6 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
               ? args.externalRepoPath.trim()
               : undefined,
           seedDemoArtifacts: typeof args.seedDemoArtifacts === "boolean" ? args.seedDemoArtifacts : undefined,
-          verifyChecks,
         });
       }
       case "bf_team_delegate": {
@@ -1024,16 +1027,12 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           args.autonomyLevel !== undefined ? AutonomyLevelSchema.parse(args.autonomyLevel) : undefined;
         const reasoningEffort =
           args.reasoningEffort !== undefined ? ReasoningEffortSchema.parse(args.reasoningEffort) : undefined;
-        const verifyChecks = validateVerifyChecks(args.verifyChecks);
-        const cleanGoal = ctx.scrubber.scrub(rawGoal);
-
-        if (verifyChecks) {
-          ctx.db.runAtomicWrite(() => {
-            ctx.db.db
-              .query("UPDATE projects SET verify_checks_json = ? WHERE id = ?")
-              .run(JSON.stringify(verifyChecks), project.id);
-          });
+        if (Array.isArray(args.verifyChecks) && args.verifyChecks.length > 0) {
+          throw new Error(
+            "agent_verify_checks_operator_only: verifyChecks execute host shell commands and must be configured by the operator",
+          );
         }
+        const cleanGoal = ctx.scrubber.scrub(rawGoal);
 
         const goalCtx = ctx.autonomyLoop.startGoal({
           projectId: project.id,
@@ -1189,7 +1188,25 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
           if (!args.patch || typeof args.patch !== "object" || Array.isArray(args.patch)) {
             throw new Error("invalid_config_patch_object");
           }
-          const rawGuardrails = (args.patch as Record<string, unknown>).guardrails;
+          // Operator-only surface: a config patch must never register executable provider
+          // commands (`providers`), relocate the hub (`hub`), or rewrite intent routing
+          // defaults (`routing.defaultsByIntent`). Rejecting here keeps prompt-injected
+          // agents from converting config hot-reload into arbitrary command execution.
+          const patchObj = args.patch as Record<string, unknown>;
+          const hasOwn = (target: object, key: string) => Object.prototype.hasOwnProperty.call(target, key);
+          if (hasOwn(patchObj, "providers") || hasOwn(patchObj, "hub")) {
+            return { ok: false, error: "agent_config_patch_operator_only_key" };
+          }
+          const patchRouting = patchObj.routing;
+          if (
+            patchRouting &&
+            typeof patchRouting === "object" &&
+            !Array.isArray(patchRouting) &&
+            hasOwn(patchRouting as object, "defaultsByIntent")
+          ) {
+            return { ok: false, error: "agent_config_patch_operator_only_key" };
+          }
+          const rawGuardrails = patchObj.guardrails;
           if (rawGuardrails && typeof rawGuardrails === "object" && !Array.isArray(rawGuardrails)) {
             const gr = rawGuardrails as Record<string, unknown>;
             if ("requireApprovalForModelSwap" in gr || "requireApprovalForBotFire" in gr) {
@@ -1487,6 +1504,12 @@ export function createMainManagerToolExecutor(ctx: MainManagerToolContext): Tool
         const decisionId = typeof args.decisionId === "string" ? args.decisionId.trim() : "";
         const newSummary = typeof args.newSummary === "string" ? args.newSummary.trim() : "";
         if (!projectId || !decisionId || !newSummary) throw new Error("projectId_decisionId_newSummary_required");
+        const existingDecision = ctx.db.getDecision(projectId, decisionId);
+        if (existingDecision && existingDecision.createdBy === "user") {
+          throw new Error(
+            "agent_cannot_supersede_user_decision: only the operator may supersede a user-locked decision",
+          );
+        }
         return ctx.executeCommand({
           commandId: newId("cmd"),
           type: "decision.supersede",

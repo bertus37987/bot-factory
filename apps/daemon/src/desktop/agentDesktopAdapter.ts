@@ -143,6 +143,8 @@ function buildMinimalDesktopEnv(): Record<string, string> {
   return out;
 }
 
+const PROTOTYPE_HAZARD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): unknown {
   if (depth > 16) return "[max_depth]";
   if (typeof value === "string") return scrubber.scrub(value);
@@ -150,7 +152,10 @@ function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): un
   if (Array.isArray(value)) return value.map((item) => scrubJsonValue(item, scrubber, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[scrubber.scrub(k)] = scrubJsonValue(v, scrubber, depth + 1);
+    if (PROTOTYPE_HAZARD_KEYS.has(k)) continue;
+    const scrubbedKey = scrubber.scrub(k);
+    if (PROTOTYPE_HAZARD_KEYS.has(scrubbedKey)) continue;
+    out[scrubbedKey] = scrubJsonValue(v, scrubber, depth + 1);
   }
   return out;
 }

@@ -5,6 +5,14 @@ export interface MergeAuthorityDecision {
   reason: string;
 }
 
+export interface MergeAuthorityContext {
+  pmApproved?: boolean;
+  pmApprovedAt?: number | null;
+  expectedTaskId?: string;
+  /** True when an open decision-conflict card blocks this project/task from merging. */
+  openConflictForTask?: boolean;
+}
+
 export function defaultProjectMergePolicy(projectId: string): ProjectMergePolicy {
   return {
     projectId,
@@ -30,13 +38,17 @@ export function defaultProjectMergePolicy(projectId: string): ProjectMergePolicy
 export function evaluateMergeAuthority(
   policy: ProjectMergePolicy,
   report: VerificationReportRecord,
-  context?: { pmApproved?: boolean; pmApprovedAt?: number | null; expectedTaskId?: string },
+  context?: MergeAuthorityContext,
 ): MergeAuthorityDecision {
   if (policy.mode === "manual") {
     return { authorized: false, reason: "merge_authority_manual_only" };
   }
   if (!policy.autoMergeOnPass) {
     return { authorized: false, reason: "auto_merge_disabled" };
+  }
+  // Fail closed while a decision conflict is unresolved: the ledger is still in flux.
+  if (context?.openConflictForTask === true) {
+    return { authorized: false, reason: "open_decision_conflict" };
   }
   if (report.projectId !== policy.projectId) {
     return { authorized: false, reason: "report_project_mismatch" };
@@ -50,12 +62,13 @@ export function evaluateMergeAuthority(
   if (report.crossFamily !== true) {
     return { authorized: false, reason: "verifier_not_cross_family" };
   }
+  // A "pass" with zero executed checks is never valid verification, regardless of policy.
+  if (report.checks.length === 0) {
+    return { authorized: false, reason: "no_verification_checks" };
+  }
 
-  const failedChecks = report.checks.filter((c) => !c.passed);
   if (policy.requireCleanChecks) {
-    if (report.checks.length === 0) {
-      return { authorized: false, reason: "no_verification_checks" };
-    }
+    const failedChecks = report.checks.filter((c) => !c.passed);
     if (failedChecks.length > 0) {
       return { authorized: false, reason: `failed_checks:${failedChecks.length}` };
     }
@@ -64,14 +77,19 @@ export function evaluateMergeAuthority(
   switch (policy.mode) {
     case "single_bot":
       return { authorized: true, reason: "authorized_by_single_bot_verifier" };
-    case "pm":
+    case "pm": {
       if (context?.pmApproved !== true) {
         return { authorized: false, reason: "awaiting_pm_approval" };
       }
-      if (typeof context.pmApprovedAt === "number" && context.pmApprovedAt < report.createdAt) {
+      const pmApprovedAt = context?.pmApprovedAt;
+      if (typeof pmApprovedAt !== "number" || !Number.isFinite(pmApprovedAt)) {
+        return { authorized: false, reason: "pm_approval_missing_timestamp" };
+      }
+      if (pmApprovedAt < report.createdAt) {
         return { authorized: false, reason: "stale_pm_approval" };
       }
       return { authorized: true, reason: "authorized_by_pm" };
+    }
     case "review_team":
       if (report.findings.length > 0) {
         return { authorized: false, reason: `review_team_findings_present:${report.findings.length}` };

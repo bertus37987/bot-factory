@@ -24,6 +24,7 @@ import type { AgentRuntime, ResolvedRoute, RuntimeSessionHandle, RuntimeSessionS
 import {
   buildDecisionFidelityPromptSection,
   extractFidelityViolations,
+  type LedgerDecisionEntry,
   loadLockedDecisionsFromRepo,
 } from "./decisionFidelity";
 
@@ -1052,7 +1053,8 @@ export class IndependentVerifier {
       route,
     );
 
-    // Prefer authoritative SQLite DecisionLedger (falling back to repo .botfactory/decisions.json only if SQLite has none)
+    // Union the authoritative SQLite DecisionLedger with repo-committed `.botfactory/decisions.json`
+    // so decisions locked in the repo are ALWAYS enforced, even when SQLite already has rows.
     const sqliteLocked = this.db
       .listDecisions(project.id, { status: "locked" })
       .map((d) => ({
@@ -1067,7 +1069,14 @@ export class IndependentVerifier {
         artifactSnippet: d.artifactSnippet,
         userComments: d.userComments,
       }));
-    const lockedDecisions = sqliteLocked.length > 0 ? sqliteLocked : loadLockedDecisionsFromRepo(project.repoPath);
+    const repoLocked = project.repoPath ? loadLockedDecisionsFromRepo(project.repoPath) : [];
+    const lockedDecisions: LedgerDecisionEntry[] = [...sqliteLocked];
+    const seenDecisionIds = new Set(sqliteLocked.map((d) => d.id));
+    for (const repoDecision of repoLocked) {
+      if (seenDecisionIds.has(repoDecision.id)) continue;
+      seenDecisionIds.add(repoDecision.id);
+      lockedDecisions.push(repoDecision);
+    }
     const fidelityPromptSection = buildDecisionFidelityPromptSection(lockedDecisions);
 
     const userText = buildTaskVerifierPrompt({

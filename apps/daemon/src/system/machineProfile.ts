@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { arch, cpus, platform, release, totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { arch, cpus, homedir, platform, release, totalmem } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 
 /* --------------------------------------------------------------------------
@@ -28,6 +28,19 @@ export interface ProviderCredentialSummary {
   modelCount: number;
 }
 
+/**
+ * Memory-pressure policy the profile applies to concurrency. Swap itself is not
+ * probed (that would need shell execution), so the rule is derived from RAM and
+ * stated explicitly instead of being implied by the recommendation numbers.
+ */
+export interface MachineProfileSwapRules {
+  /** RAM (GiB) at or above which the full recommendation is safe to honour. */
+  minRamGbForFullConcurrency: number;
+  /** Peers allowed below that threshold, matching computeRecommendedConcurrency's compact tier. */
+  degradedMaxConcurrentPeers: number;
+  swapPressureRisk: "low" | "elevated" | "high";
+}
+
 export interface MachineProfile {
   schemaVersion: 1;
   probedAt: string;
@@ -43,8 +56,41 @@ export interface MachineProfile {
     maxSubagentsPerPeer: number;
     tier: "compact" | "standard" | "workstation";
   };
+  /** Absolute daemon root the profile describes; makes onboarding UIs self-contained. */
+  workspaceRoot?: string;
+  swapRules?: MachineProfileSwapRules;
   harnesses: DetectedHarnessEntry[];
   providers: ProviderCredentialSummary[];
+}
+
+const DEFAULT_SWAP_RULES: MachineProfileSwapRules = {
+  minRamGbForFullConcurrency: 24,
+  degradedMaxConcurrentPeers: 2,
+  swapPressureRisk: "high",
+};
+
+function computeSwapRules(totalRamGb: number): MachineProfileSwapRules {
+  const swapPressureRisk: MachineProfileSwapRules["swapPressureRisk"] =
+    totalRamGb >= 32 ? "low" : totalRamGb >= 12 ? "elevated" : "high";
+  return {
+    minRamGbForFullConcurrency: DEFAULT_SWAP_RULES.minRamGbForFullConcurrency,
+    degradedMaxConcurrentPeers: DEFAULT_SWAP_RULES.degradedMaxConcurrentPeers,
+    swapPressureRisk,
+  };
+}
+
+function resolveWorkspaceRoot(rootDir: string): string {
+  const expanded = rootDir.startsWith("~") ? join(homedir(), rootDir.slice(2)) : rootDir;
+  return resolve(expanded);
+}
+
+/** Fills fields added after a profile was first written to disk. */
+function normalizeProfile(profile: MachineProfile, rootDir: string): MachineProfile {
+  return {
+    ...profile,
+    workspaceRoot: profile.workspaceRoot ?? resolveWorkspaceRoot(rootDir),
+    swapRules: { ...DEFAULT_SWAP_RULES, ...(profile.swapRules ?? {}) },
+  };
 }
 
 const HARNESS_CATALOG: ReadonlyArray<{
@@ -104,7 +150,7 @@ export function probeMachineProfile(opts: {
     try {
       const parsed = JSON.parse(readFileSync(profilePath, "utf8")) as MachineProfile;
       if (parsed && parsed.schemaVersion === 1 && parsed.host && Array.isArray(parsed.harnesses)) {
-        return parsed;
+        return normalizeProfile(parsed, opts.rootDir);
       }
     } catch {
       // fall through to fresh probe
@@ -156,6 +202,8 @@ export function probeMachineProfile(opts: {
       totalRamGb,
     },
     recommendations,
+    workspaceRoot: resolveWorkspaceRoot(opts.rootDir),
+    swapRules: computeSwapRules(totalRamGb),
     harnesses,
     providers,
   };

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { validateLoopbackProbeUrl } from "./autonomousBrowserBridge";
 
 /* --------------------------------------------------------------------------
  * Phase P12 — Single-Server Variant Router & Cross-Tab Mix & Lock Persistence
@@ -46,6 +47,251 @@ export function buildVariantRouteUrl(baseUrl: string, variantIndex: number): str
   const cleanPath = parsed.pathname.replace(/\/__bf-variant\/\d+\/?$/i, "").replace(/\/+$/, "");
   parsed.pathname = `${cleanPath}/__bf-variant/${idx}`;
   return parsed.toString();
+}
+
+/* --------------------------------------------------------------------------
+ * Variant Slot Registry & loopback-only proxy helper
+ *
+ * The UI resolves variant tiles against `/__bf-variant/<slot>/…`, so the daemon
+ * has to know which loopback base URL backs each slot and be able to forward a
+ * GET|HEAD to it. Every base URL is validated with the stricter
+ * `validateLoopbackProbeUrl` (rejects userinfo, non-loopback hosts, CRLF and
+ * oversized URLs) so a slot can never become an SSRF pivot.
+ * ------------------------------------------------------------------------ */
+
+export const VARIANT_SLOT_MIN = 1;
+export const VARIANT_SLOT_MAX = 4;
+export const VARIANT_PROXY_TIMEOUT_MS = 8_000;
+
+export interface VariantSlotRecord {
+  slot: number;
+  baseUrl: string;
+  updatedAt: number;
+}
+
+export interface VariantSlotListing {
+  slot: number;
+  configured: boolean;
+  baseUrl: string | null;
+  updatedAt: number | null;
+}
+
+function assertVariantSlot(slot: number): number {
+  const idx = typeof slot === "number" && Number.isFinite(slot) ? Math.trunc(slot) : Number.NaN;
+  if (!Number.isInteger(idx) || idx < VARIANT_SLOT_MIN || idx > VARIANT_SLOT_MAX) {
+    throw new Error("variant_slot_out_of_range");
+  }
+  return idx;
+}
+
+function stripVariantRouteSuffix(baseUrl: string): string {
+  const parsed = new URL(baseUrl);
+  const cleanPath = parsed.pathname.replace(/\/__bf-variant\/\d+\/?$/i, "").replace(/\/+$/, "");
+  parsed.pathname = cleanPath || "/";
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+function joinProxyPath(basePath: string, subPath: string): string {
+  const safeSub = (subPath ?? "").replace(/[\0\r\n]+/g, "").replace(/[?#]/g, encodeURIComponent);
+  const head = (basePath || "/").replace(/\/+$/, "");
+  const tail = safeSub.replace(/^\/+/, "");
+  const joined = tail ? `${head}/${tail}` : head;
+  return joined.startsWith("/") ? joined : `/${joined}`;
+}
+
+export class VariantSlotRegistry {
+  private readonly slots = new Map<number, VariantSlotRecord>();
+
+  /**
+   * Stores a loopback base URL for `slot` (1..4). Throws
+   * `variant_base_url_must_be_loopback` for userinfo, non-loopback hosts,
+   * CRLF-bearing or oversized URLs, and `variant_slot_out_of_range` otherwise.
+   */
+  public setSlot(slot: number, baseUrl: string): VariantSlotRecord {
+    const idx = assertVariantSlot(slot);
+    let verified: string;
+    try {
+      verified = validateLoopbackProbeUrl(baseUrl);
+    } catch {
+      throw new Error("variant_base_url_must_be_loopback");
+    }
+    const record: VariantSlotRecord = {
+      slot: idx,
+      baseUrl: stripVariantRouteSuffix(verified),
+      updatedAt: Date.now(),
+    };
+    this.slots.set(idx, record);
+    return { ...record };
+  }
+
+  public getSlot(slot: number): VariantSlotRecord | null {
+    const idx = assertVariantSlot(slot);
+    const record = this.slots.get(idx);
+    return record ? { ...record } : null;
+  }
+
+  public listSlots(): VariantSlotListing[] {
+    const out: VariantSlotListing[] = [];
+    for (let slot = VARIANT_SLOT_MIN; slot <= VARIANT_SLOT_MAX; slot += 1) {
+      const record = this.slots.get(slot);
+      out.push({
+        slot,
+        configured: Boolean(record),
+        baseUrl: record?.baseUrl ?? null,
+        updatedAt: record?.updatedAt ?? null,
+      });
+    }
+    return out;
+  }
+
+  public clearSlot(slot: number): boolean {
+    return this.slots.delete(assertVariantSlot(slot));
+  }
+
+  /**
+   * Resolves `slot` + `subPath` into a loopback `URL` that has been re-verified
+   * after joining, so a crafted path cannot walk off the configured host.
+   */
+  public resolveProxyTarget(slot: number, subPath = "", search = ""): URL {
+    const idx = assertVariantSlot(slot);
+    const record = this.slots.get(idx);
+    if (!record) throw new Error("variant_slot_not_configured");
+
+    let base: URL;
+    try {
+      base = new URL(validateLoopbackProbeUrl(record.baseUrl));
+    } catch {
+      throw new Error("variant_base_url_must_be_loopback");
+    }
+
+    const target = new URL(base.origin);
+    target.pathname = joinProxyPath(base.pathname, subPath);
+    const rawSearch = (search ?? "").trim();
+    if (rawSearch) {
+      target.search = rawSearch.startsWith("?") ? rawSearch : `?${rawSearch}`;
+    }
+
+    let verified: URL;
+    try {
+      verified = new URL(validateLoopbackProbeUrl(target.toString()));
+    } catch {
+      throw new Error("variant_base_url_must_be_loopback");
+    }
+    if (verified.hostname.toLowerCase() !== base.hostname.toLowerCase()) {
+      throw new Error("variant_base_url_must_be_loopback");
+    }
+    return verified;
+  }
+}
+
+const RELAY_BLOCKED_REQUEST_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "x-bf-token",
+  "proxy-authorization",
+  "proxy-connection",
+  "host",
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "upgrade",
+  "te",
+  "trailer",
+  "content-length",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-real-ip",
+  "forwarded",
+]);
+
+const RELAY_BLOCKED_RESPONSE_HEADERS = new Set([
+  "set-cookie",
+  "set-cookie2",
+  "content-length",
+  "content-encoding",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "trailer",
+]);
+
+function variantProxyError(status: number, error: string): Response {
+  return Response.json({ ok: false, error }, { status });
+}
+
+function filterIncomingProxyHeaders(incomingHeaders?: HeadersInit): Headers {
+  const out = new Headers();
+  if (!incomingHeaders) return out;
+  new Headers(incomingHeaders).forEach((value, key) => {
+    if (RELAY_BLOCKED_REQUEST_HEADERS.has(key.toLowerCase())) return;
+    out.set(key, value);
+  });
+  return out;
+}
+
+function rebuildProxyResponse(upstream: Response, slot: number, headOnly: boolean): Response {
+  const headers = new Headers();
+  upstream.headers.forEach((value, key) => {
+    if (RELAY_BLOCKED_RESPONSE_HEADERS.has(key.toLowerCase())) return;
+    headers.set(key, value);
+  });
+  headers.set("x-bf-variant-slot", String(slot));
+  return new Response(headOnly ? null : upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers,
+  });
+}
+
+/**
+ * Forward-a-request helper for `/__bf-variant/<slot>/…`: loopback target only,
+ * `GET|HEAD` only, `redirect: "manual"` so an upstream 3xx is surfaced instead
+ * of followed, an 8s timeout, and sensitive hop-by-hop/cookie headers stripped
+ * in both directions. Returns a `404` for an unconfigured slot and a `502` for
+ * an upstream failure.
+ */
+export async function proxyVariantRequest(
+  registry: VariantSlotRegistry,
+  slot: number,
+  subPath: string,
+  search: string,
+  method: string,
+  incomingHeaders?: HeadersInit,
+): Promise<Response> {
+  const verb = (method || "GET").toUpperCase();
+  if (verb !== "GET" && verb !== "HEAD") {
+    return variantProxyError(405, "variant_proxy_method_not_allowed");
+  }
+
+  let target: URL;
+  try {
+    target = registry.resolveProxyTarget(slot, subPath, search);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message === "variant_slot_not_configured") {
+      return variantProxyError(404, message);
+    }
+    return variantProxyError(502, message);
+  }
+
+  const headers = filterIncomingProxyHeaders(incomingHeaders);
+  if (!headers.has("accept")) headers.set("accept", "*/*");
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(target, {
+      method: verb,
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(VARIANT_PROXY_TIMEOUT_MS),
+    });
+  } catch {
+    return variantProxyError(502, "variant_proxy_upstream_unreachable");
+  }
+
+  return rebuildProxyResponse(upstream, slot, verb === "HEAD");
 }
 
 function writeFileAtomically(targetPath: string, content: string): void {

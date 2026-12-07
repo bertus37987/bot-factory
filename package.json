@@ -13,6 +13,8 @@
     "build:web": "bun run --cwd apps/web build",
     "start": "bun apps/daemon/src/index.ts",
     "doctor": "bun apps/daemon/src/cli/doctor.ts",
+    "cli": "bun run apps/cli/src/bin.ts",
+    "cli:tui": "bun run apps/cli/src/bin.ts tui",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x biome check packages apps tests",
     "test": "bun test tests",

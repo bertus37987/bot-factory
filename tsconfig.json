@@ -17,6 +17,7 @@
   "include": [
     "packages/*/src/**/*.ts",
     "apps/daemon/src/**/*.ts",
+    "apps/cli/src/**/*.ts",
     "apps/web/src/**/*.ts",
     "apps/web/src/**/*.tsx",
     "tests/**/*.ts"

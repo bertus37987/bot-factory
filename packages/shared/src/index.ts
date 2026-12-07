@@ -690,6 +690,8 @@ export const ChoiceCardOptionSchema = z.object({
   widgetHtml: z.string().max(48_000).optional(),
   tokens: z.record(z.string(), z.string().max(240)).optional(),
   codeSnippet: z.string().max(12_000).optional(),
+  /** Author-side hint that this option is the suggested pick. Advisory only. */
+  recommended: z.boolean().optional(),
 });
 export type ChoiceCardOption = z.infer<typeof ChoiceCardOptionSchema>;
 
@@ -714,7 +716,7 @@ export const ChoiceCardRecordSchema = z.object({
   multiSelect: z.boolean().default(false),
   sprintId: z.string().nullable().default(null),
   sprintStep: DesignSprintStepSchema.nullable().default(null),
-  sprintStepIndex: z.number().int().min(0).max(5).nullable().default(null),
+  sprintStepIndex: z.number().int().min(0).max(4).nullable().default(null),
   sprintTotalSteps: z.number().int().min(1).max(5).nullable().default(null),
   options: z.array(ChoiceCardOptionSchema).min(2).max(6),
   status: z.enum(["open", "answered", "dismissed"]).default("open"),
@@ -776,6 +778,14 @@ export const TeamTemplateRecordSchema = z.object({
 export type TeamTemplateRecord = z.infer<typeof TeamTemplateRecordSchema>;
 
 // --- Typed WebSocket RPC & Scoped Subscriptions ---
+
+/**
+ * Runtime form of the scoped subscription topic space. The templated members of
+ * `SubscriptionTopic` cannot be expressed as a zod enum, so the pattern mirrors
+ * them exactly: a colon-delimited `scope:id` plus a known channel.
+ */
+const SUBSCRIPTION_TOPIC_PATTERN =
+  /^(?:global:(?:status|selfmod)|chat:meta|project:[^:]+:(?:board|previews|debates)|bot:[^:]+:timeline)$/;
 
 export type SubscriptionTopic =
   | "global:status"
@@ -1121,7 +1131,7 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
     multiSelect: z.boolean().optional(),
     sprintId: z.string().optional(),
     sprintStep: DesignSprintStepSchema.optional(),
-    sprintStepIndex: z.number().int().min(0).max(5).optional(),
+    sprintStepIndex: z.number().int().min(0).max(4).optional(),
     sprintTotalSteps: z.number().int().min(1).max(5).optional(),
     options: z.array(ChoiceCardOptionSchema).min(2).max(6),
   }),
@@ -1181,17 +1191,57 @@ export const RpcCommandSchema = z.discriminatedUnion("type", [
 ]);
 export type RpcCommand = z.infer<typeof RpcCommandSchema>;
 
-export type WsClientMessage =
-  | { kind: "subscribe"; topic: SubscriptionTopic }
-  | { kind: "unsubscribe"; topic: SubscriptionTopic }
-  | { kind: "command"; payload: RpcCommand }
-  | { kind: "ping"; ts: number };
+export const SubscriptionTopicSchema = z.custom<SubscriptionTopic>(
+  (value) => typeof value === "string" && SUBSCRIPTION_TOPIC_PATTERN.test(value),
+  { message: "invalid_subscription_topic" },
+);
 
-export type WsServerMessage =
-  | { kind: "ack"; commandId: string; ok: boolean; result?: unknown; error?: string }
-  | { kind: "snapshot"; topic: SubscriptionTopic; data: unknown; seq: number }
-  | { kind: "event"; topic: SubscriptionTopic; eventType: string; data: unknown; seq: number }
-  | { kind: "pong"; ts: number };
+export const WsClientMessageSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("subscribe"),
+    topic: SubscriptionTopicSchema,
+    /**
+     * Highest sequence the client already holds for this topic. A reconnecting
+     * client replays from here instead of taking a fresh snapshot, so an open
+     * event window survives a socket drop.
+     */
+    afterSeq: z.number().int().nonnegative().optional(),
+  }),
+  z.object({ kind: z.literal("unsubscribe"), topic: SubscriptionTopicSchema }),
+  z.object({ kind: z.literal("command"), payload: RpcCommandSchema }),
+  z.object({ kind: z.literal("ping"), ts: z.number() }),
+]);
+export type WsClientMessage = z.infer<typeof WsClientMessageSchema>;
+
+export const WsServerMessageSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("ack"),
+    commandId: z.string(),
+    ok: z.boolean(),
+    result: z.unknown().optional(),
+    error: z.string().optional(),
+  }),
+  z.object({ kind: z.literal("snapshot"), topic: SubscriptionTopicSchema, data: z.unknown(), seq: z.number() }),
+  z.object({
+    kind: z.literal("event"),
+    topic: SubscriptionTopicSchema,
+    eventType: z.string(),
+    data: z.unknown(),
+    seq: z.number(),
+  }),
+  /**
+   * The requested `afterSeq` window has been evicted. `fromSeq`..`toSeq` is gone,
+   * so a client must refetch this topic rather than assume a continuous replay.
+   */
+  z.object({
+    kind: z.literal("gap"),
+    topic: SubscriptionTopicSchema,
+    fromSeq: z.number().int().nonnegative(),
+    toSeq: z.number().int().nonnegative(),
+  }),
+  z.object({ kind: z.literal("pong"), ts: z.number() }),
+]);
+export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;
 
 export function slugify(input: string): string {
   const cleaned = input
@@ -1205,3 +1255,7 @@ export function slugify(input: string): string {
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
 }
+
+// --- Standalone typed HTTP/WS client SDK ---
+
+export * from "./apiClient";

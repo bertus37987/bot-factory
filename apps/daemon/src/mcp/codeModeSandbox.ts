@@ -32,6 +32,7 @@ export interface CodeModeEvalResult {
 
 const MAX_CODE_CHARS = 16_000;
 const MAX_OUTPUT_CHARS = 32_000;
+const MAX_CHILD_STDOUT_BYTES = 512 * 1024;
 const MAX_TOOL_CALLS = 12;
 const DEFAULT_TIMEOUT_MS = 3_000;
 const MAX_TIMEOUT_MS = 8_000;
@@ -64,6 +65,8 @@ export function validateCodeModeSource(code: string): string {
   return trimmed;
 }
 
+const PROTO_HAZARD_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
 function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): unknown {
   if (depth > 20) return "[max_depth]";
   if (typeof value === "string") return scrubber.scrub(value);
@@ -73,6 +76,9 @@ function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): un
   }
   const out = Object.create(null) as Record<string, unknown>;
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    // Prototype-polluting keys never survive into MCP results, even as own
+    // enumerable properties produced by JSON.parse or defineProperty.
+    if (PROTO_HAZARD_KEYS.has(k)) continue;
     Object.defineProperty(out, scrubber.scrub(k), {
       value: scrubJsonValue(v, scrubber, depth + 1),
       enumerable: true,
@@ -318,6 +324,7 @@ export async function runCodeModeEval(opts: {
   });
 
   let timedOut = false;
+  let outputLimitExceeded = false;
   let toolCallsExecuted = 0;
   let finalMsg: { ok: boolean; result?: unknown; error?: string; logs?: string[] } | null = null;
 
@@ -344,11 +351,25 @@ export async function runCodeModeEval(opts: {
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  let stdoutBytes = 0;
 
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      // Hard ceiling on everything the child writes: a runaway console.log inside
+      // the VM cannot grow the host accumulator without bound.
+      stdoutBytes += value.byteLength;
+      if (stdoutBytes > MAX_CHILD_STDOUT_BYTES) {
+        outputLimitExceeded = true;
+        killTreeBestEffort(proc.pid);
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        break;
+      }
       buf += decoder.decode(value, { stream: true });
       let nl = buf.indexOf("\n");
       while (nl !== -1) {
@@ -411,6 +432,17 @@ export async function runCodeModeEval(opts: {
   }
 
   const durationMs = Math.max(1, Date.now() - start);
+  if (outputLimitExceeded) {
+    return {
+      ok: false,
+      result: null,
+      logs: [],
+      toolCallsExecuted,
+      durationMs,
+      error: "codemode_output_limit_exceeded",
+    };
+  }
+
   if (timedOut) {
     return {
       ok: false,
