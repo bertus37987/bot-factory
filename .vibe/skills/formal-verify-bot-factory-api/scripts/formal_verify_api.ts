@@ -29,7 +29,7 @@ import { join, resolve, sep } from "node:path";
  * the covered code at the new commit (`--print-sync` regenerates this block).
  * ------------------------------------------------------------------------ */
 const SYNC_BASELINE = {
-  commit: "05b6940f666c95f31d2be5b47f48278ab0636088",
+  commit: "5116dc2d57902471c609673ebcbf1c78471cf520",
   coveredFiles: {
     "apps/daemon/src/index.ts": "808a91ad2e917e11d0579055f5f49169b0e7776b92980b35c59df9d1cc53393a",
     "apps/daemon/src/config.ts": "b82c8694f9d5940f3349eefbb7ce6baf9a34126be9a6fe47c7cf34ab06105c74",

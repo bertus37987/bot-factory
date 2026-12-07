@@ -38,7 +38,7 @@ working directory, a missing module, a daemon that would not boot) · `3` `--che
 
 ## Coverage Record
 
-Sync Commit: **`05b6940f666c95f31d2be5b47f48278ab0636088`**
+Sync Commit: **`5116dc2d57902471c609673ebcbf1c78471cf520`**
 (`git rev-parse HEAD`, recorded after visiting the working tree below and confirming the models
 describe it; the per-file SHA-256 baseline lives in `SYNC_BASELINE.coveredFiles` inside
 `scripts/formal_verify_api.ts`.)
