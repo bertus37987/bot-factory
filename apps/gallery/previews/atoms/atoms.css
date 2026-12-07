@@ -1,0 +1,238 @@
+/*
+ * Fixture-local primitives for the atoms previews.
+ *
+ * Kept beside the fixtures instead of in a shared stylesheet so each preview stays a
+ * copyable example that needs nothing but frame.css. Colours resolve from frame.css
+ * tokens, which is what lets one fixture serve both gallery themes. The state rules exist
+ * because hover, press and focus cannot be shown in a screenshot: the previews render a
+ * static replica next to a live control.
+ */
+
+.fx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  /* frame.css has no box-sizing reset, and an input with width: 100% plus padding
+     otherwise grows wider than the column it sits in. */
+  box-sizing: border-box;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--f-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--f-ink) 5%, transparent);
+  color: var(--f-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 120ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 120ms cubic-bezier(0.32, 0.72, 0, 1),
+    transform 90ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 120ms linear;
+}
+
+.fx-btn[data-size="sm"] {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.fx-btn[data-size="lg"] {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 14px;
+}
+
+.fx-btn[data-variant="primary"] {
+  border-color: #d97a35;
+  background: #d97a35;
+  color: #1a1208;
+}
+
+.fx-btn[data-variant="ghost"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--f-ink-muted);
+}
+
+.fx-btn[data-variant="danger"] {
+  border-color: color-mix(in srgb, var(--f-danger) 45%, var(--f-border));
+  background: color-mix(in srgb, var(--f-danger) 9%, transparent);
+  color: var(--f-danger);
+}
+
+.fx-btn:disabled,
+.fx-btn[data-state="disabled"] {
+  border-color: var(--f-border);
+  background: color-mix(in srgb, var(--f-ink) 3%, transparent);
+  color: var(--f-ink-muted);
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* Static replicas: same paint as the live state, without the interaction. */
+.fx-btn[data-state="hover"] {
+  border-color: var(--f-border-strong, color-mix(in srgb, var(--f-ink) 28%, var(--f-border)));
+  background: color-mix(in srgb, var(--f-ink) 11%, transparent);
+}
+
+.fx-btn[data-variant="primary"][data-state="hover"] {
+  border-color: #e78c47;
+  background: #e78c47;
+}
+
+.fx-btn[data-state="pressed"] {
+  background: color-mix(in srgb, var(--f-ink) 16%, transparent);
+  transform: scale(0.97);
+}
+
+.fx-btn[data-variant="primary"][data-state="pressed"] {
+  border-color: #c96f2e;
+  background: #c96f2e;
+  transform: scale(0.97);
+}
+
+.fx-btn[data-state="focus"] {
+  outline: 2px solid #d97a35;
+  outline-offset: 2px;
+}
+
+.fx-btn[data-state="loading"] {
+  cursor: progress;
+}
+
+@media (hover: hover) {
+  .fx-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--f-ink) 28%, var(--f-border));
+    background: color-mix(in srgb, var(--f-ink) 11%, transparent);
+  }
+
+  .fx-btn[data-variant="primary"]:hover:not(:disabled) {
+    border-color: #e78c47;
+    background: #e78c47;
+  }
+
+  .fx-btn[data-variant="ghost"]:hover:not(:disabled) {
+    border-color: var(--f-border);
+    background: color-mix(in srgb, var(--f-ink) 7%, transparent);
+    color: var(--f-ink);
+  }
+
+  .fx-btn[data-variant="danger"]:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--f-danger) 70%, var(--f-border));
+    background: color-mix(in srgb, var(--f-danger) 15%, transparent);
+  }
+}
+
+.fx-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.fx-btn[data-variant="primary"]:active:not(:disabled) {
+  border-color: #c96f2e;
+  background: #c96f2e;
+}
+
+.fx-btn:focus-visible {
+  outline: 2px solid #d97a35;
+  outline-offset: 2px;
+}
+
+.fx-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: fx-spin 640ms linear infinite;
+}
+
+@keyframes fx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Fields ------------------------------------------------------------------ */
+
+.fx-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--f-ink);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.fx-field {
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--f-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--f-ink) 3%, transparent);
+  color: var(--f-ink);
+  font: inherit;
+  font-size: 13px;
+  transition:
+    border-color 120ms cubic-bezier(0.32, 0.72, 0, 1),
+    background 120ms linear;
+}
+
+textarea.fx-field {
+  height: auto;
+  min-height: 76px;
+  padding: 9px 10px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.fx-field::placeholder {
+  color: var(--f-ink-muted);
+  opacity: 0.85;
+}
+
+.fx-field:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--f-ink) 24%, var(--f-border));
+}
+
+.fx-field:focus-visible,
+.fx-field[data-state="focus"] {
+  border-color: #d97a35;
+  outline: 2px solid color-mix(in srgb, #d97a35 38%, transparent);
+  outline-offset: 1px;
+}
+
+.fx-field[aria-invalid="true"] {
+  border-color: var(--f-danger);
+  background: color-mix(in srgb, var(--f-danger) 6%, transparent);
+}
+
+.fx-field[aria-invalid="true"]:focus-visible {
+  outline-color: color-mix(in srgb, var(--f-danger) 38%, transparent);
+}
+
+.fx-field:disabled,
+.fx-field[data-state="disabled"] {
+  border-color: var(--f-border);
+  background: color-mix(in srgb, var(--f-ink) 2%, transparent);
+  color: var(--f-ink-muted);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-btn,
+  .fx-field {
+    transition-duration: 0.01ms;
+  }
+
+  .fx-spinner {
+    animation-duration: 2.4s;
+  }
+}

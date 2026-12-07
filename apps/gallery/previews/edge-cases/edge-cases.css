@@ -1,0 +1,11 @@
+/*
+ * Scroll containers in the edge-case previews. A classic 15px scrollbar eats a visible
+ * slice of a 320px pane, and the default grey fights both themes, so these rows opt into
+ * a thin scrollbar and stop scroll chaining at the container edge.
+ */
+
+.fx-scroll {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--f-ink) 32%, transparent) transparent;
+}

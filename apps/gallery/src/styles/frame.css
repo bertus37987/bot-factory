@@ -1,0 +1,101 @@
+/*
+ * Frame document styles. This file is the only thing the frame owns: the shell's stylesheet
+ * never loads here, which is the whole point of rendering a preview in its own document.
+ */
+
+:root {
+  color-scheme: dark;
+  --g-zoom: 1;
+  --f-bg: #0c0c0d;
+  --f-ink: #ece9e4;
+  --f-ink-muted: #a8a29a;
+  --f-border: #2a2825;
+  --f-danger: #d9736a;
+  --f-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --f-bg: #ffffff;
+  --f-ink: #1b1917;
+  --f-ink-muted: #5f5a54;
+  --f-border: #e2ded8;
+  --f-danger: #a8352b;
+}
+
+html {
+  zoom: var(--gallery-zoom, 1);
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--f-bg);
+  color: var(--f-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Geist Variable", sans-serif;
+  font-size: 14px;
+}
+
+#root {
+  min-height: 100%;
+}
+
+/* kind="element": centred on a padded canvas, never scroll-locked. */
+html[data-kind="element"] body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+html[data-kind="element"] #root {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* kind="page": fills the frame and scrolls internally. */
+html[data-kind="page"] body,
+html[data-kind="page"] #root {
+  height: 100%;
+  padding: 0;
+  display: block;
+  overflow: auto;
+}
+
+/* Failure surface --------------------------------------------------------- */
+
+.frame-failure {
+  margin: 24px;
+  padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--f-danger) 40%, var(--f-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--f-danger) 8%, transparent);
+}
+
+.frame-failure-title {
+  margin: 0 0 8px;
+  color: var(--f-danger);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.frame-failure-message {
+  margin: 0;
+  color: var(--f-ink);
+  font-family: var(--f-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.frame-failure-hint {
+  margin: 10px 0 0;
+  color: var(--f-ink-muted);
+  font-family: var(--f-mono);
+  font-size: 11px;
+}
