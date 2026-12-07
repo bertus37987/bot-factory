@@ -1,0 +1,202 @@
+/*
+ * Gallery shell foundation: tokens, layout, and the primitives both chrome and stage share.
+ *
+ * Palette is deliberately narrow — warm neutral grounds, one amber accent used only for
+ * selection and focus. No gradients on surfaces, no shadow stacks, no violet.
+ */
+
+:root {
+  color-scheme: dark;
+
+  --g-bg: #0c0c0d;
+  --g-surface: #131211;
+  --g-surface-raised: #181716;
+  --g-surface-hover: #201f1d;
+  --g-border: #2a2825;
+  --g-border-strong: #3a3733;
+
+  --g-ink: #ece9e4;
+  --g-ink-muted: #a8a29a;
+  --g-ink-faint: #7c766e;
+
+  --g-accent: #e0873f;
+  --g-accent-ink: #17130e;
+
+  --g-radius-sm: 6px;
+  --g-radius-md: 10px;
+  --g-radius-lg: 14px;
+
+  --g-font: "Geist Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --g-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+
+  --g-sidebar-width: 300px;
+  --g-toolbar-height: 64px;
+  --g-statusbar-height: 32px;
+  --g-ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --g-bg: #f8f7f5;
+  --g-surface: #ffffff;
+  --g-surface-raised: #f2f1ee;
+  --g-surface-hover: #eceae6;
+  --g-border: #e2ded8;
+  --g-border-strong: #cdc7bf;
+
+  --g-ink: #1b1917;
+  --g-ink-muted: #5f5a54;
+  --g-ink-faint: #86807a;
+
+  --g-accent: #b4541c;
+  --g-accent-ink: #ffffff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--g-bg);
+  color: var(--g-ink);
+  font-family: var(--g-font);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  height: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--g-accent);
+  outline-offset: 2px;
+}
+
+.gallery-shell {
+  display: grid;
+  grid-template-columns: var(--g-sidebar-width) minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
+}
+
+.gallery-main {
+  display: grid;
+  grid-template-rows: var(--g-toolbar-height) minmax(0, 1fr) var(--g-statusbar-height);
+  min-width: 0;
+  background: var(--g-bg);
+}
+
+/* Shared primitives ------------------------------------------------------- */
+
+.gallery-btn,
+.gallery-select {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--g-border);
+  border-radius: var(--g-radius-sm);
+  background: var(--g-surface);
+  color: var(--g-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 140ms var(--g-ease), border-color 140ms var(--g-ease), transform 90ms var(--g-ease);
+}
+
+.gallery-btn:hover,
+.gallery-select:hover {
+  background: var(--g-surface-hover);
+  border-color: var(--g-border-strong);
+}
+
+.gallery-btn:active {
+  transform: scale(0.97);
+}
+
+.gallery-btn-badge {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--g-surface-raised);
+  color: var(--g-ink-muted);
+  font-family: var(--g-mono);
+  font-size: 10px;
+}
+
+.gallery-status-chip {
+  padding: 3px 8px;
+  border: 1px solid var(--g-border);
+  border-radius: 999px;
+  font-family: var(--g-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--g-ink-faint);
+}
+
+.gallery-status-chip[data-status="ready"] {
+  border-color: color-mix(in srgb, var(--g-accent) 45%, var(--g-border));
+  color: var(--g-accent);
+}
+
+.gallery-status-chip[data-status="error"] {
+  border-color: #7a3a35;
+  color: #d9736a;
+}
+
+.gallery-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+/* Status bar -------------------------------------------------------------- */
+
+.gallery-statusbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 14px;
+  border-top: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-ink-faint);
+  font-family: var(--g-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.gallery-statusbar-hint {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Hover gating: touch devices must not keep a stuck hover state ----------- */
+
+@media (hover: none) {
+  .gallery-btn:hover,
+  .gallery-select:hover {
+    background: var(--g-surface);
+    border-color: var(--g-border);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

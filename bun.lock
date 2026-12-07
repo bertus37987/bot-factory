@@ -22,6 +22,20 @@
       "name": "@bot-factory/desktop",
       "version": "0.1.0",
     },
+    "apps/gallery": {
+      "name": "@bot-factory/gallery",
+      "version": "0.1.0",
+      "dependencies": {
+        "react": "19.1.0",
+        "react-dom": "19.1.0",
+      },
+      "devDependencies": {
+        "@types/react": "19.1.4",
+        "@types/react-dom": "19.1.5",
+        "@vitejs/plugin-react": "4.5.0",
+        "vite": "6.3.5",
+      },
+    },
     "apps/web": {
       "name": "@bot-factory/web",
       "version": "0.1.0",
@@ -116,6 +130,8 @@
     "@bot-factory/daemon": ["@bot-factory/daemon@workspace:apps/daemon"],
 
     "@bot-factory/desktop": ["@bot-factory/desktop@workspace:apps/desktop"],
+
+    "@bot-factory/gallery": ["@bot-factory/gallery@workspace:apps/gallery"],
 
     "@bot-factory/shared": ["@bot-factory/shared@workspace:packages/shared"],
 

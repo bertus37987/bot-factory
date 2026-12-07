@@ -11,7 +11,8 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
-      "@bot-factory/shared": ["packages/shared/src/index.ts"]
+      "@bot-factory/shared": ["packages/shared/src/index.ts"],
+      "@gallery/*": ["apps/gallery/src/*"]
     }
   },
   "include": [
@@ -19,6 +20,9 @@
     "apps/daemon/src/**/*.ts",
     "apps/web/src/**/*.ts",
     "apps/web/src/**/*.tsx",
+    "apps/gallery/src/**/*.ts",
+    "apps/gallery/src/**/*.tsx",
+    "apps/gallery/previews/**/*.tsx",
     "tests/**/*.ts"
   ]
 }

@@ -1,0 +1,298 @@
+/*
+ * Canvas styles: the single-preview stage and the grid contact sheet.
+ *
+ * Every colour, radius and easing token comes from gallery.css. The only local property is
+ * the canvas shadow, which needs a different weight per theme rather than a new palette.
+ */
+
+/* Stage -------------------------------------------------------------------- */
+
+.gallery-stage {
+  --g-canvas-shadow: 0 22px 48px -34px rgb(0 0 0 / 0.9);
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--g-bg);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    color-mix(in srgb, var(--g-border-strong) 62%, transparent) 1px,
+    transparent 0
+  );
+  background-size: 24px 24px;
+}
+
+:root[data-theme="light"] .gallery-stage {
+  --g-canvas-shadow: 0 18px 38px -30px rgb(48 38 28 / 0.38);
+}
+
+.gallery-stage-scroll {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  padding: 20px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--g-border-strong) transparent;
+}
+
+.gallery-canvas {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 0;
+  margin-inline: auto;
+  overflow: hidden;
+  border: 1px solid var(--g-border-strong);
+  border-radius: var(--g-radius-md);
+  background: var(--g-surface);
+  box-shadow: var(--g-canvas-shadow);
+}
+
+/* Empty and error surfaces ------------------------------------------------- */
+
+.gallery-stage-empty,
+.gallery-grid-empty {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.gallery-stage.gallery-stage-empty,
+.gallery-grid.gallery-grid-empty {
+  display: grid;
+  place-items: center;
+}
+
+.gallery-empty {
+  max-width: 52ch;
+  text-align: center;
+}
+
+.gallery-empty-title {
+  margin: 0 0 6px;
+  color: var(--g-ink);
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+}
+
+.gallery-empty-hint {
+  margin: 0;
+  color: var(--g-ink-faint);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.gallery-empty-hint kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--g-border);
+  border-radius: 4px;
+  background: var(--g-surface);
+  color: var(--g-ink-muted);
+  font-family: var(--g-mono);
+  font-size: 10.5px;
+}
+
+/* Grid --------------------------------------------------------------------- */
+
+/*
+ * `contain: size` is load bearing. Without it the sheet's own content height feeds the shell's
+ * `minmax(0, 1fr)` row, which grows to the full 13k of cells and the sheet can never scroll.
+ * With it, the box takes its height from the row and the cells scroll inside.
+ */
+.gallery-grid {
+  contain: size;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--g-bg);
+}
+
+.gallery-grid-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  /* Rows are sized by the cells, never by what happens to be mounted in them. */
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 18px;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 20px;
+  overflow: hidden auto;
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--g-border-strong) transparent;
+}
+
+.gallery-cell {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--g-border);
+  border-radius: var(--g-radius-md);
+  background: var(--g-surface);
+  transition: border-color 140ms var(--g-ease), background-color 140ms var(--g-ease), transform 90ms var(--g-ease);
+}
+
+.gallery-cell-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px 8px;
+  border-bottom: 1px solid var(--g-border);
+  background: var(--g-surface);
+}
+
+.gallery-cell-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--g-ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gallery-cell-folder {
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--g-ink-faint);
+  font-family: var(--g-mono);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The body owns the cell height, mounted or not, so a frame never shifts the sheet. */
+.gallery-cell-body {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  min-height: 150px;
+  overflow: hidden;
+  background: var(--g-bg);
+}
+
+.gallery-cell-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  opacity: 0;
+  transition: opacity 180ms var(--g-ease);
+}
+
+.gallery-cell-frame[data-loaded="true"] {
+  opacity: 1;
+}
+
+.gallery-cell-queued {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: color-mix(in srgb, var(--g-ink-faint) 60%, transparent);
+  font-family: var(--g-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* The button is the cell: it spans the head and the body, so the frame underneath stays inert. */
+.gallery-cell-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+}
+
+/* Cell radius clips the global ring, so the focus ring is drawn just inside the border. */
+.gallery-cell-hit:focus-visible {
+  outline: 2px solid var(--g-accent);
+  outline-offset: -3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gallery-cell:hover {
+    border-color: var(--g-border-strong);
+    background: var(--g-surface-hover);
+  }
+
+  .gallery-cell:hover .gallery-cell-head {
+    background: var(--g-surface-hover);
+  }
+
+  .gallery-cell:hover .gallery-cell-title {
+    color: var(--g-ink);
+  }
+}
+
+.gallery-cell:active {
+  transform: scale(0.994);
+}
+
+/* Selection outranks hover: accent rule on the top edge plus an accent border and ring. */
+.gallery-cell[data-selected="true"] {
+  border-color: color-mix(in srgb, var(--g-accent) 55%, var(--g-border-strong));
+  background: var(--g-surface-raised);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g-accent) 45%, transparent);
+}
+
+.gallery-cell[data-selected="true"] .gallery-cell-head {
+  background: color-mix(in srgb, var(--g-accent) 9%, var(--g-surface-raised));
+}
+
+.gallery-cell[data-selected="true"] .gallery-cell-title {
+  color: var(--g-ink);
+}
+
+.gallery-cell[data-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 2;
+  height: 2px;
+  background: var(--g-accent);
+}
+
+.gallery-cell:has(.gallery-cell-hit:focus-visible) {
+  border-color: var(--g-accent);
+}
+
+/* Narrow windows: keep the cells readable and give the canvas back its room. */
+@media (max-width: 900px) {
+  .gallery-grid-list {
+    gap: 14px;
+    padding: 14px;
+  }
+
+  .gallery-stage-scroll {
+    padding: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gallery-cell,
+  .gallery-cell-frame {
+    transition: none;
+  }
+
+  .gallery-cell:active {
+    transform: none;
+  }
+}

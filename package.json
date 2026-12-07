@@ -11,6 +11,8 @@
     "dev:daemon:isolated": "bun apps/daemon/src/cli/devIsolated.ts",
     "dev:web": "bun run --cwd apps/web dev",
     "build:web": "bun run --cwd apps/web build",
+    "dev:gallery": "bun run --cwd apps/gallery dev",
+    "build:gallery": "bun run --cwd apps/gallery build",
     "start": "bun apps/daemon/src/index.ts",
     "doctor": "bun apps/daemon/src/cli/doctor.ts",
     "typecheck": "bun x tsc --noEmit",
