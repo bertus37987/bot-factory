@@ -1,12 +1,18 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { writeFileAtomicVerified } from "../fs/atomicRename";
 import { dirname, join, resolve } from "node:path";
 import type { DecisionRecord, ProjectRecord } from "@bot-factory/shared";
+import {
+  escapeInlineToken,
+  escapeSingleLine,
+  mergePlanDecisionsSection,
+  type PlanDecisionEntry,
+  renderPlanDecisionsSection as renderPlanEntries,
+  writePlanDecisionsSection,
+} from "./planDecisions";
 
 export const DECISIONS_LEDGER_REL_PATH = ".botfactory/decisions.json";
 export const PLAN_MD_REL_PATH = "Plan.md";
-
-const PLAN_START_MARKER = "<!-- BOT_FACTORY_DECISIONS_START -->";
-const PLAN_END_MARKER = "<!-- BOT_FACTORY_DECISIONS_END -->";
 
 const ALWAYS_INCLUDE_CATEGORIES = new Set(["architecture", "security", "design", "ux", "core"]);
 const STOPWORDS = new Set([
@@ -34,153 +40,47 @@ const STOPWORDS = new Set([
   "only",
 ]);
 
-function renameSyncWithRetry(tmpPath: string, targetPath: string): void {
-  const retryCodes = new Set(["EPERM", "EBUSY", "EACCES"]);
-  for (let attempt = 0; attempt < 6; attempt++) {
-    try {
-      renameSync(tmpPath, targetPath);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (!code || !retryCodes.has(code) || attempt === 5) {
-        throw err;
-      }
-      // Short synchronous spin backoff for transient Windows AV/editor file locks.
-      const until = Date.now() + 25 * (attempt + 1);
-      while (Date.now() < until) {
-        // busy wait
-      }
-    }
-  }
-}
-
 function writeFileAtomically(targetPath: string, content: string): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  try {
-    writeFileSync(tmpPath, content, "utf8");
-    renameSyncWithRetry(tmpPath, targetPath);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // Best-effort temp cleanup
-    }
-    throw err;
-  }
+  // decisions.json mirrors the SQLite rows, so a transient lock may retry in the
+  // background: the locked decision itself is already committed.
+  writeFileAtomicVerified(targetPath, content, { lockPolicy: "defer" });
 }
 
-function neutralizePlanMarkers(value: string): string {
-  return value
-    .replaceAll(PLAN_START_MARKER, "[BOT_FACTORY_DECISIONS_START]")
-    .replaceAll(PLAN_END_MARKER, "[BOT_FACTORY_DECISIONS_END]");
+function toPlanDecisionEntry(decision: DecisionRecord): PlanDecisionEntry {
+  const provenance: string[] = [`by=${decision.createdBy}`, `source=${decision.sourceKind}`];
+  if (decision.sourceMessageId) provenance.push(`msg=${decision.sourceMessageId}`);
+  if (decision.sourceWidgetId) provenance.push(`widget=${decision.sourceWidgetId}`);
+  if (decision.sourceAnnotationId) provenance.push(`ann=${decision.sourceAnnotationId}`);
+  return {
+    id: decision.id,
+    title: decision.title,
+    summary: decision.summary,
+    category: decision.category,
+    status: decision.status,
+    supersededBy: decision.supersededBy,
+    tags: decision.tags,
+    provenance,
+    artifactSnippet: decision.artifactSnippet,
+    userComments: decision.userComments,
+  };
 }
 
-function escapeSingleLine(value: string): string {
-  return neutralizePlanMarkers(value).replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function escapeInlineToken(value: string): string {
-  return escapeSingleLine(value).replace(/`/g, "'");
-}
-
-function computeSafeBacktickFence(snippet: string): string {
-  const runs = snippet.match(/`+/g) ?? [];
-  let maxLen = 2;
-  for (const run of runs) {
-    if (run.length > maxLen) maxLen = run.length;
-  }
-  return "`".repeat(maxLen + 1);
-}
-
+/** Thin adapter: the block itself is rendered by the one writer in `planDecisions.ts`. */
 export function renderPlanDecisionsSection(decisions: DecisionRecord[]): string {
-  const locked = decisions.filter((d) => d.status === "locked").sort((a, b) => a.seqNum - b.seqNum);
-  const superseded = decisions.filter((d) => d.status === "superseded").sort((a, b) => a.seqNum - b.seqNum);
-
-  const lines: string[] = [
-    PLAN_START_MARKER,
-    "## Locked Decisions",
-    "",
-    "_Managed automatically from `.botfactory/decisions.json`. These user decisions are binding canon; workers and reviewers must not deviate silently._",
-    "",
-  ];
-
-  if (locked.length === 0) {
-    lines.push("- _No locked decisions yet._", "");
-  } else {
-    for (const d of locked) {
-      const cleanTags = d.tags.map((t) => escapeInlineToken(t)).filter(Boolean);
-      const tagsSuffix = cleanTags.length > 0 ? ` \`[${cleanTags.join(", ")}]\`` : "";
-      const provParts: string[] = [`by=${escapeInlineToken(d.createdBy)}`, `source=${escapeInlineToken(d.sourceKind)}`];
-      if (d.sourceMessageId) provParts.push(`msg=${escapeInlineToken(d.sourceMessageId)}`);
-      if (d.sourceWidgetId) provParts.push(`widget=${escapeInlineToken(d.sourceWidgetId)}`);
-      if (d.sourceAnnotationId) provParts.push(`ann=${escapeInlineToken(d.sourceAnnotationId)}`);
-
-      lines.push(`### ${d.id}: ${escapeSingleLine(d.title)}`);
-      lines.push(
-        `- **Category:** \`${escapeInlineToken(d.category)}\`${tagsSuffix} | **Status:** \`locked\` | **Provenance:** ${provParts.join(", ")}`,
-      );
-      lines.push(`- **Decision:** ${escapeSingleLine(d.summary)}`);
-      if (d.userComments?.trim()) {
-        lines.push(`- **User Comments:** ${escapeSingleLine(d.userComments)}`);
-      }
-      if (d.artifactSnippet?.trim()) {
-        const snippet = neutralizePlanMarkers(d.artifactSnippet.trim()).slice(0, 4000);
-        const fence = computeSafeBacktickFence(snippet);
-        lines.push("- **Locked Artifact / Tokens:**");
-        lines.push(fence);
-        lines.push(snippet);
-        lines.push(fence);
-      }
-      lines.push("");
-    }
-  }
-
-  if (superseded.length > 0) {
-    lines.push("### Superseded Decisions", "");
-    for (const d of superseded) {
-      const ptr = d.supersededBy ? ` -> superseded by **${d.supersededBy}**` : "";
-      lines.push(`- ~~**${d.id}**: ${escapeSingleLine(d.title)}~~${ptr}`);
-    }
-    lines.push("");
-  }
-
-  lines.push(PLAN_END_MARKER);
-  return lines.join("\n");
+  const sorted = [...decisions].sort((a, b) => a.seqNum - b.seqNum);
+  return renderPlanEntries(sorted.map(toPlanDecisionEntry));
 }
 
+/** Thin adapter: merging, marker checks and duplicate cleanup live in `planDecisions.ts`. */
 export function mergePlanMarkdown(
   existingContent: string | null,
   projectName: string,
   decisions: DecisionRecord[],
 ): string {
-  const renderedBlock = renderPlanDecisionsSection(decisions);
-  if (!existingContent?.trim()) {
-    return `# Plan — ${escapeSingleLine(projectName)}\n\n${renderedBlock}\n`;
-  }
-
-  let normalized = existingContent.replace(/\r\n/g, "\n");
-  const firstStart = normalized.indexOf(PLAN_START_MARKER);
-  if (firstStart !== -1) {
-    const firstEnd = normalized.indexOf(PLAN_END_MARKER, firstStart + PLAN_START_MARKER.length);
-    if (firstEnd !== -1) {
-      const before = normalized.slice(0, firstStart).trimEnd();
-      let after = normalized.slice(firstEnd + PLAN_END_MARKER.length);
-      // Clean up any accidental duplicate managed blocks in the tail.
-      while (true) {
-        const dupStart = after.indexOf(PLAN_START_MARKER);
-        if (dupStart === -1) break;
-        const dupEnd = after.indexOf(PLAN_END_MARKER, dupStart + PLAN_START_MARKER.length);
-        if (dupEnd === -1) break;
-        after = `${after.slice(0, dupStart).trimEnd()}\n\n${after.slice(dupEnd + PLAN_END_MARKER.length).trimStart()}`;
-      }
-      const parts = [before, renderedBlock, after.trimStart()].filter((part) => part.length > 0);
-      return `${parts.join("\n\n")}\n`;
-    }
-  }
-
-  normalized = normalized.trimEnd();
-  return `${normalized}\n\n${renderedBlock}\n`;
+  const sorted = [...decisions].sort((a, b) => a.seqNum - b.seqNum);
+  return mergePlanDecisionsSection(existingContent, sorted.map(toPlanDecisionEntry), {
+    planTitle: `Plan — ${projectName}`,
+  });
 }
 
 export function syncDecisionLedgerToRepo(
@@ -212,9 +112,9 @@ export function syncDecisionLedgerToRepo(
 
   writeFileAtomically(ledgerPath, `${JSON.stringify(ledgerPayload, null, 2)}\n`);
 
-  const existingPlan = existsSync(planPath) ? readFileSync(planPath, "utf8") : null;
-  const mergedPlan = mergePlanMarkdown(existingPlan, project.name, sorted);
-  writeFileAtomically(planPath, mergedPlan);
+  writePlanDecisionsSection(planPath, sorted.map(toPlanDecisionEntry), {
+    planTitle: `Plan — ${project.name}`,
+  });
 
   return { ledgerPath, planPath };
 }

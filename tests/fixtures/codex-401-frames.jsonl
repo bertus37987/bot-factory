@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"01a25774-1920-7201-bbfd-7fd136199625"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `gpt-5-codex` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5 (unexpected status 401 Unauthorized: Invalid credential, url: https://opencode.ai/inference/go/v1/responses, cf-ray: a66eb16008ac364f-FRA)"}
+{"type":"error","message":"Reconnecting... 2/5 (unexpected status 401 Unauthorized: Invalid credential, url: https://opencode.ai/inference/go/v1/responses, cf-ray: a66eb16db9f5b18f-FRA)"}
+{"type":"error","message":"Reconnecting... 3/5 (unexpected status 401 Unauthorized: Invalid credential, url: https://opencode.ai/inference/go/v1/responses, cf-ray: a66eb17b8a01dc88-FRA)"}
+{"type":"error","message":"Reconnecting... 4/5 (unexpected status 401 Unauthorized: Invalid credential, url: https://opencode.ai/inference/go/v1/responses, cf-ray: a66eb18d6e3f79fb-FRA)"}
+{"type":"error","message":"Reconnecting... 5/5 (unexpected status 401 Unauthorized: Invalid credential, url: https://opencode.ai/inference/go/v1/responses, cf-ray: a66eb1a7ab6cdba5-FRA)"}
+{"type":"error","message":"unexpected status 401 Unauthorized: Invalid credential, url: https://opencode.ai/inference/go/v1/responses, cf-ray: a66eb1de8f532580-FRA"}
+{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Invalid credential, url: https://opencode.ai/inference/go/v1/responses, cf-ray: a66eb1de8f532580-FRA"}}

@@ -11,10 +11,8 @@ permissions:
 
 jobs:
   verify:
-    name: Typecheck, Lint, Build & Tests
+    name: Typecheck, Lint & Tests
     runs-on: ubuntu-latest
-    env:
-      BOT_FACTORY_SKIP_PLAYWRIGHT: "1"
 
     steps:
       - name: Checkout repository
@@ -26,14 +24,11 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Typecheck monorepo
+      - name: Typecheck backend
         run: bun run typecheck
 
       - name: Lint with Biome
         run: bun run lint
 
-      - name: Build Studio Web UI
-        run: bun run build:web
-
-      - name: Run integration and security tests
+      - name: Run backend integration and security tests
         run: bun test tests

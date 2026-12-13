@@ -372,21 +372,10 @@ describe("Phase 1 — Security, Parallelism, Immediate Control Abort & Recovery"
     expect(pongMsg.kind).toBe("pong");
     cookieWs.close();
 
-    // 4. Windows cross-drive static traversal must be rejected (403), never reading outside apps/web/dist.
-    // Cross-drive paths only exist on win32. Off Windows, "/D:/secret.txt" is an ordinary unknown path
-    // that legitimately falls through to the SPA fallback, so asserting 403 there tests nothing and
-    // fails CI. Same guard convention as the junction/symlink blocks below.
-    if (process.platform === "win32") {
-      // The 403s below only mean anything when the SPA fallback can serve apps/web/dist/index.html:
-      // without a build, an unknown path never reaches the static handler and this reads as a
-      // security regression. Assert the build precondition so a missing build reports itself.
-      if (!existsSync(join(import.meta.dir, "..", "apps", "web", "dist", "index.html"))) {
-        throw new Error("apps/web/dist/index.html missing — run `bun run build:web` before `bun test tests`");
-      }
-      for (const crossDrivePath of ["/D:/secret.txt", "/C:/Windows/win.ini", "/%43%3a/Windows/win.ini"]) {
-        const res = await fetch(`${app.url}${crossDrivePath}`);
-        expect(res.status).toBe(403);
-      }
+    // 4. Headless daemon never serves static files or host paths on traversal probes.
+    for (const probePath of ["/D:/secret.txt", "/C:/Windows/win.ini", "/%43%3a/Windows/win.ini", "/../../etc/passwd"]) {
+      const res = await fetch(`${app.url}${probePath}`);
+      expect([400, 403, 404]).toContain(res.status);
     }
 
     // 5. Artifact endpoint carries sandbox CSP + nosniff

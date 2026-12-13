@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { writeFileAtomicVerified } from "./fs/atomicRename";
 import { HubConfigSchema, type HubConfig } from "@bot-factory/shared";
 
 export function expandHome(inputPath: string): string {
@@ -9,6 +10,22 @@ export function expandHome(inputPath: string): string {
     return join(homedir(), inputPath.slice(2));
   }
   return resolve(inputPath);
+}
+
+/**
+ * Renders a resolved absolute path the way a person reads it: home-relative when it
+ * really lives under the home directory, absolute otherwise.
+ *
+ * This is the single place that decides how a daemon path is shown to a user or to an
+ * agent. Nothing may hardcode `~/bot-factory`: with `BOT_FACTORY_ROOT` pointed at
+ * `.dev-runtime` (or any custom root) that literal names a directory the daemon never
+ * touches.
+ */
+export function renderHomeRelativePath(absPath: string, home: string = homedir()): string {
+  const resolved = resolve(expandHome(absPath));
+  const rel = relative(resolve(home), resolved);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return resolved;
+  return `~/${rel.split(sep).join("/")}`;
 }
 
 export type ConfigSourceKind = "primary" | "system_example" | "bundled_example" | "inline_defaults";
@@ -57,37 +74,9 @@ export interface ResolvedHubConfigInspection {
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_LINE_RE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 
-function renameSyncWithRetry(src: string, dst: string, maxRetries = 4, backoffMs = 50): void {
-  const sab = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(src, dst);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if ((code === "EPERM" || code === "EBUSY") && attempt < maxRetries) {
-        Atomics.wait(sab, 0, 0, backoffMs);
-        continue;
-      }
-      throw err;
-    }
-  }
-}
-
 function atomicWriteFile(targetPath: string, content: string, mode = 0o600): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  const tmp = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
-  try {
-    writeFileSync(tmp, content, { encoding: "utf8", mode });
-    renameSyncWithRetry(tmp, targetPath);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
+  // A setting is the user's decision, so the call throws unless the bytes are live.
+  writeFileAtomicVerified(targetPath, content, { mode, lockPolicy: "fail" });
 }
 
 /** Validate and atomically persist a HubConfig JSON file to disk. */

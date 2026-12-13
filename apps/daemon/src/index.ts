@@ -232,6 +232,8 @@ export function startBotFactoryDaemon(overrides?: {
   dbPath?: string;
   port?: number;
   desktopAdapter?: AgentDesktopAdapter;
+  /** Overrides the harness binary lookup of `POST /api/harness/connect`. */
+  harnessWhich?: (command: string) => string | null;
 }): BotFactoryApp {
   const runtimeCfg = loadHubConfig(overrides);
   const scrubber = new SecretScrubber(runtimeCfg.secrets);
@@ -266,7 +268,16 @@ export function startBotFactoryDaemon(overrides?: {
   );
   const desktopAdapter = overrides?.desktopAdapter ?? new AgentDesktopAdapter({ scrubber });
   engine.setDesktopAdapter(desktopAdapter);
-  const server = new DaemonServer(runtimeCfg, db, core, engine, memory, scrubber, desktopAdapter);
+  const server = new DaemonServer(
+    runtimeCfg,
+    db,
+    core,
+    engine,
+    memory,
+    scrubber,
+    desktopAdapter,
+    overrides?.harnessWhich,
+  );
 
   const { port, url } = server.start();
   engine.setBoundPort(port);

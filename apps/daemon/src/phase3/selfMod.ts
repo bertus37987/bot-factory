@@ -1,3 +1,4 @@
+import { AtomicWriteNotAppliedError, writeFileAtomicVerified } from "../fs/atomicRename";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -6,12 +7,11 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   HubConfigSchema,
@@ -38,6 +38,32 @@ const PLAINTEXT_SECRET_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }>
 ];
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const IMMUTABLE_HUB_KEYS = ["rootDir", "dbPath", "secretsEnvPath", "defaultProjectsDir"] as const;
+/**
+ * Env keys that rewrite how a child process is loaded or resolved. A provider
+ * `env` map reaching any of these turns a config patch into code execution
+ * (loader injection, PATH shadowing, startup hooks), so they stay operator-only.
+ */
+const FORBIDDEN_PROVIDER_ENV_KEYS: ReadonlySet<string> = new Set([
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SHELL",
+  "IFS",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "RUBYOPT",
+  "PERL5OPT",
+]);
+const FORBIDDEN_PROVIDER_ENV_PREFIXES = ["LD_", "DYLD_", "PYTHON"] as const;
+
+export function isForbiddenProviderEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  if (FORBIDDEN_PROVIDER_ENV_KEYS.has(upper)) return true;
+  return FORBIDDEN_PROVIDER_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 
 function scanForEmbeddedSecrets(
   value: unknown,
@@ -158,6 +184,11 @@ export function validateOpenByosConfigPatch(
       for (const envKey of Object.keys(provider.env)) {
         if (!ENV_VAR_NAME_RE.test(envKey)) {
           errors.push(`provider "${providerId}" env key "${envKey}" is not a valid env var name`);
+        }
+        if (isForbiddenProviderEnvKey(envKey)) {
+          errors.push(
+            `provider_env_forbidden_key: provider "${providerId}" env key "${envKey}" would override the child process execution environment`,
+          );
         }
       }
     }
@@ -300,23 +331,6 @@ export function loadActivePluginBlocks(pluginsDir: string): Array<{ id: string; 
     }
   }
   return blocks;
-}
-
-function renameSyncWithRetry(src: string, dst: string, maxRetries = 4, backoffMs = 50): void {
-  const sab = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(src, dst);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if ((code === "EPERM" || code === "EBUSY") && attempt < maxRetries) {
-        Atomics.wait(sab, 0, 0, backoffMs);
-        continue;
-      }
-      throw err;
-    }
-  }
 }
 
 export class SelfModManager {
@@ -520,15 +534,41 @@ export class SelfModManager {
     };
     writeFileSync(join(backupPath, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
 
-    this.atomicWrite(proposal.livePath, stagedBytes);
+    try {
+      this.atomicWrite(proposal.livePath, stagedBytes);
+      if (proposal.kind === "plugin" && stagedManifestBytes) {
+        this.atomicWrite(join(dirname(proposal.livePath), "manifest.json"), stagedManifestBytes);
+      }
+    } catch (err) {
+      // A promotion whose bytes never landed is exactly what the check below reports.
+      if (err instanceof AtomicWriteNotAppliedError) throw new Error("selfmod_promotion_not_applied");
+      throw err;
+    }
+
+    // The write only returned because the bytes are live, and the record claims
+    // "promoted" only after this check passes.
+    this.assertLiveBytes(proposal.livePath, stagedBytes);
     if (proposal.kind === "plugin" && stagedManifestBytes) {
-      this.atomicWrite(join(dirname(proposal.livePath), "manifest.json"), stagedManifestBytes);
+      this.assertLiveBytes(join(dirname(proposal.livePath), "manifest.json"), stagedManifestBytes);
     }
 
     proposal.backupPath = backupPath;
     proposal.status = "promoted";
     proposal.updatedAt = Date.now();
     return { backupPath };
+  }
+
+  /** Fails closed when the live file does not hold exactly the staged bytes. */
+  private assertLiveBytes(livePath: string, expected: Buffer): void {
+    let actual: Buffer | null = null;
+    try {
+      actual = existsSync(livePath) ? readFileSync(livePath) : null;
+    } catch {
+      actual = null;
+    }
+    if (!actual || !actual.equals(expected)) {
+      throw new Error("selfmod_promotion_not_applied");
+    }
   }
 
   public rollbackProposal(proposal: SelfModProposalRecord): void {
@@ -588,18 +628,7 @@ export class SelfModManager {
   }
 
   private atomicWrite(targetPath: string, bytes: Buffer): void {
-    mkdirSync(dirname(targetPath), { recursive: true });
-    const tmp = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
-    try {
-      writeFileSync(tmp, bytes);
-      renameSyncWithRetry(tmp, targetPath);
-    } catch (err) {
-      try {
-        rmSync(tmp, { force: true });
-      } catch {
-        // ignore cleanup failure
-      }
-      throw err;
-    }
+    // Promotion is a claim about a live file: this throws unless the bytes are live.
+    writeFileAtomicVerified(targetPath, bytes, { lockPolicy: "fail" });
   }
 }

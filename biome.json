@@ -28,22 +28,6 @@
     "enabled": true,
     "rules": {
       "preset": "recommended",
-      "a11y": {
-        "useValidAriaRole": {
-          "level": "error",
-          "options": {
-            "ignoreNonDom": true
-          }
-        },
-        "noAutofocus": "off",
-        "noStaticElementInteractions": "warn",
-        "useKeyWithClickEvents": "warn",
-        "useAriaPropsSupportedByRole": "warn",
-        "useSemanticElements": "warn"
-      },
-      "correctness": {
-        "useExhaustiveDependencies": "warn"
-      },
       "suspicious": {
         "noImplicitAnyLet": "off",
         "noAssignInExpressions": "off",

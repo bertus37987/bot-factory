@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
-import { SecretScrubber } from "../config";
+import { renderHomeRelativePath, SecretScrubber } from "../config";
 import { globalProviderQuotaStore } from "./quotaTelemetry";
 import type {
   AgentRuntime,
@@ -1883,7 +1883,7 @@ export class NativeHttpRuntime implements AgentRuntime {
       ],
     };
 
-    let reply = `[${spec.provider}/${spec.model} · local-sim] Processed request in ${spec.cwd}: "${userText.slice(0, 160)}". Workspace entries observed: ${files.length}.${scriptedToolSummary} Set API key in ~/bot-factory/system/secrets.env for live remote model calls.`;
+    let reply = `[${spec.provider}/${spec.model} · local-sim] Processed request in ${spec.cwd}: "${userText.slice(0, 160)}". Workspace entries observed: ${files.length}.${scriptedToolSummary} Set API key in ${renderHomeRelativePath(this.config.hub.secretsEnvPath)} for live remote model calls.`;
     if (userText.includes("Independently verify") && userText.includes("VERDICT")) {
       const checksPassed =
         userText.includes("All objective checks passed.") || userText.includes("All static checks passed.");

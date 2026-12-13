@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "no
 import { dirname, join } from "node:path";
 import type { HubConfig } from "@bot-factory/shared";
 import { SecretScrubber } from "../config";
+import { isForbiddenProviderEnvKey } from "../phase3/selfMod";
 import type {
   AgentRuntime,
   AutonomyLevel,
@@ -101,7 +102,7 @@ export function buildMinimalCliEnv(opts?: {
 
   if (opts?.providerEnv) {
     for (const [k, v] of Object.entries(opts.providerEnv)) {
-      if (k === "BOT_FACTORY_TOKEN") continue;
+      if (k === "BOT_FACTORY_TOKEN" || isForbiddenProviderEnvKey(k)) continue;
       out[k] = v;
     }
   }
@@ -202,6 +203,47 @@ interface ActiveCliSession {
   stderrStarted: boolean;
   stopping: boolean;
   closed: boolean;
+  stderrLogPath: string;
+  malformedLineCount: number;
+  consecutiveMalformedLines: number;
+  /**
+   * The last error a harness reported mid-turn, kept instead of ending the turn.
+   *
+   * codex sends up to five "Reconnecting... 401" frames and a harmless metadata
+   * warning before it gives up. Ending on the first one made the summary read
+   * "model metadata not found" while the real reason, a rejected credential,
+   * scrolled past unseen.
+   */
+  streamError: string | null;
+}
+
+/** A single NDJSON frame larger than this is treated as a runaway stream, not a message. */
+const MAX_NDJSON_LINE_BYTES = 4 * 1024 * 1024;
+/** Three unparseable frames in a row means the stream is corrupt, not chatty. */
+const MAX_CONSECUTIVE_MALFORMED_LINES = 3;
+
+/**
+ * Rebuilds frames fused together by a dropped newline (`{...}{...}`). Returns
+ * every frame on success, or null when the line cannot be fully recovered.
+ */
+function splitConcatenatedFrames(line: string): Record<string, unknown>[] | null {
+  if (!line.includes("}{")) return null;
+  const parts = line.split("}{");
+  if (parts.length < 2) return null;
+  const frames: Record<string, unknown>[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const head = i === 0 ? parts[i] : `{${parts[i]}`;
+    const candidate = i === parts.length - 1 ? head : `${head}}`;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    frames.push(parsed as Record<string, unknown>);
+  }
+  return frames;
 }
 
 export class CliStreamRuntime implements AgentRuntime {
@@ -333,9 +375,13 @@ export class CliStreamRuntime implements AgentRuntime {
       sawStreamDeltaInMsg: false,
       toolNamesById: new Map(),
       emittedDoneOrError: false,
+      streamError: null,
       stderrStarted: false,
       stopping: false,
       closed: false,
+      stderrLogPath: join(this.logsDir, `${spec.agentId}-cli-stderr.log`),
+      malformedLineCount: 0,
+      consecutiveMalformedLines: 0,
     };
 
     if (adapter === "claude") {
@@ -482,6 +528,7 @@ export class CliStreamRuntime implements AgentRuntime {
 
     state.proc = proc;
     state.stderrStarted = true;
+    state.stderrLogPath = logFile;
     void this.pumpStderr(state, proc, logFile);
     void this.pumpStdout(state, proc);
     void proc.exited.then((code) => {
@@ -493,6 +540,9 @@ export class CliStreamRuntime implements AgentRuntime {
             type: "done",
             finalText: this.scrubber.scrub(state.accumulatedText || "[Turn paused by operator]"),
           });
+        } else if (state.streamError !== null) {
+          // An error the harness already named beats an exit code.
+          this.finishTurn(state, { type: "error", message: state.streamError });
         } else if (code === 0) {
           this.finishTurn(state, { type: "done", finalText: this.scrubber.scrub(state.accumulatedText) });
         } else {
@@ -552,7 +602,11 @@ export class CliStreamRuntime implements AgentRuntime {
         idleTimer = setTimeout(() => {
           if (state.turnFinished) return;
           this.terminateProcessTreeSync(state, false);
-          this.finishTurn(state, { type: "error", message: `cli_stream_timeout:${idleTimeoutMs}ms` });
+          const timeoutMessage =
+            state.malformedLineCount > 0
+              ? `cli_stream_timeout:${idleTimeoutMs}ms after ${state.malformedLineCount} malformed frames`
+              : `cli_stream_timeout:${idleTimeoutMs}ms`;
+          this.finishTurn(state, { type: "error", message: timeoutMessage });
         }, idleTimeoutMs);
       };
       armIdleTimer();
@@ -626,6 +680,7 @@ export class CliStreamRuntime implements AgentRuntime {
           env: state.env,
         });
         state.proc = proc;
+        state.stderrLogPath = logFile;
         handle.pid = proc.pid ?? null;
 
         const promptParts: string[] = [];
@@ -662,6 +717,9 @@ export class CliStreamRuntime implements AgentRuntime {
                 type: "done",
                 finalText: this.scrubber.scrub(state.accumulatedText || "[Turn stopped by operator]"),
               });
+            } else if (state.streamError !== null) {
+              // The reason codex printed, not the exit code that followed it.
+              this.finishTurn(state, { type: "error", message: state.streamError });
             } else if (code === 0) {
               this.finishTurn(state, { type: "done", finalText: this.scrubber.scrub(state.accumulatedText) });
             } else {
@@ -766,27 +824,81 @@ export class CliStreamRuntime implements AgentRuntime {
         while (nl !== -1) {
           const line = buffer.slice(0, nl).trim();
           buffer = buffer.slice(nl + 1);
-          if (line) this.handleNdjsonLine(state, line);
+          if (line && !this.acceptNdjsonLine(state, line)) return;
           nl = buffer.indexOf("\n");
         }
+        if (buffer.length > MAX_NDJSON_LINE_BYTES) {
+          this.abortOversizedLine(state, buffer.length);
+          return;
+        }
       }
+      // A final frame without a trailing newline still belongs to this turn.
       buffer += decoder.decode();
-      if (buffer.trim()) {
-        this.handleNdjsonLine(state, buffer.trim());
+      const residual = buffer.trim();
+      if (residual) {
+        if (residual.length > MAX_NDJSON_LINE_BYTES) this.abortOversizedLine(state, residual.length);
+        else this.handleNdjsonLine(state, residual);
       }
     } catch {
       // ignore stream close
     }
   }
 
-  private handleNdjsonLine(state: ActiveCliSession, line: string): void {
-    let raw: Record<string, unknown>;
-    try {
-      raw = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return; // Ignore non-JSON stdout noise safely
+  private acceptNdjsonLine(state: ActiveCliSession, line: string): boolean {
+    if (line.length > MAX_NDJSON_LINE_BYTES) {
+      this.abortOversizedLine(state, line.length);
+      return false;
     }
+    this.handleNdjsonLine(state, line);
+    return true;
+  }
 
+  private handleNdjsonLine(state: ActiveCliSession, line: string): void {
+    let frames: Record<string, unknown>[] | null = null;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        frames = [parsed as Record<string, unknown>];
+      }
+    } catch {
+      frames = splitConcatenatedFrames(line);
+    }
+    if (!frames || frames.length === 0) {
+      this.noteMalformedLine(state, line);
+      return;
+    }
+    state.consecutiveMalformedLines = 0;
+    for (const raw of frames) this.dispatchNdjsonMessage(state, raw);
+  }
+
+  private noteMalformedLine(state: ActiveCliSession, line: string): void {
+    state.malformedLineCount += 1;
+    state.consecutiveMalformedLines += 1;
+    this.appendDiagnostic(
+      state,
+      `[ndjson] malformed frame #${state.malformedLineCount}: ${this.scrubber.scrub(line.slice(0, 400))}\n`,
+    );
+    if (state.consecutiveMalformedLines >= MAX_CONSECUTIVE_MALFORMED_LINES) {
+      state.consecutiveMalformedLines = 0;
+      this.finishTurn(state, { type: "error", message: `cli_ndjson_malformed_line:${state.malformedLineCount}` });
+    }
+  }
+
+  private appendDiagnostic(state: ActiveCliSession, text: string): void {
+    try {
+      appendFileSync(state.stderrLogPath, text, "utf8");
+    } catch {
+      // diagnostics are best-effort
+    }
+  }
+
+  private abortOversizedLine(state: ActiveCliSession, bytes: number): void {
+    this.appendDiagnostic(state, `[ndjson] frame_too_long bytes=${bytes} limit=${MAX_NDJSON_LINE_BYTES}\n`);
+    this.finishTurn(state, { type: "error", message: `cli_ndjson_line_too_long:${bytes}` });
+    this.terminateProcessTreeSync(state, false);
+  }
+
+  private dispatchNdjsonMessage(state: ActiveCliSession, raw: Record<string, unknown>): void {
     // Unwrap Claude stream_event wrapper if present
     const evt =
       raw.type === "stream_event" && raw.event && typeof raw.event === "object"
@@ -1053,10 +1165,23 @@ export class CliStreamRuntime implements AgentRuntime {
         }));
         this.pushEvent(state, { type: "plan", items: planItems });
       } else if (itemType === "error") {
-        this.pushEvent(state, {
-          type: "error",
-          message: this.scrubber.scrub(String(item.message ?? "Codex item error")),
-        });
+        // codex uses the error channel for advisories too ("Model metadata for
+        // `gpt-5-codex` not found"), and it sends them BEFORE the turn starts.
+        // Treating one as the turn result is how the summary came to blame the
+        // model while the credential was being rejected.
+        const advisory = this.scrubber.scrub(String(item.message ?? "Codex item error"));
+        // On the timeline as a note of its own: the reader sees what codex complained
+        // about without opening a log, and it still never becomes the turn result.
+        if (advisory) this.pushEvent(state, { type: "thought", text: advisory });
+        // Kept in the turn's stderr log too, for whoever reads the log afterwards.
+        try {
+          if (state.stderrLogPath) {
+            const lineBreak = String.fromCharCode(10);
+            appendFileSync(state.stderrLogPath, "[advisory] " + advisory + lineBreak, "utf8");
+          }
+        } catch {
+          // A diagnostic write must never break the turn it diagnoses.
+        }
       }
       return;
     }
@@ -1078,10 +1203,22 @@ export class CliStreamRuntime implements AgentRuntime {
       return;
     }
 
-    if (evType === "turn.failed" || evType === "error") {
+    if (evType === "turn.failed") {
+      // The harness has given up: its own message beats anything we collected.
       const errObj = evt.error as { message?: string } | undefined;
-      const msg = errObj?.message ?? (typeof evt.message === "string" ? evt.message : "CLI stream error");
+      const msg = errObj?.message ?? state.streamError ?? "CLI stream error";
       this.finishTurn(state, { type: "error", message: this.scrubber.scrub(msg) });
+      return;
+    }
+
+    if (evType === "error") {
+      // Record it and keep reading. A harness may report a retry and then the
+      // reason (codex: five reconnect frames, then the bare 401), and the first
+      // line is often the least useful one. The turn ends on turn.failed, on
+      // process exit, or on the idle timer, which keeps a silent harness from
+      // hanging: the exit handlers below turn a recorded error into the result.
+      const msg = typeof evt.message === "string" ? evt.message : "CLI stream error";
+      state.streamError = this.scrubber.scrub(msg);
     }
   }
 

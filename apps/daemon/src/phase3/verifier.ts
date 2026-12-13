@@ -24,7 +24,8 @@ import type { AgentRuntime, ResolvedRoute, RuntimeSessionHandle, RuntimeSessionS
 import {
   buildDecisionFidelityPromptSection,
   extractFidelityViolations,
-  loadLockedDecisionsFromRepo,
+  type LedgerDecisionEntry,
+  readRepoDecisionLedger,
 } from "./decisionFidelity";
 
 /**
@@ -1041,7 +1042,7 @@ export class IndependentVerifier {
       checks.push(cmdCheck);
     }
 
-    const objectiveChecksPassed = checks.every((c) => c.passed);
+    let objectiveChecksPassed = checks.every((c) => c.passed);
 
     // --- Fresh ephemeral verifier session (strictly zero global/project L1 memory & empty history) ---
 
@@ -1052,7 +1053,8 @@ export class IndependentVerifier {
       route,
     );
 
-    // Prefer authoritative SQLite DecisionLedger (falling back to repo .botfactory/decisions.json only if SQLite has none)
+    // Union the authoritative SQLite DecisionLedger with repo-committed `.botfactory/decisions.json`
+    // so decisions locked in the repo are ALWAYS enforced, even when SQLite already has rows.
     const sqliteLocked = this.db
       .listDecisions(project.id, { status: "locked" })
       .map((d) => ({
@@ -1067,7 +1069,31 @@ export class IndependentVerifier {
         artifactSnippet: d.artifactSnippet,
         userComments: d.userComments,
       }));
-    const lockedDecisions = sqliteLocked.length > 0 ? sqliteLocked : loadLockedDecisionsFromRepo(project.repoPath);
+    const repoLedger = project.repoPath
+      ? readRepoDecisionLedger(project.repoPath)
+      : { decisions: [], problems: [] };
+    if (repoLedger.problems.length > 0) {
+      // An unreadable locked decision is not "zero decisions". Without this check the
+      // gate reports a clean fidelity review over a ledger it could not parse.
+      const detail = repoLedger.problems
+        .slice(0, 5)
+        .map((p) => `${p.id ?? "<no-id>"}: ${p.reason}`)
+        .join("; ");
+      checks.push({
+        name: "decision_ledger_parse",
+        passed: false,
+        detail: `unreadable locked decision(s): ${detail}`,
+      });
+      objectiveChecksPassed = checks.every((c) => c.passed);
+    }
+    const repoLocked = repoLedger.decisions;
+    const lockedDecisions: LedgerDecisionEntry[] = [...sqliteLocked];
+    const seenDecisionIds = new Set(sqliteLocked.map((d) => d.id));
+    for (const repoDecision of repoLocked) {
+      if (seenDecisionIds.has(repoDecision.id)) continue;
+      seenDecisionIds.add(repoDecision.id);
+      lockedDecisions.push(repoDecision);
+    }
     const fidelityPromptSection = buildDecisionFidelityPromptSection(lockedDecisions);
 
     const userText = buildTaskVerifierPrompt({

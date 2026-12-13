@@ -9,7 +9,7 @@ import {
   applyAdjustedDecisionToLedgerFile,
   buildDecisionFidelityPromptSection,
   extractFidelityViolations,
-  loadLockedDecisionsFromRepo,
+  readRepoDecisionLedger,
 } from "../apps/daemon/src/phase3/decisionFidelity";
 import { IndependentVerifier } from "../apps/daemon/src/phase3/verifier";
 import { ModelRouter } from "../apps/daemon/src/runtimes/router";
@@ -76,7 +76,7 @@ describe("Phase P5 — PR Decision Fidelity Check & Interactive Conflict Cards",
       "utf8",
     );
 
-    const locked = loadLockedDecisionsFromRepo(repoDir);
+    const locked = readRepoDecisionLedger(repoDir).decisions;
     expect(locked.length).toBe(1);
     expect(locked[0]?.id).toBe("DEC-001");
 
@@ -107,7 +107,7 @@ describe("Phase P5 — PR Decision Fidelity Check & Interactive Conflict Cards",
       note: "Approved via conflict card",
     });
     expect(adjusted.newDecisionId).toBe("DEC-003");
-    const lockedAfter = loadLockedDecisionsFromRepo(repoDir);
+    const lockedAfter = readRepoDecisionLedger(repoDir).decisions;
     expect(lockedAfter.map((d) => d.id)).toEqual(["DEC-003"]);
     expect(lockedAfter[0]?.summary).toContain("Redis cache");
   });
@@ -311,7 +311,7 @@ describe("Phase P5 — PR Decision Fidelity Check & Interactive Conflict Cards",
       adjustedSummary: "Use layered SVG at 24-64px and on-demand Three.js WebGL on the hero stage.",
     }) as { conflict: DecisionConflictRecord; supersededByDecisionId: string };
     expect(res2.supersededByDecisionId).toBe("DEC-002");
-    const lockedAfterAdjust = loadLockedDecisionsFromRepo(project.repoPath);
+    const lockedAfterAdjust = readRepoDecisionLedger(project.repoPath).decisions;
     expect(lockedAfterAdjust.map((d) => d.id)).toEqual(["DEC-002"]);
 
     // 3. Open Conflict Card #3 and resolve with discuss -> appends discussion message into Main Chat
@@ -401,7 +401,7 @@ describe("Phase P5 — PR Decision Fidelity Check & Interactive Conflict Cards",
       adjustedSummary: "Updated first",
     });
     expect(adj.newDecisionId).toBe("DEC-003");
-    const lockedIds = loadLockedDecisionsFromRepo(arrRepo).map((d) => d.id);
+    const lockedIds = readRepoDecisionLedger(arrRepo).decisions.map((d) => d.id);
     expect(lockedIds).toEqual(["DEC-002", "DEC-003"]);
   });
 });

@@ -13,12 +13,6 @@ import {
 } from "../apps/daemon/src/browser/autonomousBrowserBridge";
 import { loadHubConfig, SecretScrubber } from "../apps/daemon/src/config";
 import { type BotFactoryApp, startBotFactoryDaemon } from "../apps/daemon/src/index";
-import { inferBrowserTabKind } from "../apps/web/src/browser/types";
-import {
-  computeInlineViewportStates,
-  MAX_ACTIVE_INLINE_VIEWPORTS,
-  stepArtifactVersion,
-} from "../apps/web/src/chat/inlineArtifactLifecycle";
 
 const cleanupDirs: string[] = [];
 const runningApps: BotFactoryApp[] = [];
@@ -43,44 +37,6 @@ afterEach(() => {
 });
 
 describe("Phase P16 — Mini-Browser Media Viewers, Inline Artifact Lifecycle & Autonomous Browser CDP Bridge", () => {
-  test("infers PDF/video/image/3D/doc/code tab kinds and enforces performance-adaptive inline lifecycle + version stepping", () => {
-    expect(inferBrowserTabKind("artifacts/spec.pdf")).toBe("pdf");
-    expect(inferBrowserTabKind("artifacts/demo.mp4")).toBe("video");
-    expect(inferBrowserTabKind("artifacts/clip.webm")).toBe("video");
-    expect(inferBrowserTabKind("artifacts/render.png")).toBe("image");
-    expect(inferBrowserTabKind("artifacts/model.glb")).toBe("model_3d");
-    expect(inferBrowserTabKind("plans/roadmap.md")).toBe("doc");
-    expect(inferBrowserTabKind("src/app.ts")).toBe("code");
-
-    // Performance-adaptive inline lifecycle caps concurrent live viewports at MAX_ACTIVE_INLINE_VIEWPORTS (2)
-    expect(MAX_ACTIVE_INLINE_VIEWPORTS).toBe(2);
-    const states = computeInlineViewportStates([
-      { id: "c1", visible: true, pausedByUser: false, docked: false, lastActivatedAt: 100 },
-      { id: "c2", visible: true, pausedByUser: false, docked: false, lastActivatedAt: 300 },
-      { id: "c3", visible: true, pausedByUser: false, docked: false, lastActivatedAt: 200 },
-      { id: "c4", visible: false, pausedByUser: false, docked: false, lastActivatedAt: 400 },
-      { id: "c5", visible: true, pausedByUser: true, docked: false, lastActivatedAt: 500 },
-      { id: "c6", visible: true, pausedByUser: false, docked: true, lastActivatedAt: 600 },
-    ]);
-    expect(states).toEqual({
-      c1: "frozen_snapshot",
-      c2: "live",
-      c3: "live",
-      c4: "frozen_snapshot",
-      c5: "frozen_snapshot",
-      c6: "docked",
-    });
-
-    // Version comparison stepper clamps cleanly and reports hasPrev/hasNext
-    const versions = ["v1.png", "v2.png", "v3.png"];
-    const first = stepArtifactVersion(versions, 0, -1);
-    expect(first).toEqual({ index: 0, total: 3, label: "v1 / v3", current: "v1.png", hasPrev: false, hasNext: true });
-    const mid = stepArtifactVersion(versions, 0, 1);
-    expect(mid).toEqual({ index: 1, total: 3, label: "v2 / v3", current: "v2.png", hasPrev: true, hasNext: true });
-    const last = stepArtifactVersion(versions, 2, 5);
-    expect(last).toEqual({ index: 2, total: 3, label: "v3 / v3", current: "v3.png", hasPrev: true, hasNext: false });
-  });
-
   test("enforces loopback-only CDP probe URLs, strips secret env vars, scrubs errors, and feeds VerificationCheckResult[]", async () => {
     expect(() => validateLoopbackProbeUrl("https://evil.example/")).toThrow("browser_probe_non_loopback_blocked");
     expect(() => validateLoopbackProbeUrl("http://127.0.0.1:9@evil.example/")).toThrow("browser_probe_userinfo_blocked");
@@ -169,10 +125,6 @@ describe("Phase P16 — Mini-Browser Media Viewers, Inline Artifact Lifecycle & 
     );
     expect(movRes.status).toBe(200);
     expect(movRes.headers.get("content-type")).toContain("video/quicktime");
-
-    // Verify App.tsx routes preview & artifact tabs through inferBrowserTabKind (no dead PdfViewer/VideoViewer)
-    const appSrc = readFileSync(resolve(import.meta.dir, "../apps/web/src/App.tsx"), "utf8");
-    expect(appSrc).toContain("inferBrowserTabKind");
 
     // Authenticated browser runtime-status & cdp-probe endpoints fail closed without auth
     expect((await fetch(`${app.url}/api/browser/runtime-status`)).status).toBe(401);

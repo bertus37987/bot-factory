@@ -37,8 +37,16 @@ import {
   type TimelineItem,
   type VerificationReportRecord,
 } from "@bot-factory/shared";
-import { resolveHubConfigInspection, saveHubConfig, type LoadedRuntimeConfig, type SecretScrubber } from "../config";
+import {
+  type LoadedRuntimeConfig,
+  renderHomeRelativePath,
+  resolveHubConfigInspection,
+  saveHubConfig,
+  type SecretScrubber,
+} from "../config";
 import type { CommandCore } from "../core/commandCore";
+import { isCommandSchemaAuditEnabled, recordCommandSchemaOutcome } from "../core/commandSchemaAudit";
+import { unknownCommandFields } from "../core/commandFields";
 import type { StateDatabase } from "../db/database";
 import {
   DECISIONS_LEDGER_REL_PATH,
@@ -47,11 +55,8 @@ import {
   selectRelevantDecisions,
   syncDecisionLedgerToRepo,
 } from "../decisions/decisionLedger";
-import {
-  compileDesignSprintTokensToRepo,
-  getDesignSprintRoundTemplate,
-  persistChoiceDecisionToRepo,
-} from "../decisions/designSprint";
+import { buildChoiceCardArtifactSnippet } from "../decisions/artifactSnippet";
+import { compileDesignSprintTokensToRepo, getDesignSprintRoundTemplate } from "../decisions/designSprint";
 import {
   captureCheckpoint,
   createBotWorktree,
@@ -61,6 +66,7 @@ import {
   mergeBotWorktree,
   provisionProjectWorkspace,
   removeBotWorktree,
+  renderSeedArtifactClause,
   restoreCheckpoint,
   writeTaskHandoff,
 } from "../git/worktrees";
@@ -70,11 +76,12 @@ import { PersonaSelfReviewLoop } from "../memory/selfReviewLoop";
 import { runCodeModeEval } from "../mcp/codeModeSandbox";
 import { probeMachineProfile } from "../system/machineProfile";
 import { BoundaryTracer } from "../tracing/boundaryTracer";
+import { globalProviderQuotaStore } from "../runtimes/quotaTelemetry";
 import { runDynamicIdeaBrainstorm } from "./ideaPipeline";
 import { loadActivePluginBlocks, mergeOpenByosConfigPatch, SelfModManager } from "../phase3/selfMod";
 import {
   applyAdjustedDecisionToLedgerFile,
-  loadLockedDecisionsFromRepo,
+  readRepoDecisionLedger,
   restoreLedgerFileBestEffort,
 } from "../phase3/decisionFidelity";
 import { IndependentVerifier } from "../phase3/verifier";
@@ -208,6 +215,7 @@ export class OrchestrationEngine {
           pmApproved: Boolean(freshTask.pmApprovedAt),
           pmApprovedAt: freshTask.pmApprovedAt ?? null,
           expectedTaskId: taskId,
+          openConflictForTask: this.hasOpenDecisionConflictForTask(projectId, taskId),
         });
         if (!decision.authorized) return;
         try {
@@ -269,6 +277,8 @@ export class OrchestrationEngine {
         }
       },
     });
+    // Restore persisted team goals & autonomous task flags before any dispatch happens.
+    this.autonomyLoop.rehydrate();
     this.acpRuntime.setOnSessionExit?.((sessionId) => {
       this.handleAcpSessionExit(sessionId);
     });
@@ -295,6 +305,42 @@ export class OrchestrationEngine {
 
   public recordBoundaryTrace(input: Parameters<BoundaryTracer["recordSpan"]>[0]): void {
     this.tracer.recordSpan(input);
+  }
+
+  /**
+   * One span per harness turn, at the Bot/Harness boundary the spec asks to trace.
+   *
+   * `acp` and `cli` are mapped from the runtime that actually ran the turn, so
+   * `GET /api/traces?boundary=acp` answers "what did the ACP harness do" instead of
+   * being permanently empty. Native-HTTP turns stay untraced on purpose: there is no
+   * subprocess boundary to observe there.
+   *
+   * No prompt text and no completion text is recorded. Everything below is scrubbed
+   * again by `BoundaryTracer.recordSpan` before it reaches the `traces` table.
+   */
+  private recordHarnessTurnSpan(input: {
+    boundary: "acp" | "cli";
+    projectId: string | null;
+    agentId: string;
+    provider: string;
+    model: string;
+    startedAt: number;
+    error: string | null;
+  }): void {
+    this.tracer.recordSpan({
+      projectId: input.projectId,
+      agentId: input.agentId,
+      boundary: input.boundary,
+      action: "turn",
+      status: input.error ? "error" : "ok",
+      durationMs: Date.now() - input.startedAt,
+      detail: {
+        provider: input.provider,
+        model: input.model,
+        startedAt: new Date(input.startedAt).toISOString(),
+        ...(input.error ? { error: input.error } : {}),
+      },
+    });
   }
 
   private async abortAndCloseAgentSession(agent: AgentRecord, mode: "pause" | "hard_stop"): Promise<void> {
@@ -332,6 +378,13 @@ export class OrchestrationEngine {
     this.cliRuntime?.setConfig(newConfig);
     this.memory.setConfig(newConfig);
     this.reloadSecrets();
+    const quotaStore = globalProviderQuotaStore as typeof globalProviderQuotaStore & {
+      pruneRemovedProviders?: (providerNames: string[]) => void;
+    };
+    const prune = quotaStore.pruneRemovedProviders;
+    if (typeof prune === "function") {
+      prune.call(quotaStore, Object.keys(newConfig.providers));
+    }
   }
 
   public setBoundPort(port: number): void {
@@ -407,7 +460,7 @@ export class OrchestrationEngine {
         "You are the Bot-Factory Meta-Orchestrator (Main Managing Agent). You keep the human's main Chat-Tab calm, concise, and strategic while directly managing projects, runtime configuration, bots, task boards, and Team Lead delegations.",
       toolsBrief: [
         "Direct management tools available to you:",
-        "- Projects: `bf_projects_list`, `bf_project_create` (provision projects under ~/bot-factory/projects/<slug>/ with optional externalRepoPath & verifyChecks).",
+        `- Projects: \`bf_projects_list\`, \`bf_project_create\` (provision projects under ${renderHomeRelativePath(this.runtimeCfg.projectsDir)}/<slug>/ with optional externalRepoPath & verifyChecks).`,
         "- Config & Routing: `bf_config_get` (inspect scrubbed providers, models, routing defaults, hub host/port, memory & guardrails), `bf_config_update` (hot-reload config patches and per-project routing overrides).",
         "- Bots: `bf_bot_spawn` (spawn project, peer, sidekick, or verifier bots), `bf_bot_update_model` (switch a bot's provider & model), `bf_bot_message` (send a direct orchestrator message to any project bot).",
         "- Tasks & Teams: `bf_task_list` (inspect project tasks, assignees & DAG dependencies), `bf_task_create`, `bf_task_update` (status/spec/priority/assignee), `bf_task_dispatch` (dispatch ready tasks), `bf_team_delegate` (delegate high-level goals to the Team Lead), `bf_team_status` (inspect teams, tasks, goals, verifications, and open debates).",
@@ -1017,10 +1070,39 @@ export class OrchestrationEngine {
   }
 
   public executeCommand(cmd: RpcCommand): unknown {
+    // A field the schema does not know is a typo or a field the schema lacks, and both are
+    // bugs. Rejected before the receipt lookup, so a misspelled command can never be answered
+    // from a stored receipt. Commands parsed from untrusted arguments arrive already stripped
+    // by `RpcCommandSchema.parse`, so the strictness lands only on hand-written callers.
+    // Measurement (0 of more than 380 calls in the suite) is what made this gate affordable.
+    const unknownFields = unknownCommandFields(cmd);
+    if (unknownFields.length > 0) {
+      throw new Error(`invalid_command_fields:${cmd.type}:${unknownFields.join(",")}`);
+    }
+
+    // Measurement only (see core/commandSchemaAudit.ts): parse against the schema and
+    // remember the outcome so the callers that assemble commands by hand become visible.
+    // Never throws and never changes the command that runs.
+    if (isCommandSchemaAuditEnabled()) {
+      const audit = RpcCommandSchema.safeParse(cmd);
+      recordCommandSchemaOutcome({
+        type: String((cmd as { type?: unknown }).type ?? "unknown"),
+        ok: audit.success,
+        issues: audit.success
+          ? []
+          : audit.error.issues.map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`),
+      });
+    }
+
     // Receipt short-circuit BEFORE any pre-commit I/O (T3 idempotency invariant)
-    const existingReceipt = this.db.getCommandReceipt(cmd.commandId);
-    if (existingReceipt !== null) {
-      return existingReceipt;
+    const existingReceipt = this.db.getCommandReceiptRecord(cmd.commandId);
+    if (existingReceipt.found) {
+      if (existingReceipt.commandType !== cmd.type) {
+        throw new Error(
+          `command_id_type_mismatch:${cmd.commandId}:${existingReceipt.commandType}!=${cmd.type}`,
+        );
+      }
+      return existingReceipt.result;
     }
 
     switch (cmd.type) {
@@ -1260,7 +1342,7 @@ export class OrchestrationEngine {
     };
 
     return this.core.commitCommand(cmd.commandId, cmd.type, () => ({
-      result: { project, projectManager: pmAgent, starterTask },
+      result: { project, projectManager: pmAgent, starterTask, seed: provisioned.seed },
       applyProjections: () => {
         this.db.insertProject(project);
         this.db.upsertAgent(pmAgent);
@@ -1289,7 +1371,8 @@ export class OrchestrationEngine {
             id: newId("card"),
             projectId,
             title: `Project provisioned: ${project.name}`,
-            subtitle: `~/bot-factory/projects/${slug}/ · PM ready · Preview artifacts seeded`,
+            // Real workspace root, and a seeding claim backed by inspectSeedArtifacts.
+            subtitle: `${project.rootPath} · PM ready · ${renderSeedArtifactClause(provisioned.seed)}`,
             artifactPath: "plans/roadmap.md",
             createdAt: now,
           },
@@ -1520,6 +1603,13 @@ export class OrchestrationEngine {
     }
 
     const nextStatus = mode === "pause" ? "paused" : "stopped";
+    // Der Payload entsteht erst in applyProjections: decide() laeuft vor der Projektion, ein
+    // hier gebauter Snapshot traegt noch den alten Status und die Liste bliebe stehen.
+    const statusEvt = {
+      topic: "global:status" as SubscriptionTopic,
+      eventType: "status.updated",
+      payload: null as unknown,
+    };
 
     return this.core.commitCommand(commandId, mode === "pause" ? "bot.pause" : "bot.stop", () => ({
       result: { agentId, status: nextStatus },
@@ -1528,10 +1618,15 @@ export class OrchestrationEngine {
           pid: mode === "hard_stop" ? null : undefined,
           lastSummary: mode === "pause" ? "Paused by operator" : "Hard-stopped by operator",
         });
+        statusEvt.payload = this.getQuietStatusProjection();
       },
       events: [
         { topic: `bot:${agentId}:timeline`, eventType: "agent.status", payload: { agentId, status: nextStatus } },
-        { topic: "global:status", eventType: "status.updated", payload: this.getQuietStatusProjection() },
+        // Der Timeline-Status erreicht nur, wer den Chat dieses Agenten offen hat. Der
+        // globale Agent hat keinen Projektstreifen, der ihn nachzieht, deshalb geht derselbe
+        // Status zusaetzlich auf global:status — dort hoert jede offene Flaeche mit.
+        { topic: "global:status", eventType: "agent.status", payload: { agentId, status: nextStatus } },
+        statusEvt,
       ],
       effects: [{ effectType: "bot.abort", payload: { agentId, mode } }],
     }));
@@ -2214,6 +2309,11 @@ export class OrchestrationEngine {
     const admission = this.db.runAtomicWrite(() => this.db.enqueueAdmission(session.id, userText, "started"));
 
     const runtime = this.getRuntime(agent.runtimeType);
+    // Harness-boundary span bookkeeping for this turn (see recordHarnessTurnSpan).
+    const harnessBoundary =
+      agent.runtimeType === "acp_stdio" ? "acp" : agent.runtimeType === "cli_stream" ? "cli" : null;
+    const turnStartedAt = Date.now();
+    let turnError: string | null = null;
     let handle = this.sessionHandles.get(session.id);
     if (
       handle &&
@@ -2602,6 +2702,7 @@ export class OrchestrationEngine {
       return { ok: true, text: finalText };
     } catch (err) {
       const msg = this.scrubber.scrub(err instanceof Error ? err.message : String(err));
+      turnError = msg;
       if (!this.sessionHandles.has(session.id)) {
         this.revokeMcpTokensForAgent(agent.id);
       } else if (
@@ -2626,6 +2727,22 @@ export class OrchestrationEngine {
       });
       this.core.emitDirectEvent("global:status", "status.updated", this.getQuietStatusProjection());
       return { ok: false, text: finalText, error: msg };
+    } finally {
+      // Every exit path above (success, runtime error, startup abort) closes exactly
+      // one ACP/CLI turn span, so the trace row count matches the turn count.
+      if (harnessBoundary) {
+        this.recordHarnessTurnSpan({
+          boundary: harnessBoundary,
+          // Peer task turns do not pass projectId, so fall back to the agent's own
+          // project: a span without a project can never be queried per project.
+          projectId: opts.projectId ?? agent.projectId ?? null,
+          agentId: agent.id,
+          provider: agent.provider,
+          model: agent.model,
+          startedAt: turnStartedAt,
+          error: turnError,
+        });
+      }
     }
   }
 
@@ -3502,6 +3619,7 @@ export class OrchestrationEngine {
       },
       events: [
         { topic: `bot:${agent.id}:timeline`, eventType: "agent.status", payload: { agentId: agent.id, status: "idle" } },
+        { topic: "global:status", eventType: "agent.status", payload: { agentId: agent.id, status: "idle" } },
         statusEvt,
       ],
       effects: [],
@@ -3833,7 +3951,32 @@ export class OrchestrationEngine {
     }));
   }
 
-  private listProjectCheckpoints(projectId: string, agentId?: string): CheckpointRecord[] {
+  public listProjectChoiceCards(
+    projectId: string,
+    status?: "open" | "answered" | "dismissed" | "all",
+    limit = 100,
+  ): ChoiceCardRecord[] {
+    const wanted = status && status !== "all" ? status : null;
+    const rows = (
+      wanted
+        ? this.db.db
+            .query(
+              "SELECT id FROM choice_cards WHERE project_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            )
+            .all(projectId, wanted, limit)
+        : this.db.db
+            .query("SELECT id FROM choice_cards WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?")
+            .all(projectId, limit)
+    ) as Array<{ id: string }>;
+    const cards: ChoiceCardRecord[] = [];
+    for (const row of rows.reverse()) {
+      const card = this.db.getChoiceCard(String(row.id));
+      if (card) cards.push(card);
+    }
+    return cards;
+  }
+
+  public listProjectCheckpoints(projectId: string, agentId?: string): CheckpointRecord[] {
     const rows = agentId
       ? (this.db.db
           .query(
@@ -4241,7 +4384,8 @@ export class OrchestrationEngine {
     }
 
     const cleanComments: Record<string, string> = {};
-    for (const [optId, rawText] of Object.entries(cmd.commentsByOption ?? {})) {
+    for (const [rawOptId, rawText] of Object.entries(cmd.commentsByOption ?? {})) {
+      const optId = String(rawOptId).trim();
       if (!optionById.has(optId)) continue;
       const scrubbed = this.scrubber.scrub(String(rawText ?? "").trim());
       if (scrubbed.length > 0) {
@@ -4264,7 +4408,8 @@ export class OrchestrationEngine {
     }
 
     const cleanSnapshots: Record<string, string> = {};
-    for (const [optId, snap] of Object.entries(cmd.frozenSnapshots ?? {})) {
+    for (const [rawOptId, snap] of Object.entries(cmd.frozenSnapshots ?? {})) {
+      const optId = String(rawOptId).trim();
       if (!optionById.has(optId)) continue;
       const text = this.scrubber.scrub(String(snap ?? "").trim());
       if (text.length > 0) {
@@ -4282,7 +4427,8 @@ export class OrchestrationEngine {
       ? this.scrubber.scrub(cmd.customReply.trim()).slice(0, 4000)
       : undefined;
 
-    const extractedCode = codeSnippets.length > 0 ? codeSnippets.join("\n").slice(0, 16_000) : undefined;
+    const rawExtractedCode = codeSnippets.length > 0 ? codeSnippets.join("\n") : undefined;
+    const extractedCode = rawExtractedCode ? rawExtractedCode.slice(0, 16_000) : undefined;
     const now = Date.now();
 
     const response: ChoiceCardResponsePayload = {
@@ -4307,12 +4453,14 @@ export class OrchestrationEngine {
       ...(commentLines ? [`Comments: ${commentLines}`] : []),
     ];
     const choiceSummary = choiceSummaryParts.join(" | ").slice(0, 3900);
-    const tokenSnippet =
-      Object.keys(extractedTokens).length > 0
-        ? JSON.stringify(extractedTokens, null, 2)
-        : null;
-    const combinedArtifactSnippet =
-      [extractedCode, tokenSnippet].filter(Boolean).join("\n\n").slice(0, 11_500) || null;
+    const choiceArtifactSnippet = buildChoiceCardArtifactSnippet({
+      extractedCode: rawExtractedCode,
+      tokens: extractedTokens,
+    });
+    if (!choiceArtifactSnippet.ok) {
+      throw new Error(`${choiceArtifactSnippet.error}:${choiceArtifactSnippet.chars}`);
+    }
+    const combinedArtifactSnippet = choiceArtifactSnippet.snippet;
 
     const updatedCard: ChoiceCardRecord = {
       ...existing,
@@ -4467,6 +4615,15 @@ export class OrchestrationEngine {
     const projectId = cmd.projectId ? (this.db.getProject(cmd.projectId)?.id ?? null) : null;
     if (cmd.projectId && !projectId) {
       throw new Error(`project_not_found:${cmd.projectId}`);
+    }
+    // Only one sprint may be in flight per project: an open sprint card blocks a new sprint.
+    if (projectId) {
+      const activeSprintCard = this.db
+        .listProjectChoiceCards(projectId, "open")
+        .find((card) => Boolean(card.sprintId));
+      if (activeSprintCard?.sprintId) {
+        throw new Error(`design_sprint_already_active:${activeSprintCard.sprintId}`);
+      }
     }
     const tpl = getDesignSprintRoundTemplate(0);
     if (!tpl) {
@@ -4860,7 +5017,7 @@ export class OrchestrationEngine {
     const project = this.db.getProject(cmd.projectId);
     if (!project) throw new Error(`Project not found: ${cmd.projectId}`);
 
-    const repoDecisions = loadLockedDecisionsFromRepo(project.repoPath);
+    const repoDecisions = readRepoDecisionLedger(project.repoPath).decisions;
     const matched = repoDecisions.find((d) => d.id.toUpperCase() === cmd.decisionId.toUpperCase());
     const decisionTitle = this.scrubber.scrub(cmd.decisionTitle?.trim() || matched?.title || cmd.decisionId);
     const reason = this.scrubber.scrub(cmd.reason.trim());
@@ -5532,6 +5689,16 @@ export class OrchestrationEngine {
     return this.db.getProjectMergePolicy(projectId) ?? defaultProjectMergePolicy(projectId);
   }
 
+  /**
+   * True when the project has an unresolved decision conflict that covers this task
+   * (or is project-wide). Auto-merge fails closed while the ledger is in flux.
+   */
+  public hasOpenDecisionConflictForTask(projectId: string, taskId: string): boolean {
+    return this.db
+      .listDecisionConflicts({ projectId, status: "open" })
+      .some((conflict) => conflict.taskId === null || conflict.taskId === taskId);
+  }
+
   public listProjectSelfReviews(
     projectId: string,
     opts?: { agentId?: string; status?: "active" | "pruned" },
@@ -5668,6 +5835,7 @@ export class OrchestrationEngine {
           pmApproved: true,
           pmApprovedAt: now,
           expectedTaskId: task.id,
+          openConflictForTask: this.hasOpenDecisionConflictForTask(project.id, task.id),
         }).authorized;
 
       if (canAutoMerge && branch) {

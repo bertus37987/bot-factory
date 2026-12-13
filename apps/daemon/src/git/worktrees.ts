@@ -1,3 +1,4 @@
+import { recordBlockingWait } from "../core/blockingWaitAudit";
 import { createHash, randomUUID } from "node:crypto";
 import {
   copyFileSync,
@@ -37,6 +38,17 @@ function gitEnv(extra?: Record<string, string>): Record<string, string | undefin
   return { ...process.env, GIT_TERMINAL_PROMPT: "0", ...extra };
 }
 
+/**
+ * `-c` overrides every managed git call goes through.
+ *
+ * - `core.longpaths=true` keeps deep worktree paths addressable on Windows.
+ * - `core.quotePath=false` stops git octal-escaping non-ASCII paths, which the sync helpers
+ *   then hand back as `"/346/227/247name.txt"` after their `\` -> `/` normalization.
+ * - `core.fsmonitor=false` stops a stale fsmonitor daemon from answering `status` inside a
+ *   half-removed worktree.
+ */
+const GIT_CONFIG_FLAGS = ["-c", "core.longpaths=true", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false"];
+
 function finishGitResult(result: GitRunResult, args: string[], allowFail?: boolean): GitRunResult {
   if (result.code !== 0 && !allowFail) {
     throw new Error(`git_${args[0]}_failed(${result.code}): ${result.stderr || result.stdout}`);
@@ -51,7 +63,7 @@ function runGitSync(
 ): GitRunResult {
   let proc;
   try {
-    proc = Bun.spawnSync(["git", "-c", "core.longpaths=true", ...args], {
+    proc = Bun.spawnSync(["git", ...GIT_CONFIG_FLAGS, ...args], {
       cwd,
       env: gitEnv(opts?.env),
       stdin: "ignore",
@@ -77,7 +89,7 @@ async function runGitRaw(
 ): Promise<GitRunResult> {
   let proc;
   try {
-    proc = Bun.spawn(["git", "-c", "core.longpaths=true", "-c", "core.quotePath=false", ...args], {
+    proc = Bun.spawn(["git", ...GIT_CONFIG_FLAGS, ...args], {
       cwd,
       env: gitEnv(opts?.env),
       stdin: "ignore",
@@ -193,7 +205,7 @@ function validateExternalRepoPath(externalRepoPath: string, projectsDir: string)
 
 export function provisionProjectWorkspace(
   params: ProvisionProjectParams,
-): { rootPath: string; repoPath: string } {
+): { rootPath: string; repoPath: string; seed: SeedArtifactState } {
   let validatedExternalRepo: string | null = null;
   if (params.externalRepoPath !== undefined && params.externalRepoPath.length > 0) {
     validatedExternalRepo = validateExternalRepoPath(params.externalRepoPath, params.projectsDir);
@@ -231,11 +243,21 @@ export function provisionProjectWorkspace(
     writeFileSync(memoryPath, renderStarterMemory(params.name), "utf8");
   }
 
-  if (params.seedDemoArtifacts) {
-    seedDemoArtifacts(rootPath, params.name);
+  let seedError: string | null = null;
+  const seedRequested = Boolean(params.seedDemoArtifacts);
+  if (seedRequested) {
+    try {
+      seedDemoArtifacts(rootPath, params.name);
+    } catch (err) {
+      // A broken seed must not discard a workspace that is already provisioned, and it
+      // must not disappear either: the failure travels back to the caller, which puts it
+      // on the project card and in the command result.
+      seedError = err instanceof Error ? err.message : String(err);
+    }
   }
 
-  return { rootPath, repoPath };
+  const seed = inspectSeedArtifacts(rootPath, seedError, seedRequested);
+  return { rootPath, repoPath, seed };
 }
 
 function ensureProjectRepo(repoPath: string, name: string): void {
@@ -249,6 +271,7 @@ function ensureProjectRepo(repoPath: string, name: string): void {
   }
   runGitSync(["config", "core.longpaths", "true"], repoPath);
   runGitSync(["config", "core.autocrlf", "false"], repoPath);
+  runGitSync(["config", "core.fsmonitor", "false"], repoPath);
   runGitSync(["config", "user.name", "Bot Factory"], repoPath);
   runGitSync(["config", "user.email", "bot-factory@local"], repoPath);
   runGitSync(["config", "commit.gpgsign", "false"], repoPath);
@@ -304,6 +327,67 @@ function seedDemoArtifacts(rootPath: string, name: string): void {
   if (!existsSync(glbPath)) {
     writeFileSync(glbPath, buildHeroMonolithGlb());
   }
+}
+
+/** The preview artifacts `seedDemoArtifacts` claims to create, relative to the project root. */
+export const SEED_ARTIFACT_REL_PATHS = [
+  "plans/roadmap.md",
+  "artifacts/ui-mockup.svg",
+  "artifacts/hero-monolith.glb",
+] as const;
+
+export interface SeedArtifactState {
+  /** False when the caller disabled seeding; then nothing may be claimed. */
+  requested: boolean;
+  /** Expected artifacts that exist as non-empty regular files. */
+  seededRelPaths: string[];
+  /** Expected artifacts that are absent, empty, or not a regular file. */
+  missingRelPaths: string[];
+  /** Null unless `seedDemoArtifacts` threw. Named to avoid an `error` key inside agent tool results. */
+  failureReason: string | null;
+}
+
+/**
+ * Checks what seeding actually produced instead of assuming it worked.
+ *
+ * `statSync().isFile()` rather than `existsSync()` on purpose: a directory (or a
+ * zero-byte file) sitting at `plans/roadmap.md` makes `existsSync` report success,
+ * so `seedDemoArtifacts` would skip writing it on every later run and the card would
+ * claim a preview that no viewer can open.
+ */
+export function inspectSeedArtifacts(
+  rootPath: string,
+  failureReason: string | null,
+  requested = true,
+): SeedArtifactState {
+  const seededRelPaths: string[] = [];
+  const missingRelPaths: string[] = [];
+  for (const relPath of SEED_ARTIFACT_REL_PATHS) {
+    let present = false;
+    try {
+      const stat = statSync(join(rootPath, relPath));
+      present = stat.isFile() && stat.size > 0;
+    } catch {
+      present = false;
+    }
+    if (present) seededRelPaths.push(relPath);
+    else missingRelPaths.push(relPath);
+  }
+  return { requested, seededRelPaths, missingRelPaths, failureReason };
+}
+
+/**
+ * The one clause a project card may show about seeding. It states only what
+ * `inspectSeedArtifacts` observed, so a disabled or failed seed never reads as
+ * "seeded".
+ */
+export function renderSeedArtifactClause(state: SeedArtifactState): string {
+  if (!state.requested) return "Preview artifacts disabled (seedDemoArtifacts=false)";
+  if (!state.failureReason && state.missingRelPaths.length === 0) return "Preview artifacts seeded";
+  const parts: string[] = [];
+  if (state.failureReason) parts.push(`seeding failed: ${state.failureReason}`);
+  if (state.missingRelPaths.length > 0) parts.push(`missing ${state.missingRelPaths.join(", ")}`);
+  return `Preview artifacts NOT seeded (${parts.join("; ")})`;
 }
 
 function renderDemoRoadmap(name: string): string {
@@ -515,6 +599,18 @@ function subagentBaseRefName(branch: string): string {
   return `refs/bot-factory/subagent-base/${hash}`;
 }
 
+const WORKTREE_LOCK_REASON = "bf-managed";
+
+/**
+ * Managed worktrees are created with `--lock`, which marks them as bf-owned but also makes
+ * `git worktree remove --force` exit 128 ("cannot remove a locked working tree"). Call this
+ * immediately before every remove so locked trees go away with exit 0. Unlocking a tree that
+ * has no lock entry also exits non-zero, which is why this is best-effort.
+ */
+function unlockWorktree(repoPath: string, worktreePath: string): void {
+  runGitSync(["worktree", "unlock", worktreePath], repoPath, { allowFail: true });
+}
+
 export function createBotWorktree(params: {
   projectRoot: string;
   repoPath: string;
@@ -530,13 +626,17 @@ export function createBotWorktree(params: {
     worktreePath = join(worktreesRoot, `wt-${shortId}`);
   }
   const branch = `bf/${shortId}`;
-  runGitSync(["worktree", "add", "-b", branch, worktreePath, "HEAD"], params.repoPath);
+  runGitSync(
+    ["worktree", "add", "--lock", "--reason", WORKTREE_LOCK_REASON, "-b", branch, worktreePath, "HEAD"],
+    params.repoPath,
+  );
   return { worktreePath, branch };
 }
 
 export function removeBotWorktree(repoPath: string, worktreePath: string): void {
   let removeError: Error | null = null;
   if (existsSync(worktreePath)) {
+    unlockWorktree(repoPath, worktreePath);
     const sab = process.platform === "win32" ? new Int32Array(new SharedArrayBuffer(4)) : null;
     const maxAttempts = process.platform === "win32" ? 5 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -548,6 +648,7 @@ export function removeBotWorktree(repoPath: string, worktreePath: string): void 
       const msg = res.stderr || res.stdout;
       removeError = new Error(`git_worktree_remove_failed(${res.code}): ${msg}`);
       if (sab && /permission denied|ebusy|eperm|eacces|used by another process/i.test(msg) && attempt + 1 < maxAttempts) {
+        recordBlockingWait("git:worktree-remove-retry", 75);
         Atomics.wait(sab, 0, 0, 75);
         continue;
       }
@@ -713,7 +814,10 @@ export async function createSubagentWorktree(params: {
   }
 
   const startPoint = await captureParentSnapshotCommit(params.parentWorktreePath, parentHeadSha);
-  await runGit(["worktree", "add", "-b", branch, worktreePath, startPoint], params.parentWorktreePath);
+  await runGit(
+    ["worktree", "add", "--lock", "--reason", WORKTREE_LOCK_REASON, "-b", branch, worktreePath, startPoint],
+    params.parentWorktreePath,
+  );
   const baseCommitSha = (await runGit(["rev-parse", "HEAD"], worktreePath)).stdout;
   await runGit(["update-ref", subagentBaseRefName(branch), baseCommitSha], worktreePath, { allowFail: true });
 
@@ -729,6 +833,8 @@ export async function cleanupSubagentWorktree(params: {
   branch?: string | null;
 }): Promise<void> {
   if (params.worktreePath) {
+    // Paired with the `--lock` on `worktree add`: a locked tree cannot be removed.
+    unlockWorktree(params.repoPath, params.worktreePath);
     removeBotWorktree(params.repoPath, params.worktreePath);
   }
   if (params.branch) {
@@ -1505,6 +1611,7 @@ export function listSafeRepoFiles(targetRoot: string, maxFiles = 500): RepoFileE
   if (!targetRoot || !existsSync(targetRoot) || maxFiles <= 0) return out;
 
   const walk = (dir: string): void => {
+    if (out.length >= maxFiles) return;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -1512,6 +1619,8 @@ export function listSafeRepoFiles(targetRoot: string, maxFiles = 500): RepoFileE
       return;
     }
     for (const entry of entries) {
+      // Stop walking/statting the moment the cap is reached instead of scanning the whole repo.
+      if (out.length >= maxFiles) return;
       if (entry.isDirectory()) {
         if (SAFE_REPO_SKIP_DIRS.has(entry.name.toLowerCase()) || isSensitiveRepoBasename(entry.name)) continue;
         walk(join(dir, entry.name));
@@ -1620,29 +1729,31 @@ function parsePorcelainStatusZ(stdout: string): GitStatusEntry[] {
   return out;
 }
 
-function parseNumstatPath(raw: string): string {
-  let p = raw.trim();
-  const braceRename = /^(.*)\{(.*?) => (.*?)\}(.*)$/.exec(p);
-  if (braceRename) {
-    p = `${braceRename[1]}${braceRename[3]}${braceRename[4]}`;
-  } else if (p.includes("=>")) {
-    p = p.slice(p.lastIndexOf("=>") + 2).trim();
-  }
-  return p.replace(/^"|"$/g, "").replace(/\\/g, "/");
-}
-
-async function readNumstatAsync(targetRoot: string): Promise<Map<string, { added: number; removed: number }>> {
+/**
+ * Parse `git diff --numstat -z`. With `-z` records are NUL-terminated and unquoted:
+ * `added\tremoved\t<path>\0`, and for a rename or copy `added\tremoved\t\0<oldPath>\0<newPath>\0`.
+ * The absence of quoting is what makes non-ASCII paths survive; the old newline parser needed a
+ * `" => "` heuristic that a legitimate POSIX filename can defeat.
+ */
+function parseNumstatZ(stdout: string): Map<string, { added: number; removed: number }> {
   const map = new Map<string, { added: number; removed: number }>();
-  let res = await runGit(["diff", "--numstat", "HEAD"], targetRoot, { allowFail: true });
-  if (res.code !== 0) {
-    res = await runGit(["diff", "--numstat"], targetRoot, { allowFail: true });
-  }
-  if (res.code !== 0) return map;
-  for (const line of res.stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const [rawAdded, rawRemoved, ...rest] = line.split("\t");
-    if (!rawAdded || !rawRemoved || rest.length === 0) continue;
-    const filePath = parseNumstatPath(rest.join("\t"));
+  if (!stdout) return map;
+  const fields = stdout.split("\0");
+  for (let i = 0; i < fields.length; i += 1) {
+    const head = fields[i] ?? "";
+    const firstTab = head.indexOf("\t");
+    if (firstTab < 0) continue;
+    const secondTab = head.indexOf("\t", firstTab + 1);
+    if (secondTab < 0) continue;
+    const rawAdded = head.slice(0, firstTab);
+    const rawRemoved = head.slice(firstTab + 1, secondTab);
+    let rawPath = head.slice(secondTab + 1);
+    if (!rawPath) {
+      // Rename/copy: the old path is the next field, the new path the one after it.
+      rawPath = fields[i + 2] ?? "";
+      i += 2;
+    }
+    const filePath = rawPath.replace(/\\/g, "/");
     if (!filePath || isSensitiveRepoRelPath(filePath)) continue;
     map.set(filePath, {
       added: rawAdded === "-" ? 0 : Number.parseInt(rawAdded, 10) || 0,
@@ -1650,6 +1761,17 @@ async function readNumstatAsync(targetRoot: string): Promise<Map<string, { added
     });
   }
   return map;
+}
+
+async function readNumstatAsync(targetRoot: string): Promise<Map<string, { added: number; removed: number }>> {
+  let res = await runGitRaw(["--no-optional-locks", "diff", "--numstat", "-z", "HEAD"], targetRoot, {
+    allowFail: true,
+  });
+  if (res.code !== 0) {
+    res = await runGitRaw(["--no-optional-locks", "diff", "--numstat", "-z"], targetRoot, { allowFail: true });
+  }
+  if (res.code !== 0) return new Map();
+  return parseNumstatZ(res.stdout);
 }
 
 function parseUnifiedDiffMap(stdout: string): Map<string, string> {
@@ -1687,9 +1809,9 @@ function parseUnifiedDiffMap(stdout: string): Map<string, string> {
 }
 
 async function readUnifiedDiffMapAsync(targetRoot: string): Promise<Map<string, string>> {
-  let res = await runGitRaw(["diff", "--unified=3", "HEAD"], targetRoot, { allowFail: true });
+  let res = await runGitRaw(["--no-optional-locks", "diff", "--unified=3", "HEAD"], targetRoot, { allowFail: true });
   if (res.code !== 0) {
-    res = await runGitRaw(["diff", "--unified=3"], targetRoot, { allowFail: true });
+    res = await runGitRaw(["--no-optional-locks", "diff", "--unified=3"], targetRoot, { allowFail: true });
   }
   if (res.code !== 0) return new Map();
   return parseUnifiedDiffMap(res.stdout);
@@ -1749,7 +1871,11 @@ export async function computeWorkspaceGitDiff(
 
   const files: GitDiffFileSummary[] = [];
   let untrackedInsertions = 0;
-  for (const entry of entries.sort((a, b) => a.path.localeCompare(b.path)).slice(0, DIFF_MAX_FILES)) {
+  const sortedEntries = entries.sort((a, b) => a.path.localeCompare(b.path));
+  // `files` is capped at DIFF_MAX_FILES so one giant run cannot blow up the response, but the
+  // reported count is the real number of changed paths, not the number that fit in the list.
+  const filesChanged = sortedEntries.length;
+  for (const entry of sortedEntries.slice(0, DIFF_MAX_FILES)) {
     const counts = numstat.get(entry.path) ?? { added: 0, removed: 0 };
     let patch = "";
     let added = counts.added;
@@ -1778,5 +1904,5 @@ export async function computeWorkspaceGitDiff(
     deletions += counts.removed;
   }
 
-  return { branch, filesChanged: files.length, insertions, deletions, files };
+  return { branch, filesChanged, insertions, deletions, files };
 }

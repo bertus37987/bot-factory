@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"codex_thread_w18"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `gpt-5-codex` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"error","message":"Missing environment variable: `W18_HARNESS_KEY`."}
+{"type":"turn.failed"}

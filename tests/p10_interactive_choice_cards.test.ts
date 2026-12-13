@@ -5,13 +5,6 @@ import { join } from "node:path";
 import { newId, type ChoiceCardRecord } from "@bot-factory/shared";
 import { startBotFactoryDaemon, type BotFactoryApp } from "../apps/daemon/src/index";
 import { MAIN_MANAGER_TOOL_DEFS, TEAM_LEAD_TOOL_DEFS } from "../apps/daemon/src/orchestration/agentTools";
-import {
-  buildSandboxedWidgetSrcdoc,
-  parseWidgetSnapshotMessage,
-  validateSafeImageDataUrl,
-  WIDGET_IFRAME_SANDBOX_ATTR,
-  WIDGET_SANDBOX_CSP,
-} from "../apps/web/src/components/widgetSandbox";
 
 setDefaultTimeout(30_000);
 
@@ -44,53 +37,6 @@ afterEach(() => {
 });
 
 describe("Phase P10 — Visual & Interactive Choice Cards + Guided Design System Sprint", () => {
-  it("enforces strict sandboxed iframe CSP, strips dangerous head tags, and blocks hostile image URLs", () => {
-    expect(WIDGET_IFRAME_SANDBOX_ATTR).toBe("allow-scripts");
-    expect(WIDGET_IFRAME_SANDBOX_ATTR).not.toContain("allow-same-origin");
-    expect(WIDGET_SANDBOX_CSP).toContain("default-src 'none'");
-    expect(WIDGET_SANDBOX_CSP).toContain("connect-src 'none'");
-    expect(WIDGET_SANDBOX_CSP).toContain("base-uri 'none'");
-
-    const hostileHtml = `<base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example"><div>Hello Widget</div>`;
-    const srcdoc = buildSandboxedWidgetSrcdoc({
-      cardId: "choice_1</script><script>alert(1)</script>",
-      optionId: "A",
-      widgetHtml: hostileHtml,
-      theme: "dark",
-    });
-
-    expect(srcdoc).toContain(`content="${WIDGET_SANDBOX_CSP}"`);
-    expect(srcdoc).not.toMatch(/<base\b/i);
-    expect(srcdoc).not.toMatch(/http-equiv="refresh"/i);
-    expect(srcdoc).not.toContain("choice_1</script>");
-    expect(srcdoc).toContain("choice_1\\u003c/script\\u003e");
-    expect(srcdoc).toContain("window.BFWidget");
-    expect(srcdoc).toContain("<div>Hello Widget</div>");
-
-    // Image URL validator: raster data URLs & local project file paths allowed; SVG/JS/external blocked
-    expect(validateSafeImageDataUrl("data:image/png;base64,iVBORw0KGgo=")).toBe("data:image/png;base64,iVBORw0KGgo=");
-    expect(validateSafeImageDataUrl("/api/projects/proj_1/file?path=assets/mock.png")).toBe(
-      "/api/projects/proj_1/file?path=assets/mock.png",
-    );
-    expect(validateSafeImageDataUrl("data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Lz48L3N2Zz4=")).toBeNull();
-    expect(validateSafeImageDataUrl("javascript:alert(1)")).toBeNull();
-    expect(validateSafeImageDataUrl("https://evil.example/tracker.png")).toBeNull();
-    expect(validateSafeImageDataUrl("data:image/png;base64,AAA\nBBB")).toBeNull();
-
-    // postMessage parser validates cardId and clamps height
-    expect(parseWidgetSnapshotMessage({ type: "bf_widget_snapshot", cardId: "wrong", optionId: "A" }, "c1")).toBeNull();
-    const parsed = parseWidgetSnapshotMessage(
-      { type: "bf_widget_snapshot", cardId: "c1", optionId: "A", textSummary: "  Button   Clicked ", height: 999 },
-      "c1",
-    );
-    expect(parsed).toEqual({
-      cardId: "c1",
-      optionId: "A",
-      textSummary: "Button Clicked",
-      height: 280,
-    });
-  });
-
   it("creates and answers visual Choice Cards, enforces validation/idempotency, freezes snapshots, and writes DEC-NNN to repo", async () => {
     process.env.BOT_FACTORY_OFFLINE_MOCK = "1";
     const rootDir = makeTempDir("bf-p10-card-");

@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { writeFileAtomicVerified } from "../fs/atomicRename";
 
 export interface LedgerDecisionEntry {
   id: string;
@@ -23,59 +24,111 @@ export interface FidelityViolation {
 const FIDELITY_FINDING_RE =
   /^(?:\[(?:BLOCKER|CRITICAL|HIGH|MEDIUM|LOW)\]\s*)?(?:\*\*|__|\*|_|`)*fidelity_violation:(DEC-\d{3,})(?:\*\*|__|\*|_|`)*(?:\s*:\s*|\s+|$)(.*)/i;
 
-function renameSyncWithRetry(tmpPath: string, targetPath: string): void {
-  const retryCodes = new Set(["EPERM", "EBUSY", "EACCES"]);
-  for (let attempt = 0; attempt < 6; attempt++) {
-    try {
-      renameSync(tmpPath, targetPath);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (!code || !retryCodes.has(code) || attempt === 5) {
-        throw err;
-      }
-      const until = Date.now() + 25 * (attempt + 1);
-      while (Date.now() < until) {
-        // short backoff for transient Windows file locks
-      }
-    }
-  }
+export interface LedgerEntryProblem {
+  /** The DEC id when the entry carries a readable one, otherwise null. */
+  id: string | null;
+  reason: string;
 }
 
-export function loadLockedDecisionsFromRepo(repoPath: string): LedgerDecisionEntry[] {
-  if (!repoPath?.trim()) return [];
+export interface RepoDecisionLedger {
+  decisions: LedgerDecisionEntry[];
+  /**
+   * Entries present in the ledger that could not be read as a locked decision.
+   * An unparseable entry is reported here, never dropped: a locked user decision the
+   * verifier cannot see is a decision the review gate silently ignores.
+   */
+  problems: LedgerEntryProblem[];
+}
+
+const DECISION_ID_RE = /^DEC-\d{3,}$/;
+
+/**
+ * Reads `<repoPath>/.botfactory/decisions.json` in the canonical schema
+ * (`DecisionRecordSchema`: `id`, `title`, `summary`, `status`, ...).
+ *
+ * A missing ledger is not an error. An unreadable one is, and lands in `problems`
+ * with the offending DEC id so the caller can fail closed instead of reporting a
+ * clean review over zero decisions.
+ */
+export function readRepoDecisionLedger(repoPath: string): RepoDecisionLedger {
+  const empty: RepoDecisionLedger = { decisions: [], problems: [] };
+  if (!repoPath?.trim()) return empty;
   const ledgerPath = join(resolve(repoPath), ".botfactory", "decisions.json");
-  if (!existsSync(ledgerPath)) return [];
+  if (!existsSync(ledgerPath)) return empty;
+
+  let raw: { decisions?: unknown } | unknown[];
   try {
-    const raw = JSON.parse(readFileSync(ledgerPath, "utf8")) as { decisions?: unknown } | unknown[];
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.decisions) ? raw.decisions : [];
-    const out: LedgerDecisionEntry[] = [];
-    for (const item of list) {
-      if (!item || typeof item !== "object") continue;
-      const obj = item as Record<string, unknown>;
-      const id = typeof obj.id === "string" ? obj.id.trim() : "";
-      const title = typeof obj.title === "string" ? obj.title.trim() : "";
-      const summary = typeof obj.summary === "string" ? obj.summary.trim() : "";
-      const status = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "locked";
-      if (!/^DEC-\d{3,}$/.test(id) || !title || !summary) continue;
-      if (status !== "locked") continue;
-      out.push({
-        id,
-        seqNum: typeof obj.seqNum === "number" ? obj.seqNum : undefined,
-        title,
-        summary,
-        category: typeof obj.category === "string" ? obj.category : undefined,
-        tags: Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : undefined,
-        status: "locked",
-        supersededBy: typeof obj.supersededBy === "string" ? obj.supersededBy : null,
-        artifactSnippet: typeof obj.artifactSnippet === "string" ? obj.artifactSnippet : null,
-        userComments: typeof obj.userComments === "string" ? obj.userComments : null,
-      });
-    }
-    return out;
-  } catch {
-    return [];
+    raw = JSON.parse(readFileSync(ledgerPath, "utf8")) as { decisions?: unknown } | unknown[];
+  } catch (err) {
+    return {
+      decisions: [],
+      problems: [
+        {
+          id: null,
+          reason: `ledger_unparseable_json: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      ],
+    };
   }
+
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.decisions) ? raw.decisions : null;
+  if (!list) {
+    return { decisions: [], problems: [{ id: null, reason: "ledger_missing_decisions_array" }] };
+  }
+
+  const decisions: LedgerDecisionEntry[] = [];
+  const problems: LedgerEntryProblem[] = [];
+
+  for (const [index, item] of list.entries()) {
+    if (!item || typeof item !== "object") {
+      problems.push({ id: null, reason: `entry_${index}_not_an_object` });
+      continue;
+    }
+    const obj = item as Record<string, unknown>;
+    // Status is read first on purpose: only entries that claim to be `locked` are this
+    // loader's business. A proposed/open entry is not a parse failure, whatever its id
+    // looks like, so `DEC-Q1`-style question ids never trip the verifier.
+    const status = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "locked";
+    if (status !== "locked") continue;
+
+    const rawId = typeof obj.id === "string" ? obj.id.trim().toUpperCase() : "";
+    if (!DECISION_ID_RE.test(rawId)) {
+      problems.push({
+        id: null,
+        reason: `entry_${index}_invalid_id: ${typeof obj.id === "string" ? obj.id : "missing"}`,
+      });
+      continue;
+    }
+
+    const title = typeof obj.title === "string" ? obj.title.trim() : "";
+    const summary = typeof obj.summary === "string" ? obj.summary.trim() : "";
+    if (!title) {
+      problems.push({ id: rawId, reason: "missing_title" });
+      continue;
+    }
+    if (!summary) {
+      problems.push({
+        id: rawId,
+        reason: `missing_summary (required by the canonical schema; entry carries: ${Object.keys(obj).join(", ")})`,
+      });
+      continue;
+    }
+
+    decisions.push({
+      id: rawId,
+      seqNum: typeof obj.seqNum === "number" ? obj.seqNum : undefined,
+      title,
+      summary,
+      category: typeof obj.category === "string" ? obj.category : undefined,
+      tags: Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : undefined,
+      status: "locked",
+      supersededBy: typeof obj.supersededBy === "string" ? obj.supersededBy : null,
+      artifactSnippet: typeof obj.artifactSnippet === "string" ? obj.artifactSnippet : null,
+      userComments: typeof obj.userComments === "string" ? obj.userComments : null,
+    });
+  }
+
+  return { decisions, problems };
 }
 
 function sanitizeDecisionField(raw: string, maxLen: number): string {
@@ -243,19 +296,10 @@ export function applyAdjustedDecisionToLedgerFile(params: {
     decisions: updatedList,
   };
 
-  mkdirSync(dirname(ledgerPath), { recursive: true });
-  const tmpPath = `${ledgerPath}.tmp-${process.pid}-${now}-${Math.random().toString(36).slice(2, 8)}`;
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    renameSyncWithRetry(tmpPath, ledgerPath);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
+  // A projection of the row this conflict card just committed; staleness is harmless.
+  writeFileAtomicVerified(ledgerPath, `${JSON.stringify(payload, null, 2)}\n`, {
+    lockPolicy: "defer",
+  });
 
   return { newDecisionId, ledgerPath, previousContent };
 }
@@ -264,12 +308,11 @@ export function restoreLedgerFileBestEffort(ledgerPath: string, previousContent:
   try {
     if (previousContent === null) {
       rmSync(ledgerPath, { force: true });
-    } else {
-      const tmpPath = `${ledgerPath}.rollback-${process.pid}-${Date.now()}`;
-      writeFileSync(tmpPath, previousContent, "utf8");
-      renameSyncWithRetry(tmpPath, ledgerPath);
+      return;
     }
-  } catch {
-    // Best-effort rollback only
+    // Best effort, and the helper owns its temp file: it either renamed it or removed it.
+    writeFileAtomicVerified(ledgerPath, previousContent, { lockPolicy: "defer" });
+  } catch (err) {
+    console.warn("[bot-factory] ledger rollback failed:", String(err));
   }
 }

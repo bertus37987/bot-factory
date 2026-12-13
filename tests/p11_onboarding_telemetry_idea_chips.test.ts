@@ -14,7 +14,6 @@ import {
   computeRecommendedConcurrency,
   probeMachineProfile,
 } from "../apps/daemon/src/system/machineProfile";
-import { describeSmartToken, extractSmartTokens } from "../apps/web/src/components/smartTokens";
 
 setDefaultTimeout(30_000);
 
@@ -178,20 +177,6 @@ describe("Phase P11 — Onboarding Profile, Honest Quota Telemetry, Dynamic /ide
     expect(gameAi.specialists.map((s) => s.handle)).toContain("@chronos-ai");
     expect(gameAi.specialists.map((s) => s.handle)).toContain("@ares-sys");
     expect(uiSec.options).toHaveLength(3);
-
-    // Smart interactive token lexer
-    const tokens = extractSmartTokens(
-      "Run /idea with @terra-ui and $design-sprint honoring DEC-014 (ignore user@example.com and /unknown-cmd)",
-    );
-    expect(tokens.map((t) => `${t.kind}:${t.value}`)).toEqual([
-      "command:/idea",
-      "mention:terra-ui",
-      "skill:design-sprint",
-      "decision:DEC-014",
-    ]);
-    for (const tok of tokens) {
-      expect(describeSmartToken(tok).length).toBeGreaterThan(8);
-    }
 
     // Main Agent tool registration + daemon RPC persistence
     expect(MAIN_MANAGER_TOOL_DEFS.some((t) => t.name === "bf_idea_brainstorm")).toBe(true);

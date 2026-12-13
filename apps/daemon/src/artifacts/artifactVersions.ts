@@ -1,3 +1,4 @@
+import { recordBlockingWait } from "../core/blockingWaitAudit";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -58,6 +59,7 @@ function writeAtomic(targetPath: string, data: Uint8Array | string): void {
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if ((code === "EPERM" || code === "EBUSY") && attempt < 4) {
+          recordBlockingWait("artifacts:rename-retry", 50);
           Atomics.wait(sab, 0, 0, 50);
           continue;
         }
@@ -94,6 +96,7 @@ function loadManifest(dir: string, relPath: string, allowMissing = true): Artifa
         return { relativePath: normalizeRelPath(relPath), nextSeq: 1, versions: [] };
       }
       if ((code === "EPERM" || code === "EBUSY") && attempt < 4) {
+        recordBlockingWait("artifacts:manifest-read-retry", 50);
         Atomics.wait(sab, 0, 0, 50);
         continue;
       }

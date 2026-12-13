@@ -1,9 +1,6 @@
 # Dependencies & Build Outputs
 node_modules/
 dist/
-apps/web/dist/
-apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/gen/
 *.tsbuildinfo
 
 # Local Runtime State & SQLite Databases

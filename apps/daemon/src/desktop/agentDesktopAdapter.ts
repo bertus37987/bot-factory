@@ -50,11 +50,6 @@ export interface DesktopStatusReport {
     mode: "headless_accessibility_process_isolation";
     notes: string;
   };
-  tauriShell: {
-    scaffoldPresent: boolean;
-    cratePath: string;
-    daemonBoundary: string;
-  };
   auditLog: DesktopAuditEntry[];
 }
 
@@ -143,6 +138,8 @@ function buildMinimalDesktopEnv(): Record<string, string> {
   return out;
 }
 
+const PROTOTYPE_HAZARD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): unknown {
   if (depth > 16) return "[max_depth]";
   if (typeof value === "string") return scrubber.scrub(value);
@@ -150,7 +147,10 @@ function scrubJsonValue(value: unknown, scrubber: SecretScrubber, depth = 0): un
   if (Array.isArray(value)) return value.map((item) => scrubJsonValue(item, scrubber, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[scrubber.scrub(k)] = scrubJsonValue(v, scrubber, depth + 1);
+    if (PROTOTYPE_HAZARD_KEYS.has(k)) continue;
+    const scrubbedKey = scrubber.scrub(k);
+    if (PROTOTYPE_HAZARD_KEYS.has(scrubbedKey)) continue;
+    out[scrubbedKey] = scrubJsonValue(v, scrubber, depth + 1);
   }
   return out;
 }
@@ -495,9 +495,6 @@ export class AgentDesktopAdapter {
 
   public getStatus(): DesktopStatusReport {
     const binaryPath = this.binaryResolver();
-    const tauriCargo = resolve(this.repoRoot, "apps/desktop/src-tauri/Cargo.toml");
-    const tauriConf = resolve(this.repoRoot, "apps/desktop/src-tauri/tauri.conf.json");
-
     return {
       consent: { ...this.consent },
       platform: this.platform,
@@ -512,11 +509,6 @@ export class AgentDesktopAdapter {
         vmRequired: false,
         mode: "headless_accessibility_process_isolation",
         notes: isolationNotesForPlatform(this.platform),
-      },
-      tauriShell: {
-        scaffoldPresent: existsSync(tauriCargo) && existsSync(tauriConf),
-        cratePath: "apps/desktop/src-tauri",
-        daemonBoundary: "http://127.0.0.1:4310 (typed JSON-RPC + WebSocket)",
       },
       auditLog: this.auditLog.slice(0, 20),
     };

@@ -28,6 +28,7 @@ export interface SurveillanceNetworkEntry {
 export interface SurveillanceSessionRecord {
   id: string;
   projectId: string | null;
+  agentId: string | null;
   label: string;
   url: string;
   fps: number;
@@ -36,13 +37,44 @@ export interface SurveillanceSessionRecord {
   frameSeq: number;
   lastFrameAt: number;
   lastFrameSvgDataUrl: string;
+  latestFrame: SurveillanceFrameCapture | null;
   consoleLogs: SurveillanceConsoleEntry[];
   networkLogs: SurveillanceNetworkEntry[];
   createdAt: number;
 }
 
+/**
+ * Latest live-capture attempt for a tile. `captured: true` only ever comes from
+ * a real headless browser render supplied by a capture runner; when no runner is
+ * wired the record stays honestly `captured: false` instead of reusing the
+ * generated status card as if it were page pixels.
+ */
+export interface SurveillanceFrameCapture {
+  captured: boolean;
+  frameKind: "browser_capture" | "probe_only";
+  reason: string | null;
+  statusCode: number;
+  checkedAt: number;
+  contentType: string | null;
+  byteLength: number;
+  pngBase64: string | null;
+}
+
+export interface BrowserCaptureRunnerResult {
+  pngBase64: string;
+  contentType: string;
+  byteLength: number;
+}
+
+/** Injected real browser capture (e.g. Playwright via `browserUseAdapter`). */
+export type BrowserCaptureRunner = (
+  url: string,
+) => Promise<BrowserCaptureRunnerResult | { error: string }>;
+
 const MAX_SURVEILLANCE_SESSIONS = 6;
 const MAX_LOGS_PER_SESSION = 40;
+const MAX_CAPTURE_PROBE_TIMEOUT_MS = 4_000;
+const MAX_CAPTURE_PAYLOAD_BYTES = 300 * 1024;
 
 function escapeXml(text: string): string {
   return text
@@ -82,7 +114,10 @@ function renderStatusFrameDataUrl(label: string, url: string, statusText: string
 export class BrowserSessionPlane {
   private readonly sessions = new Map<string, SurveillanceSessionRecord>();
 
-  constructor(private readonly scrubber?: SecretScrubber) {}
+  constructor(
+    private readonly scrubber?: SecretScrubber,
+    private readonly captureRunner?: BrowserCaptureRunner,
+  ) {}
 
   private scrubText(text: string): string {
     return this.scrubber ? this.scrubber.scrub(text) : text;
@@ -96,8 +131,15 @@ export class BrowserSessionPlane {
     return this.sessions.get(id) ?? null;
   }
 
+  public listSessionsByAgent(agentId: string): SurveillanceSessionRecord[] {
+    const target = agentId.trim();
+    if (!target) return [];
+    return this.listSessions().filter((s) => s.agentId === target);
+  }
+
   public createSession(opts: {
     projectId?: string | null;
+    agentId?: string | null;
     label: string;
     url: string;
     fps?: number;
@@ -119,10 +161,13 @@ export class BrowserSessionPlane {
     const now = Date.now();
     const id = newId("surv");
     const label = this.scrubText(opts.label.trim().slice(0, 80) || "Preview Tile");
+    const rawAgentId = typeof opts.agentId === "string" ? opts.agentId.trim().slice(0, 120) : "";
+    const agentId = rawAgentId ? this.scrubText(rawAgentId) : null;
 
     const rec: SurveillanceSessionRecord = {
       id,
       projectId: opts.projectId ?? null,
+      agentId,
       label,
       url: displayUrl,
       fps,
@@ -131,7 +176,14 @@ export class BrowserSessionPlane {
       frameSeq: 1,
       lastFrameAt: now,
       lastFrameSvgDataUrl: renderStatusFrameDataUrl(label, displayUrl, `Connected at ${fps} FPS`, 1),
-      consoleLogs: [{ ts: now, level: "info", text: `Surveillance tile attached to ${displayUrl} (${fps} FPS)` }],
+      latestFrame: null,
+      consoleLogs: [
+        {
+          ts: now,
+          level: "info",
+          text: `Surveillance tile attached to ${displayUrl} (${fps} FPS)${agentId ? ` agent=${agentId}` : ""}`,
+        },
+      ],
       networkLogs: [],
       createdAt: now,
     };
@@ -176,11 +228,162 @@ export class BrowserSessionPlane {
   public recordConsole(id: string, level: SurveillanceConsoleEntry["level"], text: string): SurveillanceSessionRecord {
     const rec = this.sessions.get(id);
     if (!rec) throw new Error(`surveillance_session_not_found:${id}`);
+    this.pushConsole(rec, level, text);
+    return rec;
+  }
+
+  /**
+   * Probes the tile's loopback URL and stores the latest frame. A real headless
+   * capture is attempted only through the injected runner; with no runner the
+   * result is honestly `captured: false` — the synthetic status card is never
+   * reported as live page pixels.
+   */
+  public async captureLiveFrame(id: string): Promise<SurveillanceSessionRecord> {
+    const rec = this.sessions.get(id);
+    if (!rec) throw new Error(`surveillance_session_not_found:${id}`);
+
+    const checkedAt = Date.now();
+    let target: string;
+    try {
+      target = validateLoopbackProbeUrl(rec.url);
+    } catch {
+      rec.latestFrame = {
+        captured: false,
+        frameKind: "probe_only",
+        reason: "surveillance_url_must_be_loopback",
+        statusCode: 0,
+        checkedAt,
+        contentType: null,
+        byteLength: 0,
+        pngBase64: null,
+      };
+      this.pushConsole(rec, "warn", "Live capture refused: tile URL is not a verified loopback target");
+      return rec;
+    }
+
+    const start = Date.now();
+    let statusCode = 0;
+    let contentType: string | null = null;
+    try {
+      const res = await fetch(target, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(MAX_CAPTURE_PROBE_TIMEOUT_MS),
+      });
+      statusCode = res.status;
+      contentType = res.headers.get("content-type");
+      try {
+        await res.body?.cancel();
+      } catch {
+        // body already consumed or absent
+      }
+    } catch {
+      statusCode = 0;
+    }
+    rec.networkLogs.push({
+      ts: Date.now(),
+      method: "GET",
+      url: rec.url,
+      status: statusCode,
+      durationMs: Math.max(1, Date.now() - start),
+    });
+    if (rec.networkLogs.length > MAX_LOGS_PER_SESSION) {
+      rec.networkLogs.splice(0, rec.networkLogs.length - MAX_LOGS_PER_SESSION);
+    }
+
+    const fallbackReason = statusCode === 0 ? "surveillance_target_offline" : "browser_capture_unavailable";
+    if (!this.captureRunner) {
+      rec.latestFrame = {
+        captured: false,
+        frameKind: "probe_only",
+        reason: fallbackReason,
+        statusCode,
+        checkedAt,
+        contentType,
+        byteLength: 0,
+        pngBase64: null,
+      };
+      this.pushConsole(
+        rec,
+        "warn",
+        `Live pixel capture unavailable (${fallbackReason}); probe only (HTTP ${statusCode || "n/a"})`,
+      );
+      return rec;
+    }
+
+    try {
+      const result = await this.captureRunner(target);
+      if ("error" in result) {
+        rec.latestFrame = {
+          captured: false,
+          frameKind: "probe_only",
+          reason: this.scrubText(String(result.error)).slice(0, 200) || "browser_capture_failed",
+          statusCode,
+          checkedAt,
+          contentType,
+          byteLength: 0,
+          pngBase64: null,
+        };
+        this.pushConsole(rec, "warn", `Live capture failed: ${rec.latestFrame.reason}`);
+        return rec;
+      }
+      if (result.byteLength > MAX_CAPTURE_PAYLOAD_BYTES) {
+        rec.latestFrame = {
+          captured: false,
+          frameKind: "probe_only",
+          reason: "capture_payload_too_large",
+          statusCode,
+          checkedAt,
+          contentType,
+          byteLength: result.byteLength,
+          pngBase64: null,
+        };
+        this.pushConsole(rec, "warn", `Live capture discarded: ${result.byteLength} bytes exceeds cap`);
+        return rec;
+      }
+      rec.latestFrame = {
+        captured: true,
+        frameKind: "browser_capture",
+        reason: null,
+        statusCode,
+        checkedAt,
+        contentType: result.contentType,
+        byteLength: result.byteLength,
+        pngBase64: result.pngBase64,
+      };
+      this.pushConsole(rec, "info", `Live frame captured (${result.contentType}, ${result.byteLength} bytes)`);
+      return rec;
+    } catch (err) {
+      rec.latestFrame = {
+        captured: false,
+        frameKind: "probe_only",
+        reason: this.scrubText(err instanceof Error ? err.message : String(err)).slice(0, 200) || "browser_capture_failed",
+        statusCode,
+        checkedAt,
+        contentType,
+        byteLength: 0,
+        pngBase64: null,
+      };
+      this.pushConsole(rec, "warn", `Live capture threw: ${rec.latestFrame.reason}`);
+      return rec;
+    }
+  }
+
+  public getLatestFrame(id: string): SurveillanceFrameCapture | null {
+    const rec = this.sessions.get(id);
+    if (!rec) throw new Error(`surveillance_session_not_found:${id}`);
+    return rec.latestFrame ? { ...rec.latestFrame } : null;
+  }
+
+  private pushConsole(
+    rec: SurveillanceSessionRecord,
+    level: SurveillanceConsoleEntry["level"],
+    text: string,
+  ): void {
     rec.consoleLogs.push({ ts: Date.now(), level, text: this.scrubText(text).slice(0, 600) });
     if (rec.consoleLogs.length > MAX_LOGS_PER_SESSION) {
       rec.consoleLogs.splice(0, rec.consoleLogs.length - MAX_LOGS_PER_SESSION);
     }
-    return rec;
   }
 
   public focusSession(id: string): SurveillanceSessionRecord {

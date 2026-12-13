@@ -13,6 +13,28 @@ import type { StateDatabase } from "../db/database";
 const MAX_DETAIL_CHARS = 3_000;
 const PRUNE_EVERY_N_SPANS = 250;
 
+function boundDetailJson(serialized: string): string {
+  const wrap = (preview: string) => JSON.stringify({ truncated: true, preview });
+  const cut = (budget: number) => serialized.slice(0, budget).replace(/[\uD800-\uDBFF]$/, "");
+  let best = wrap("");
+  if (best.length > MAX_DETAIL_CHARS) return best.slice(0, MAX_DETAIL_CHARS);
+  // Re-escaping quotes/newlines can shrink or grow the envelope, so search the
+  // largest preview budget whose serialized form still fits the hard cap.
+  let lo = 0;
+  let hi = Math.min(serialized.length, MAX_DETAIL_CHARS);
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = wrap(cut(mid));
+    if (candidate.length <= MAX_DETAIL_CHARS) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
 function scrubDetailValue(value: unknown, scrubber: SecretScrubber, depth = 0): unknown {
   if (depth > 8) return "[max_depth]";
   if (typeof value === "string") return scrubber.scrub(value);
@@ -48,12 +70,7 @@ export class BoundaryTracer {
       const scrubbedObj = input.detail ? scrubDetailValue(input.detail, this.scrubber) : {};
       const serialized = this.scrubber.scrub(JSON.stringify(scrubbedObj));
       scrubbedDetail =
-        serialized.length <= MAX_DETAIL_CHARS
-          ? serialized
-          : JSON.stringify({
-              truncated: true,
-              preview: serialized.slice(0, Math.max(0, MAX_DETAIL_CHARS - 64)),
-            });
+        serialized.length <= MAX_DETAIL_CHARS ? serialized : boundDetailJson(serialized);
     } catch {
       scrubbedDetail = JSON.stringify({ error: "detail_serialization_failed" });
     }
@@ -64,7 +81,7 @@ export class BoundaryTracer {
       boundary: input.boundary,
       action: this.scrubber.scrub(input.action).slice(0, 120),
       status: input.status,
-      durationMs: Math.max(0, Math.round(input.durationMs)),
+      durationMs: Number.isFinite(input.durationMs) ? Math.max(0, Math.round(input.durationMs)) : 0,
       detailJson: scrubbedDetail,
       createdAt: Date.now(),
     };
